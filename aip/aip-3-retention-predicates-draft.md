@@ -9,7 +9,7 @@
 | **Category** | Consensus, storage |
 | **Requires** | none (independent of AIP-1 and AIP-2) |
 | **Created** | 2026-12-05 |
-| **Research and data** | WE storage chain research proposal, Sections 7.3–7.4 and 9.3; `analysis/poas_deletion/`, `analysis/plot_throughput/`, `analysis/plotting/` |
+| **Research and data** | WE storage chain research proposal, Sections 7.3–7.4 and 9.3; `analysis/poas_deletion/`, `analysis/plot_throughput/`, `analysis/plotting/`, [`aip-3-analysis/runtime_work/`](./aip-3-analysis/runtime_work/) |
 
 ## Abstract
 
@@ -117,9 +117,25 @@ Sources:
 - **Hard expiry:** happens after a grace period `G`, which must exceed the reorganization and archiving depth, and through the rate limiter. The segment then leaves the live set, and the locked refund is paid out.
 - **Rate limit:** at most a fraction `x` of live data hard-expires per era of 2,016 blocks, first in, first out. Effective space then falls by at most `(1 − φ) · x` per era, which the solution-range adjustment absorbs.
 - **Live-set versions:**
-  - The live set changes only at era boundaries, as version `v`, with a commitment (a Merkle root over the ordered list of live data segments, alongside a paged rank-select bitvector in runtime storage) stored in runtime state.
+  - The live set changes only at era boundaries, as version `v`, with a commitment stored in runtime state: the root of a sum tree over the live bitvector (Section 4a), which commits to the ordered list of live data segments, alongside a paged rank-select bitvector in runtime storage.
   - **Every version's root is kept**, because a data slot stays valid for as long as its segment counts, whatever version it was filled at (Section 5). That is 32 bytes per era, about 83 KB a year. Paged bitvectors of old versions can be pruned once no live segment's status depends on them; full nodes reconstruct any version's list from the history of status changes.
   - Version `v` applies to verification from `D_v` blocks after its creation (`D_v ≥ 100`, the confirmation and archiving depth; proposed `100` blocks), ensuring `live_v` is final across all unarchived forks and giving farmers time to switch.
+
+### 4a. Spreading the runtime work
+
+At 100 times today's space the live set holds about 55 million segments, and up to 5.5 million may hard-expire in one era. No runtime step may then depend on the number of live segments or of blobs. Every step below costs `O(log N)` or less per event, and events are queued and processed under a per-block budget ([`aip-3-analysis/runtime_work`](./aip-3-analysis/runtime_work/)).
+
+- **Status per blob, liveness per version.** Status, escrow shares and the refund account are stored per blob, whose segments are a contiguous range of `data_index`. Verification needs no per-segment status: a segment's status changes only through live-set versions (entry, demotion, hard expiry), so a data-slot solution is checked against the bit of `data_index` in the current active version (Section 7). Soft expiry does not change liveness.
+- **The live set is a sum tree, updated in place.**
+  - The commitment of version `v` is the root of a binary Merkle tree whose leaves are 256-bit words of the live bitvector over `data_index`, and whose inner nodes also carry the number of live segments below them. `live_v[i]` is found, and proved, by descending by counts: about 560 bytes today and 800 bytes at 100 times, against a rebuild of the root over the live list that would take about 55 s of hashing in one block at 100 times.
+  - All-zero subtrees take a fixed default hash and no storage, so expired ranges of `data_index` cost nothing.
+  - Nodes are stored in groups of four levels, and versions share unchanged groups copy-on-write. The paged rank-select bitvector of recent versions is updated by the same changes.
+- **Changes are queued, and applied during the era.**
+  - Entries (`Pending → Live`), demotions (AIP-6) and hard expiries go into the queue of changes for the next version, in that order of priority, hard expiries first in, first out.
+  - Each block applies at most `B_live` leaf updates to the next version's tree. A blob's segments are contiguous, so a change covers `⌈n_b / 256⌉` to `⌈n_b / 256⌉ + 1` leaves. At the era boundary the next version is sealed with the changes applied so far; the rest wait for the following version.
+  - At `B_live` = 512, a block hashes about 5,400 nodes (about 5 ms) and writes about 1,000 storage items at 100 times. An era then applies about 1 million leaf updates: 1.9% of the live set if every change were a separate one-segment blob, and about 15% for blobs of 8 segments. The hard-expiry rate is therefore `min(x, B_live budget)`. Waiting costs writers nothing, because billing stops at soft expiry.
+- **Predicate events are queued with their own time.** A predicate fires at a known height: `AtHeight` at its height, `OnRelease` at the release's block. Firing records that height as `t_s`, and billing is computed from `t_s`, not from when the runtime processes the event. Blobs are indexed by `AtHeight` height and by `(source, object)`, so firing touches only the blobs it releases. A height or release that covers many blobs is processed at up to `B_evt` blobs per block.
+- **Fees are `O(1)` per event.** The escrow is already tracked in share units (Section 8), and a refund is computed when the blob's hard expiry is applied. The replication pool pays a per-solution amount set at the start of each era, from the pool's streaming rate and the expected number of eligible solutions, with the difference carried to the next era. Settlement per farmer at the era's end is not needed.
 
 ### 5. Plotting and piece selection
 
@@ -172,7 +188,8 @@ Sources:
 - History slots verify exactly as today.
 - **Where the checks run.**
   - Because `D_v ≥ 100`, recent `live_v` lists are finalized and cached in the client's auxiliary store; liveness at the block's height runs in stateful block import.
-  - For votes it runs in `pallet-subspace`. For recent versions it uses two storage reads against version `v`'s paged rank-select bitvector (4 KiB bit pages plus a 2 KiB superblock prefix-sum index). Slots filled at older versions stay valid (Section 5), so for a version whose bitvector has been pruned, the solution carries a Merkle proof of `live_v[index]` against the kept root: about 640 bytes at 541,000 segments, verified in about 1.6 µs (PoC-1).
+  - For votes it runs in `pallet-subspace`. For recent versions it uses two storage reads against version `v`'s paged rank-select bitvector (4 KiB bit pages plus a 2 KiB superblock prefix-sum index). Slots filled at older versions stay valid (Section 5), so for a version whose bitvector has been pruned, the solution carries a proof of `live_v[index]` against the kept sum-tree root (Section 4a): about 560 bytes today and 800 bytes at 100 times the live set. PoC-1 measured 1.6 µs to verify a plain Merkle proof of 640 bytes.
+  - Liveness at the block's height is the bit of `data_index` in the current active version: two storage reads, independent of the number of segments.
   - Light clients and SNARKs check liveness and index selection with Merkle proofs against the version roots.
 
 ### 8. Fees
@@ -203,6 +220,8 @@ A write into the data class pays two parts.
 | `δ` | 0.95 per year | escrow discount; stops accruing at soft expiry |
 | Replication target for `E` | 25 | the storage fee's `MIN_REPLICATION_FACTOR` |
 | `W_E` (streaming window of `E`) | 8 eras | about 27 hours |
+| `B_live` | 512 leaf updates per block | about 5 ms of hashing and 1,000 storage writes per block at 100 times; to be benchmarked |
+| `B_evt` | 1,024 blobs per block | predicate firings and refunds processed per block |
 
 ## Rationale
 
@@ -236,7 +255,8 @@ A write into the data class pays two parts.
 
 | Item | Cost |
 |---|---|
-| Runtime state | status per data segment; a Merkle root per version, kept forever (32 bytes per era); paged rank-select bitvectors for recent versions (~68 KiB each at 541,000 segments, 2 storage reads per vote check) |
+| Runtime state | status per blob; the live-set sum tree (about 0.4 MiB today, 26 MiB at 100 times, versions sharing unchanged nodes); a root per version, kept forever (32 bytes per era); paged rank-select bitvectors for recent versions (~68 KiB each at 541,000 segments, 2 storage reads per vote check) |
+| Runtime work per block | at most `B_live` leaf updates and `B_evt` blob events; nothing proportional to the number of live segments or blobs |
 | Verification | one liveness lookup and one version check per data-slot solution (`pos_seed_data` adds zero extra inputs); for older versions, a live-set Merkle proof (about 640 bytes, 1.6 µs); measured total piece check 0.86 ms (PoC-1) |
 | Farmers | refilling dead slots: 0.31 s per record on 4 vCPU (PoC-1; about 5–10 ms on a high-end GPU, no GPU shader changes) plus a copy-on-write sector rewrite of about 1 GiB, batched per sector |
 | Writers | storage escrow `P` (billing stops at soft expiry; remainder refunded at hard expiry) plus replication charge `E` (non-refundable) |
@@ -252,7 +272,8 @@ A write into the data class pays two parts.
    - padding by predicate instance; data segments built from commitments alone (PoC-1), used by writers and by AIP-6's consistency check.
 3. **`pallet-subspace`:**
    - segment status;
-   - live-set versions, roots, `D_v` activation delay, and paged rank-select bitvectors;
+   - live-set versions as a copy-on-write sum tree updated under `B_live`, roots, `D_v` activation delay, and paged rank-select bitvectors;
+   - queues of entries, demotions and hard expiries, and of predicate firings under `B_evt`;
    - the rate limiter and grace period;
    - liveness checks for votes;
    - release sources (`Owner`, plus an interface for allow-listed pallets).
@@ -276,6 +297,7 @@ A write into the data class pays two parts.
 4. **The network's plotting capacity,** as opposed to its realized rate. It decides how fast `E` can buy replication. History shows a realized rate of up to about 3 × 10^7 sectors a day in late 2024 (AIP-6 analysis); AIP-6 measures the rate on chain rather than assuming it.
 5. **Escrow pricing scale and AI3 price exposure** (research proposal Section 7.3.7): using the full `CreditSupply` in `pallet-transaction-fees` over 64 TiB prices `P` at about 15,250 AI3 per GiB upfront, so the data class may warrant its own numerator scale.
 6. **Composition of predicates** (`Any`, `All`), and the governance of source allow-listing.
+7. **Runtime budgets.** `B_live` and `B_evt` are set from estimates (about 1 µs per hash); their storage-write cost has to be benchmarked in `pallet-subspace`.
 
 ## References
 
@@ -307,6 +329,7 @@ A write into the data class pays two parts.
   - 数据槽只要所指的段还计分（Live，包括 Plotted 和 Recoverable 阶段，以及 SoftExpired）就一直有效，**不强制刷新**；段硬过期、被降级或槽为空时才失效，由 farmer 自行决定是否重填。原来“落后 L 个版本就失效”的规则被 PoC-1 实测否定：它等于每个数据槽每 L+1 个版本重编码一次，成本约为全网近期实际绘图量的 230 倍。
   - 重填只重编码这些记录（实测每条 0.31 秒，与绘图相同），但每次都要重写整个扇区（约 1 GiB），应按扇区批量进行。写入和删除共用这一个操作。
   - 运行时永久保留每个 era 的活数据集合根（每年约 83 KB）；较旧版本的数据槽 solution 携带 Merkle 证明（约 640 字节）。
+  - **运行时工作按事件分摊（第 4a 节）**：状态按 blob 存，验证只看当前版本位图中的一位；活集合承诺改为位图上的“计数和树”，按事件增量更新，各版本写时复制共享节点，证明约 560–800 字节（100 倍时每个 era 重建一次根约需 55 秒）；进入、降级、硬过期排队，每块最多 `B_live` = 512 次叶子更新（100 倍时每块约 5 ms 哈希、约 1,000 次存储写），硬过期实际速率为 `min(x, 预算)`，等待不多收费；谓词触发按自己的高度记 `t_s`，每块最多处理 `B_evt` 个 blob；复制池按每个解预先定价，不在 era 末逐个农民结算。
   - 验证时检查该版本是否已激活、数据段是否仍然计分；区块在区块导入时检查，投票在 runtime 里通过分页 rank-select 位图（2 次存储读）检查。
 - **费用**：
   - 存储托管 P：按 δ = 0.95/年（份额记账 `O(1)` 结算）逐步付给 farmer，**软过期时刻立即停止计费**并锁定退款额，硬过期移出集合时退还，防止限速队列拥堵多扣费；`TotalSpacePledged` 按 φ 与 `1 − φ` 分别计入历史类与数据类费率公式；
