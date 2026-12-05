@@ -127,7 +127,13 @@ Today's index space (5,300 leaves) costs 1.1% of normal dispatch at 512 updates.
 - **`B_live` = 512 is cheap.** It costs 4% of a block's normal dispatch by the runtime's own weight model. Natively it costs about a quarter of that.
 - **The hard-expiry cap fits even in the worst case.** 2,752 updates a block, which honours `x` = 10% at 100× even if every change is a one-segment blob, costs 15% of normal dispatch. `B_live` can therefore be raised if expiry queues grow.
 - **The weight model is conservative.** A plain overwrite of a 512-byte item costs 9.1 µs at 100× state (root plus commit) in memory, against the 50 µs `ParityDbWeight` charges.
-- **PoC-2's current live set does not scale.** It rebuilds the root over the whole live list at each version and keeps the list in one storage item. That is 0.86 s natively at 5.5 million segments, so about 9 s at 55 million, and a single item of 423 MiB. The sum tree replaces it.
+- **PoC-2's earlier live set did not scale, and has been replaced.** It rebuilt the root over the whole live list at each version and kept the list in one storage item. That was 0.86 s natively at 5.5 million segments, so about 9 s at 55 million, and a single item of 423 MiB.
+  - The live set is now the sum tree. The version commitment is the tree's root, and `live_v[i]` is the `i`-th live segment in increasing order.
+  - A data-slot witness carries the leaf word and the sibling nodes, 32 + 40 bytes per level: 832 bytes at 100×.
+  - Status changes are queued and applied in `on_initialize` under `B_live`. The PoC's root call `advance_live_set_version` stands for the era boundary: it applies what is still queued and seals the working tree.
+  - Tree items are keyed by the hash of their node, so every sealed version stays readable without copying. The runtime serves `live_set_membership(version, i)` by reading one path.
+  - Rerun on this version, the cost is the same: 1,022 reads and writes per block at 512 updates, 59 ms of weight, 4% of normal dispatch.
+- **Superseded items are not deleted yet.** At a saturated `B_live` that is about 0.6 MB a block. Pruning needs either reference counts, or farmers that keep the proof of each slot from when they filled it (a version's proofs never change), so that only versions within the activation window need their items.
 - **Not measured:**
   - Wasm execution, which slows hashing.
   - ParityDb itself.

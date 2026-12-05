@@ -60,8 +60,8 @@ fn main() {
             std::hint::black_box(verify_membership(&root, n, n / 3, seg_at, &proof));
         });
         println!(
-            "M5 live set of {n}: build {build:.2?}, proof {} hashes = {} bytes, verify {:.1} us",
-            proof.len(), proof.len() * 32, v * 1e6
+            "M5 live set of {n}: build {build:.2?}, proof {} siblings = {} bytes, verify {:.1} us",
+            proof.siblings.len(), 32 + proof.siblings.len() * 40, v * 1e6
         );
         if n == 541_000 {
             // A sector/offset whose slot points at index 0 (segment 0) for the M3 timing

@@ -1,233 +1,269 @@
-//! PoC-2: the live-set sum tree of AIP-3 Section 4a, updated in place under a per-block budget.
+//! PoC-2: the live-set tree of AIP-3 Section 4a in runtime storage.
 //!
-//! Leaves are 256-bit words of the live bitvector over `data_index`. Every node carries the number
-//! of live segments below it, so `live_v[i]` is found by descending by counts. Empty subtrees are
-//! the all-zero node and take no storage. Nodes are stored in items of 16 entries: band 0 holds 16
-//! leaf words, band `b ≥ 1` holds 16 nodes of level `4b`; the 15 nodes in between are recomputed
-//! when an item changes. Versions (copy-on-write) are not modelled: an update overwrites items in
-//! place, which writes the same number of items as copy-on-write would.
+//! The tree is the one `subspace_core_primitives::data_slots` defines: leaves are 256-bit words of
+//! the live bitvector, and every node carries the number of live segments below it. Storage holds
+//! it in items of 16 entries (four levels): band 0 items hold 16 leaf words, items of higher bands
+//! hold 16 nodes. Each item is keyed by the hash of the node it reduces to, so items are immutable:
+//! an update writes new items along the changed paths, and every sealed version stays readable from
+//! its root. Empty subtrees are the empty node and take no storage.
+//!
+//! Not in the PoC: deleting items no kept version needs (reference counts, or farmers keeping the
+//! proofs of their slots once filled).
 
-use crate::pallet::{Config, LiveTreeBands, LiveTreeLeaves, LiveTreeNodes, LiveTreeRoot};
+use crate::pallet::{Config, LiveTreeLeafItems, LiveTreeNodeItems, LiveWorkingTree};
 use sp_std::collections::btree_map::BTreeMap;
 use sp_std::vec::Vec;
-use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
-use scale_info::TypeInfo;
-use subspace_core_primitives::hashes::blake3_hash;
+use subspace_core_primitives::data_slots::{
+    LIVE_SET_GROUP, LIVE_SET_LEAF_BITS, LiveSetNode, LiveSetWord, live_set_bands,
+    live_set_item_siblings, live_set_reduce, live_set_word_bit, live_set_word_node,
+    set_live_set_word_bit,
+};
+use subspace_core_primitives::segments::DataSegmentIndex;
+use subspace_core_primitives::solutions::LiveSetProof;
 
-/// Live segments per leaf.
-pub const LEAF_BITS: u64 = 256;
-/// Entries per storage item, and levels per band (`16 = 2^4`).
-pub const GROUP: usize = 16;
-const GROUP_LOG2: u32 = 4;
+/// `B_live`: leaf updates applied per block (AIP-3 Section 4a). PoC-2 measured 4% of normal
+/// dispatch at 100 times today's live set (implementation plan, Section 5.1).
+pub const LIVE_SET_LEAF_UPDATES_PER_BLOCK: u32 = 512;
 
-/// A leaf: 256 bits of the live bitvector.
-pub type Word = [u8; 32];
-
-/// A tree node: hash of the subtree, and live segments below it.
-#[derive(
-    Debug, Default, Clone, Copy, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
-)]
-pub struct Node {
-    pub hash: [u8; 32],
-    pub count: u64,
-}
-
-impl Node {
-    fn is_empty(&self) -> bool {
-        self.count == 0 && self.hash == [0; 32]
-    }
-}
-
-/// Storage traffic and hashing of one call to [`apply_updates`].
+/// Storage traffic and hashing of one update.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct UpdateStats {
+    /// Items read
     pub reads: u32,
+    /// Items written
     pub writes: u32,
-    pub hashes: u32,
+    /// Distinct leaves changed
+    pub leaves: u32,
 }
 
-fn leaf_node(word: &Word) -> Node {
-    if word == &[0; 32] {
-        return Node::default();
-    }
-    let mut b = [0u8; 4 + 32];
-    b[..4].copy_from_slice(b"leaf");
-    b[4..].copy_from_slice(word);
-    Node {
-        hash: *blake3_hash(&b),
-        count: word.iter().map(|byte| byte.count_ones() as u64).sum(),
-    }
+/// A change to one leaf: set some bits, or replace the whole word.
+#[derive(Debug, Clone)]
+pub enum LeafChange {
+    /// `(bit, live)` in order
+    Bits(Vec<(u64, bool)>),
+    /// The new word
+    Word(LiveSetWord),
 }
 
-fn parent(left: &Node, right: &Node, hashes: &mut u32) -> Node {
-    if left.is_empty() && right.is_empty() {
-        return Node::default();
-    }
-    *hashes += 1;
-    let mut b = [0u8; 80];
-    b[..32].copy_from_slice(&left.hash);
-    b[32..40].copy_from_slice(&left.count.to_le_bytes());
-    b[40..72].copy_from_slice(&right.hash);
-    b[72..].copy_from_slice(&right.count.to_le_bytes());
-    Node {
-        hash: *blake3_hash(&b),
-        count: left.count + right.count,
-    }
-}
-
-/// The node four levels above 16 consecutive nodes.
-fn reduce(entries: &[Node; GROUP], hashes: &mut u32) -> Node {
-    let mut level = *entries;
-    let mut len = GROUP;
-    while len > 1 {
-        for i in 0..len / 2 {
-            level[i] = parent(&level[2 * i], &level[2 * i + 1], hashes);
+fn apply_leaf_change(word: &mut LiveSetWord, change: &LeafChange) {
+    match change {
+        LeafChange::Bits(bits) => {
+            for (bit, live) in bits {
+                set_live_set_word_bit(word, *bit, *live);
+            }
         }
-        len /= 2;
+        LeafChange::Word(new) => *word = *new,
     }
-    level[0]
 }
 
-/// Number of bands for `leaves` leaves: the smallest `h ≥ 1` with `16^h ≥ leaves`.
-pub fn bands_for(leaves: u64) -> u8 {
-    let mut h = 1u8;
-    while (GROUP as u64).saturating_pow(h as u32) < leaves {
-        h += 1;
+fn leaf_item<T: Config>(node: &LiveSetNode, stats: &mut UpdateStats) -> [LiveSetWord; LIVE_SET_GROUP] {
+    if node.is_empty() {
+        return [[0; 32]; LIVE_SET_GROUP];
     }
-    h
-}
-
-/// Set leaf words and update the tree up to the root.
-pub fn apply_updates<T: Config>(updates: &[(u64, Word)], bands: u8) -> UpdateStats {
-    let mut stats = UpdateStats::default();
-    // The PoC fixes the height at the first update. Growing it would make the old root entry 0
-    // of a new top item, one write per new band.
-    let old_bands = LiveTreeBands::<T>::get();
     stats.reads += 1;
-    if old_bands == 0 {
-        LiveTreeBands::<T>::put(bands);
-        stats.writes += 1;
+    LiveTreeLeafItems::<T>::get(node.hash).expect("items of reachable nodes are kept; qed")
+}
+
+fn node_item<T: Config>(node: &LiveSetNode, stats: &mut UpdateStats) -> [LiveSetNode; LIVE_SET_GROUP] {
+    if node.is_empty() {
+        return [LiveSetNode::EMPTY; LIVE_SET_GROUP];
+    }
+    stats.reads += 1;
+    LiveTreeNodeItems::<T>::get(node.hash).expect("items of reachable nodes are kept; qed")
+}
+
+/// Entries of the item under `node` at `band`, as nodes.
+fn item_entries<T: Config>(band: u8, node: &LiveSetNode) -> [LiveSetNode; LIVE_SET_GROUP] {
+    let mut stats = UpdateStats::default();
+    if band == 0 {
+        let words = leaf_item::<T>(node, &mut stats);
+        core::array::from_fn(|i| live_set_word_node(&words[i]))
     } else {
-        assert_eq!(bands, old_bands, "PoC: fixed height");
+        node_item::<T>(node, &mut stats)
     }
+}
 
-    // Band 0: leaf items
-    let mut by_item: BTreeMap<u64, Vec<(usize, Word)>> = BTreeMap::new();
-    for (leaf, word) in updates {
-        by_item
-            .entry(leaf / GROUP as u64)
-            .or_default()
-            .push(((leaf % GROUP as u64) as usize, *word));
-    }
-    let mut changed: BTreeMap<u64, Node> = BTreeMap::new();
-    for (item_index, words) in by_item {
-        let mut item = LiveTreeLeaves::<T>::get(item_index);
-        stats.reads += 1;
-        for (slot, word) in words {
-            item[slot] = word;
-        }
-        let nodes = core::array::from_fn(|i| leaf_node(&item[i]));
-        stats.hashes += GROUP as u32;
-        if item == [[0; 32]; GROUP] {
-            LiveTreeLeaves::<T>::remove(item_index);
-        } else {
-            LiveTreeLeaves::<T>::insert(item_index, item);
-        }
-        stats.writes += 1;
-        changed.insert(item_index, reduce(&nodes, &mut stats.hashes));
-    }
+fn leaves_per_entry(band: u8) -> u64 {
+    (LIVE_SET_GROUP as u64).pow(u32::from(band))
+}
 
-    // Bands 1..bands: node items
-    for band in 1..bands {
-        let mut by_item: BTreeMap<u64, Vec<(usize, Node)>> = BTreeMap::new();
-        for (index, node) in core::mem::take(&mut changed) {
-            by_item
-                .entry(index / GROUP as u64)
-                .or_default()
-                .push(((index % GROUP as u64) as usize, node));
+/// Apply `changes` (sorted by leaf, all within the item) to the item under `node` at `band`, whose
+/// first leaf is `first_leaf`, and return the item's new node.
+fn update<T: Config>(
+    band: u8,
+    node: LiveSetNode,
+    first_leaf: u64,
+    changes: &[(u64, LeafChange)],
+    stats: &mut UpdateStats,
+) -> LiveSetNode {
+    if band == 0 {
+        let mut words = leaf_item::<T>(&node, stats);
+        for (leaf, change) in changes {
+            apply_leaf_change(&mut words[(leaf - first_leaf) as usize], change);
         }
-        for (item_index, nodes) in by_item {
-            let mut item = LiveTreeNodes::<T>::get(band, item_index);
-            stats.reads += 1;
-            for (slot, node) in nodes {
-                item[slot] = node;
-            }
-            if item.iter().all(Node::is_empty) {
-                LiveTreeNodes::<T>::remove(band, item_index);
-            } else {
-                LiveTreeNodes::<T>::insert(band, item_index, item);
-            }
+        let entries = core::array::from_fn(|i| live_set_word_node(&words[i]));
+        let new = live_set_reduce(&entries);
+        if !new.is_empty() && new != node {
+            LiveTreeLeafItems::<T>::insert(new.hash, words);
             stats.writes += 1;
-            changed.insert(item_index, reduce(&item, &mut stats.hashes));
         }
+        return new;
     }
-    if let Some(root) = changed.get(&0) {
-        debug_assert_eq!(changed.len(), 1);
-        LiveTreeRoot::<T>::put(*root);
+    let mut entries = node_item::<T>(&node, stats);
+    let span = leaves_per_entry(band);
+    let mut start = 0;
+    while start < changes.len() {
+        let slot = ((changes[start].0 - first_leaf) / span) as usize;
+        let mut end = start;
+        while end < changes.len() && ((changes[end].0 - first_leaf) / span) as usize == slot {
+            end += 1;
+        }
+        entries[slot] = update::<T>(
+            band - 1,
+            entries[slot],
+            first_leaf + slot as u64 * span,
+            &changes[start..end],
+            stats,
+        );
+        start = end;
+    }
+    let new = live_set_reduce(&entries);
+    if !new.is_empty() && new != node {
+        LiveTreeNodeItems::<T>::insert(new.hash, entries);
         stats.writes += 1;
     }
+    new
+}
+
+/// Apply leaf changes to the working tree, growing or shrinking it to its minimal height.
+pub fn apply_leaf_changes<T: Config>(changes: BTreeMap<u64, LeafChange>) -> UpdateStats {
+    let mut stats = UpdateStats {
+        leaves: changes.len() as u32,
+        ..Default::default()
+    };
+    let (mut bands, mut root) = LiveWorkingTree::<T>::get();
+    let Some(last_leaf) = changes.keys().next_back().copied() else {
+        return stats;
+    };
+    // Grow: the old root becomes entry 0 of a new top item
+    let needed = live_set_bands(last_leaf + 1);
+    while bands < needed {
+        if !root.is_empty() && bands >= 1 {
+            let mut entries = [LiveSetNode::EMPTY; LIVE_SET_GROUP];
+            entries[0] = root;
+            root = live_set_reduce(&entries);
+            LiveTreeNodeItems::<T>::insert(root.hash, entries);
+            stats.writes += 1;
+        }
+        bands += 1;
+    }
+    let changes: Vec<(u64, LeafChange)> = changes.into_iter().collect();
+    root = update::<T>(bands - 1, root, 0, &changes, &mut stats);
+    // Shrink while the top item holds only entry 0
+    while bands > 1 && !root.is_empty() {
+        let entries = item_entries::<T>(bands - 1, &root);
+        if entries[1..].iter().any(|entry| !entry.is_empty()) {
+            break;
+        }
+        root = entries[0];
+        bands -= 1;
+    }
+    if root.is_empty() {
+        bands = 0;
+    }
+    LiveWorkingTree::<T>::put((bands, root));
     stats
 }
 
-/// The root of the tree, as stored.
-pub fn root<T: Config>() -> Node {
-    LiveTreeRoot::<T>::get()
-}
-
-/// Root of a bitvector given as leaf words, computed directly, for tests.
-pub fn root_of_words(words: &[Word], bands: u8) -> Node {
-    let mut hashes = 0;
-    let mut level: Vec<Node> = words.iter().map(leaf_node).collect();
-    let target = (GROUP as u64).pow(bands as u32) as usize;
-    level.resize(target, Node::default());
-    for _ in 0..(bands as u32 * GROUP_LOG2) {
-        level = level
-            .chunks(2)
-            .map(|c| parent(&c[0], &c[1], &mut hashes))
-            .collect();
-    }
-    level[0]
-}
-
-/// `live_v[i]`: the position of the `i`-th set bit, found by descending by counts.
-pub fn select<T: Config>(mut i: u64) -> Option<u64> {
-    let bands = LiveTreeBands::<T>::get();
-    let root = LiveTreeRoot::<T>::get();
-    if i >= root.count {
-        return None;
-    }
-    let mut index = 0u64;
-    for band in (1..bands).rev() {
-        let item = LiveTreeNodes::<T>::get(band, index);
-        let mut slot = 0;
-        while item[slot].count <= i {
-            i -= item[slot].count;
-            slot += 1;
+/// Set or clear segments in the working tree.
+pub fn apply_segment_changes<T: Config>(changes: &[(DataSegmentIndex, bool)]) -> UpdateStats {
+    let mut by_leaf: BTreeMap<u64, LeafChange> = BTreeMap::new();
+    for (segment, live) in changes {
+        let leaf = segment.0 / LIVE_SET_LEAF_BITS;
+        let bit = segment.0 % LIVE_SET_LEAF_BITS;
+        match by_leaf
+            .entry(leaf)
+            .or_insert_with(|| LeafChange::Bits(Vec::new()))
+        {
+            LeafChange::Bits(bits) => bits.push((bit, *live)),
+            LeafChange::Word(_) => unreachable!("only bits here; qed"),
         }
-        index = index * GROUP as u64 + slot as u64;
     }
-    let item = LiveTreeLeaves::<T>::get(index);
-    for (slot, word) in item.iter().enumerate() {
-        for (byte_index, byte) in word.iter().enumerate() {
-            let ones = byte.count_ones() as u64;
-            if i < ones {
-                let mut b = *byte;
-                for bit in 0..8 {
-                    if b & 1 == 1 {
-                        if i == 0 {
-                            return Some(
-                                (index * GROUP as u64 + slot as u64) * LEAF_BITS
-                                    + byte_index as u64 * 8
-                                    + bit,
-                            );
-                        }
-                        i -= 1;
-                    }
-                    b >>= 1;
+    apply_leaf_changes::<T>(by_leaf)
+}
+
+/// Every live segment of the tree `(bands, root)`, in increasing order.
+pub fn members<T: Config>(bands: u8, root: &LiveSetNode) -> Vec<DataSegmentIndex> {
+    let mut out = Vec::new();
+    if bands > 0 {
+        collect::<T>(bands - 1, root, 0, &mut out);
+    }
+    out
+}
+
+fn collect<T: Config>(band: u8, node: &LiveSetNode, first_leaf: u64, out: &mut Vec<DataSegmentIndex>) {
+    if node.is_empty() {
+        return;
+    }
+    if band == 0 {
+        let mut stats = UpdateStats::default();
+        for (slot, word) in leaf_item::<T>(node, &mut stats).iter().enumerate() {
+            for bit in 0..LIVE_SET_LEAF_BITS {
+                if live_set_word_bit(word, bit) {
+                    out.push(DataSegmentIndex(
+                        (first_leaf + slot as u64) * LIVE_SET_LEAF_BITS + bit,
+                    ));
                 }
             }
-            i -= ones;
         }
+        return;
+    }
+    let span = leaves_per_entry(band);
+    for (slot, entry) in item_entries::<T>(band, node).iter().enumerate() {
+        collect::<T>(band - 1, entry, first_leaf + slot as u64 * span, out);
+    }
+}
+
+/// The `index`-th live segment of the tree `(bands, root)` and its proof, by descending by counts.
+pub fn membership<T: Config>(
+    bands: u8,
+    root: &LiveSetNode,
+    mut index: u64,
+) -> Option<(DataSegmentIndex, LiveSetProof)> {
+    if bands == 0 || index >= root.count {
+        return None;
+    }
+    let mut node = *root;
+    let mut first_leaf = 0u64;
+    // Siblings per band, top band first
+    let mut per_band = Vec::with_capacity(usize::from(bands));
+    for band in (1..bands).rev() {
+        let entries = item_entries::<T>(band, &node);
+        let slot = pick(&entries, &mut index)?;
+        per_band.push(live_set_item_siblings(&entries, slot));
+        first_leaf += slot as u64 * leaves_per_entry(band);
+        node = entries[slot];
+    }
+    let mut stats = UpdateStats::default();
+    let words = leaf_item::<T>(&node, &mut stats);
+    let entries = core::array::from_fn(|i| live_set_word_node(&words[i]));
+    let slot = pick(&entries, &mut index)?;
+    per_band.push(live_set_item_siblings(&entries, slot));
+    let word = words[slot];
+    let bit = (0..LIVE_SET_LEAF_BITS)
+        .filter(|bit| live_set_word_bit(&word, *bit))
+        .nth(index as usize)?;
+    let segment = DataSegmentIndex((first_leaf + slot as u64) * LIVE_SET_LEAF_BITS + bit);
+    let siblings = per_band.into_iter().rev().flatten().collect();
+    Some((segment, LiveSetProof::new(word, siblings).ok()?))
+}
+
+fn pick(entries: &[LiveSetNode; LIVE_SET_GROUP], index: &mut u64) -> Option<usize> {
+    for (slot, entry) in entries.iter().enumerate() {
+        if *index < entry.count {
+            return Some(slot);
+        }
+        *index -= entry.count;
     }
     None
 }

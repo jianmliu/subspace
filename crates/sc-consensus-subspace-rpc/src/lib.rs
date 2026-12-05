@@ -44,7 +44,7 @@ use subspace_core_primitives::pieces::{Piece, PieceIndex};
 use subspace_core_primitives::segments::{
     DataSegmentIndex, HistorySize, SegmentHeader, SegmentIndex,
 };
-use subspace_core_primitives::solutions::{LiveSetProof, Solution};
+use subspace_core_primitives::solutions::Solution;
 use subspace_core_primitives::{BlockHash, PublicKey, SlotNumber};
 use subspace_erasure_coding::ErasureCoding;
 use subspace_farmer_components::FarmerProtocolInfo;
@@ -89,24 +89,24 @@ pub enum Error {
     UnsafeRpcCalled(#[from] UnsafeRpcError),
 }
 
-/// PoC-2: the data segment at `live_index` of live list `list` of `version`, with its proof from
-/// `tree` (built once from `list`).
+/// PoC-2: the data segment at `live_index` of live list `list` of `version` (in increasing
+/// order, as the runtime returns it), with its proof from `tree` (built once from `list`).
 fn live_set_membership(
     version: u32,
     list: &[DataSegmentIndex],
     tree: &LiveSetTree,
     live_index: u64,
 ) -> Result<Option<LiveSetMembership>, Error> {
-    let Some(path) = tree.proof(live_index) else {
+    let (Some(data_segment), Some(live_set_proof)) =
+        (tree.segment(live_index), tree.proof(live_index))
+    else {
         return Ok(None);
     };
-    let live_set_proof = LiveSetProof::try_from(path)
-        .map_err(|error| Error::StringError(format!("Live-set proof too deep: {error}")))?;
     Ok(Some(LiveSetMembership {
         version,
         live_set_len: list.len() as u64,
         live_index,
-        data_segment: list[live_index as usize],
+        data_segment,
         live_set_proof,
     }))
 }

@@ -668,40 +668,43 @@ pub mod pallet {
     pub(super) type LiveSetVersions<T: Config> =
         StorageMap<_, Twox64Concat, u32, LiveSetVersionInfo<BlockNumberFor<T>>>;
 
-    /// PoC-2: the live list of each version. The PoC keeps them all; old lists can be pruned once
-    /// only Merkle proofs against the kept roots need them.
+    /// PoC-2: live-set tree items of band 0 (16 leaf words), keyed by the hash of the node they
+    /// reduce to (AIP-3 Section 4a). Items are written once and shared by every version that
+    /// contains them; the PoC never deletes them.
     #[pallet::storage]
-    pub(super) type LiveSetLists<T> = StorageMap<_, Twox64Concat, u32, Vec<DataSegmentIndex>>;
-
-    /// PoC-2: live-set sum tree, band 0: 16 leaf words per item (AIP-3 Section 4a).
-    #[pallet::storage]
-    pub(super) type LiveTreeLeaves<T> = StorageMap<
+    pub(super) type LiveTreeLeafItems<T> = StorageMap<
         _,
-        Twox64Concat,
-        u64,
-        [crate::live_sum_tree::Word; crate::live_sum_tree::GROUP],
-        ValueQuery,
+        Identity,
+        Blake3Hash,
+        [subspace_core_primitives::data_slots::LiveSetWord;
+            subspace_core_primitives::data_slots::LIVE_SET_GROUP],
     >;
 
-    /// PoC-2: live-set sum tree, bands 1 and up: 16 nodes of level `4 × band` per item.
+    /// PoC-2: live-set tree items of bands 1 and up (16 nodes), keyed by the hash of the node they
+    /// reduce to.
     #[pallet::storage]
-    pub(super) type LiveTreeNodes<T> = StorageDoubleMap<
+    pub(super) type LiveTreeNodeItems<T> = StorageMap<
         _,
-        Twox64Concat,
-        u8,
-        Twox64Concat,
-        u64,
-        [crate::live_sum_tree::Node; crate::live_sum_tree::GROUP],
-        ValueQuery,
+        Identity,
+        Blake3Hash,
+        [subspace_core_primitives::data_slots::LiveSetNode;
+            subspace_core_primitives::data_slots::LIVE_SET_GROUP],
     >;
 
-    /// PoC-2: number of bands of the live-set sum tree; the root is at level `4 × bands`.
+    /// PoC-2: the tree of the next live-set version, as changes are applied: bands and root node.
     #[pallet::storage]
-    pub(super) type LiveTreeBands<T> = StorageValue<_, u8, ValueQuery>;
+    pub(super) type LiveWorkingTree<T> =
+        StorageValue<_, (u8, subspace_core_primitives::data_slots::LiveSetNode), ValueQuery>;
 
-    /// PoC-2: root of the live-set sum tree.
+    /// PoC-2: queued changes to the live set, `(segment, counts)`, applied in order under a
+    /// per-block budget of leaf updates (AIP-3 Section 4a).
     #[pallet::storage]
-    pub(super) type LiveTreeRoot<T> = StorageValue<_, crate::live_sum_tree::Node, ValueQuery>;
+    pub(super) type LiveSetChanges<T> = StorageValue<_, Vec<(DataSegmentIndex, bool)>, ValueQuery>;
+
+    /// PoC-2: segments added to the working tree since the latest version, to set their
+    /// `first_live_version` when it is sealed.
+    #[pallet::storage]
+    pub(super) type LiveSetAdded<T> = StorageValue<_, Vec<DataSegmentIndex>, ValueQuery>;
 
     /// PoC-2: latest live-set version (not necessarily active yet).
     #[pallet::storage]
@@ -757,14 +760,12 @@ pub mod pallet {
     #[pallet::storage]
     pub(super) type BlobHits<T> = StorageMap<_, Blake2_128Concat, BlobId, u32, ValueQuery>;
 
-    /// PoC-2: data segments that became `Live` since the latest version, listed by the next one.
-    #[pallet::storage]
-    pub(super) type NewlyLive<T> = StorageValue<_, Vec<DataSegmentIndex>, ValueQuery>;
-
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
         fn on_initialize(block_number: BlockNumberFor<T>) -> Weight {
             Self::do_initialize(block_number);
+            // PoC-2: apply queued live-set changes under B_live (AIP-3 Section 4a)
+            Self::process_live_set_changes(crate::live_sum_tree::LIVE_SET_LEAF_UPDATES_PER_BLOCK);
             Weight::zero()
         }
 
