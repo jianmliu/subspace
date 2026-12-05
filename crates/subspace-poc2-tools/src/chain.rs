@@ -580,17 +580,17 @@ impl Node {
         .await
     }
 
-    /// A live-set version's list
+    /// A live-set version's list, `live_v[i]` the `i`-th live segment in increasing order.
+    ///
+    /// Through the runtime API: since the sum tree (AIP-3 Section 4a) the list is not a storage
+    /// item, and versions outside the kept window are no longer served (`None`).
     pub async fn live_set_list(
         &self,
         version: u32,
         at: Option<H256>,
     ) -> anyhow::Result<Option<Vec<DataSegmentIndex>>> {
-        self.storage(
-            &twox64_map_key(SUBSPACE_PALLET, "LiveSetLists", &version),
-            at,
-        )
-        .await
+        self.runtime_call("SubspaceApi_live_set", &version.encode(), at)
+            .await
     }
 
     /// Latest live-set version active for verification in the block after `at` (runtime API)
