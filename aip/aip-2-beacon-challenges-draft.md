@@ -46,10 +46,18 @@ The AES design does these jobs at a high cost:
   - Chain hash: `52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971`.
   - Scheme: `bls-unchained-g1-rfc9380`.
   - Period: 3 s. Genesis time: 1692803367.
-  - The group public key is fixed in the chain spec.
+  - The group public key is fixed in the chain spec, as an entry of a **beacon schedule** keyed by slot (below, *Outages and beacon changes*).
+  - The League of Entropy has run its mainnet beacons since July 2020 with no recorded halt of beacon production, quicknet included since its launch in August 2023. Every mainnet incident was at the relay level, where fetching a round by number from another relay still worked ([`aip-2-analysis/drand_outages.md`](./aip-2-analysis/drand_outages.md)).
 - **Round time:** drand emits round `r` at `1692803367 + 3 · (r − 1)` (round 1 at genesis). Below, `T(r) = 1692803367 + 3 · r` denotes the start of the first slot that uses round `r` (Section 2), three seconds after its emission.
 - **Validity of an entry:** `e(σ_r, g2) = e(H(SHA-256(r as 8 bytes big-endian)), pk)`, with `H` the RFC 9380 hash to G1 (DST `BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_`).
-- **Distribution:** nodes fetch entries from drand relays and re-gossip them on an Autonomys topic. An entry is self-authenticating.
+- **Distribution:** nodes fetch entries **by round number** from at least five relays and re-gossip them on an Autonomys topic. An entry is self-authenticating. Nodes do not rely on the `latest` endpoint, which has served stale rounds. On four public relays, a verified round was available to the node client a median of 0.83 s after emission (see the live measurement in [`aip-2-analysis/poc-3-fork-design.md`](./aip-2-analysis/poc-3-fork-design.md)).
+- **Outages and beacon changes.**
+  - drand never skips a round. After a halt it signs the missed rounds in order, one about every 2 s for quicknet, until it is current. A late round is indistinguishable from an on-time one, so no rule may depend on when a round was received.
+  - **During an outage the chain halts.** No block can be built without the slot's round. This is Filecoin's behaviour.
+  - **Catch-up authoring.** When rounds resume, producers author, in order, every past slot whose round has arrived and which is above the best block's slot. The chain therefore resumes as soon as drand does, advancing about 1.5 slots per second until it is current. Without it, nothing could be authored until drand's catch-up reaches the present, about three times the outage, and the empty slots would push the next era's solution range to its 4× limit.
+  - **Beacon schedule.** The client and the chain spec hold a schedule of beacon parameters keyed by activation slot, as Lotus does for Filecoin; old entries stay so that history still verifies, and the runtime's verification host function uses the same schedule. Planned changes, such as a drand network's retirement, are announced at least 14 days ahead and ship as a runtime upgrade with a client release.
+  - **Emergency change.** A halted chain cannot run on-chain governance, so an emergency change ships as a client release with a future activation slot. Trigger: no new round for 24 hours with no credible recovery date from the League of Entropy, or a key compromise or retirement. The parameters of drand's `default` network ship in the client, inactive.
+  - **No automatic fallback.** No trigger is both deterministic for syncing nodes and outside producers' control, the League's other networks share operators and software with quicknet, and chain-internal entropy reopens grinding.
 
 ### 2. Slots
 
@@ -153,11 +161,18 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 - **Relayers:** anyone may post. A relayer then submits an unsigned extrinsic with the transaction and its Merkle proof. The runtime records the timestamp and pays a fixed reward from the treasury: one per era, to the first valid proof.
   - **Header relay.** The runtime keeps a header-only Bitcoin chain from a checkpoint fixed at activation, extended by anyone with headers that pass proof-of-work, retargeting and MTP checks, as Babylon's Bitcoin light client does. The proof's block must be on it with 6 confirmations. This relay serves timestamps only; nodes check anchors against their own follower.
   - **Reward recipient.** The reward goes to a key named in the Bitcoin transaction itself (a dust output to a Taproot key encoding the reward account), not to whoever submits the proof, so a proof cannot be front-run.
-- **Timeliness:** era `e` is *timely* if its commitment appears in a Bitcoin block `b` with `MTP(b) ≤ T(end of era e) + S`. The proposed `S` is 6 h. On 60 days of real headers, a commitment posted 10 minutes after each era's end had at least 24 Bitcoin blocks to be included in (median 40) before missing the deadline. With `S` = 3 h it would have had at least 10 ([`aip-2-analysis/shadow`](./aip-2-analysis/shadow/)).
+- **Timeliness:** era `e` is *timely* if its commitment appears in a Bitcoin block `b` with `MTP(b) ≤ T(end of era e) + S`. `S` is 6 h. On 60 days of real headers, a commitment posted 10 minutes after each era's end had at least 24 Bitcoin blocks to be included in (median 40) before missing the deadline. With `S` = 3 h it would have had at least 10 ([`aip-2-analysis/shadow`](./aip-2-analysis/shadow/)).
+  - **Fees** ([`aip-2-analysis/timestamp_fees`](./aip-2-analysis/timestamp_fees/)). The commitment transaction is 237 vB with a Taproot input, or 194 vB with the reward paid to its change output's key rather than a separate dust output, which saves 330 sats as well. Every era was priced on real per-block fees for December 2017, April–May 2021, May 2023, April 2024 and the last 60 days, with a relayer that starts low and raises its bid by replace-by-fee after each Bitcoin block:
+    - In normal times a commitment costs about 570 sats (about 0.015 BTC a year at 7 a day), and `S` hardly matters.
+    - In fee spikes, using the slack saves 29–55% against paying for the next block, and 13–26% against `S` = 3 h. The dearest single commitment was about 340,000 sats (April 2024).
+    - With no fee cap, no era missed its deadline at `S` = 6 h in any period; at 3 h, 3 of 1,046 windows missed in May 2023.
+    - **A relayer's fee cap matters more than `S`.** At a cap of 200 sat/vB, 281 of 1,566 eras would have missed at 6 h in December 2017, because fees stayed above 200 sat/vB for up to 20 hours. At 1,000 sat/vB, at most 2 missed. Relayer software must therefore be willing to pay up to about 1,500 sat/vB, and an operator-run backstop relayer posts whenever no commitment has landed by `T + S/2`.
+- **Reward:** a fixed reward of about 20,000 sats-equivalent per era, paid in AI3 at a rate governance sets: about 0.5 BTC a year from the treasury. It is more than four times the dearest commitment of the last 60 days, covers 81–86% of eras in the 2021, 2023 and 2024 spikes and exceeds their mean cost; only a December 2017–like period loses money on average, about 0.14 BTC over 8 weeks. The reward goes to a key named in the Bitcoin transaction (the change output's key), so the proof submission cannot be front-run.
 - **Use:**
   - Fresh nodes and light clients accept a history only if every era since their trusted checkpoint is timely. Among such histories, they select the heaviest chain by `1 / solution_range` fork weight (Section 5).
   - Verifiers that prove statements about history apply the same check. One example is witness-encryption conditions, which motivate this AIP.
   - Synced nodes are unaffected within the 100-block archiving window.
+  - **An untimely honest era.** No fee level defeats censorship by a majority of Bitcoin miners, and a drand outage longer than about 6 h (with catch-up authoring) leaves the era it straddles untimely. The release that follows such an event moves fresh nodes' trusted checkpoint past that era, by the same client-release route as an emergency beacon change. There is no automatic exemption, which a forger could exploit.
 - **Effect:** a history built after the fact cannot be timely. So a forger must build its fork in real time, and must therefore hold its storage while each challenge is published.
 
 ### 7. Removed
@@ -176,8 +191,9 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 | `MAX_DRIFT` | 2 s | future-block tolerance |
 | `Δ` | 4 h | anchor lag; bounds colluding lookahead (3.92 h on real headers) |
 | `k` | 3 Bitcoin blocks | anchor confirmations before use; about 2.6 × 10^-4 of rounds wait; no race reorganization of depth ≥ 3 since 2012 |
-| `S` | 6 h | timestamp timeliness slack; at least 24 inclusion chances per era on real headers |
+| `S` | 6 h | timestamp timeliness slack; at least 24 inclusion chances per era on real headers; no missed era in five fee periods without a fee cap |
 | Timestamp period | one era (2,016 blocks) | about 7 Bitcoin transactions a day |
+| Relayer reward | about 20,000 sats-equivalent per era, in AI3 | about 0.5 BTC a year; relayer fee ceiling about 1,500 sat/vB |
 | Fork weight | `(2^96 − 1) / max(solution_range, 1)` in `u128` | proportional to implied space; at least 2^32 blocks before the `u128` sum can saturate |
 
 ## Rationale
@@ -210,7 +226,7 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 ## Security considerations
 
 - **Trust.**
-  - The drand threshold must not collude to reveal future rounds early, and must keep publishing. At quicknet's launch in 2023 the threshold was 12 of 22 League of Entropy nodes.
+  - The drand threshold must not collude to reveal future rounds early, and must keep publishing. At quicknet's launch in 2023 the threshold was 12 of 22 League of Entropy nodes. The group has changed since (a resharing in March 2024 and a swap of two members in December 2025), and its current size and threshold are not published.
   - Bitcoin must keep its honest majority of hash power, and timestamps must keep flowing.
   - Node clocks must be loosely synchronized.
 - **Colluding beacon, live chain.**
@@ -221,7 +237,7 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 - **Three-slot round sharing.** Three consecutive 1 s slots share one drand signature `σ_r`. When `σ_r` arrives, farmers learn whether they win any of those three slots at once, giving up to 2 s of intra-round lookahead and a 3 s cadence in solution traffic; across rounds challenges remain unpredictable.
 - **Bitcoin miners and shallow anchors.** A majority of miners can shift timestamps, and therefore MTP, within Bitcoin's rules, moving anchors by a few blocks. Steering challenges would need both beacon collusion and mining power. In rare slow-block tails where fewer than seven blocks were mined in `Δ`, the crossing anchor sits near the Bitcoin tip. With `k` = 3 a slot then waits until the anchor is 3 blocks deep, so only a Bitcoin reorganization of 3 or more blocks could change it; the cost is a short wait in about 2.6 × 10^-4 of rounds.
 - **Liveness.**
-  - **drand outage:** block production halts, as in Filecoin. Governance can rotate the beacon key or trigger an emergency fallback via runtime upgrade if quicknet is retired.
+  - **drand outage:** block production halts, as in Filecoin, and resumes with catch-up authoring as soon as drand does. Beacon changes follow the beacon schedule; an emergency change ships as a client release, since a halted chain cannot run on-chain governance (Section 1). No League of Entropy mainnet halt has been recorded since 2020.
   - **Bitcoin stall:** if fewer than about six Bitcoin blocks are mined over four hours (`3.1 × 10^-6` analytic probability), rounds wait for the crossing Bitcoin header rather than falling back to `⊥`, preserving determinism across live and historical verifiers.
   - **Relayer outage:** eras go untimestamped, which weakens fresh-node and verifier protection for those eras but does not stop the chain.
 - **Fork-weight arithmetic.** The cumulative weight is a saturating `u128`. If any reachable `solution_range` let it saturate within the chain's life, every chain would tie and fork choice would fail. The numerator `2^96 − 1` keeps at least 2^32 blocks of headroom whatever the solution range (Section 5).
@@ -234,7 +250,7 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 |---|---|
 | Node verification per block | one BLS12-381 signature check: 0.72 ms measured with `blst` on one 2.3 GHz Xeon core; 0.095 ms per entry when batched during sync ([PoC-3 step 1](./aip-2-analysis/poc-3-fork-design.md#12-step-1-results-library-crates)) |
 | Header size change | +48 bytes signature, +round, anchor height and 32-byte anchor hash; minus PoT outputs and justifications |
-| Bitcoin | about 7 `OP_RETURN` transactions a day; relayer rewards from the treasury |
+| Bitcoin | about 7 `OP_RETURN` transactions a day, about 570 sats each in normal times; relayer rewards about 0.5 BTC a year from the treasury |
 | SNARK or light-client verification of an era's beacons | `9.8 × 10^8` SP1 prover gas, measured with BLS12-381 precompiles (23–39 s on one 16-GPU cluster); Bitcoin headers and Merkle proofs add a few dozen double SHA-256 per era (estimated) |
 | Removed | timekeeper hardware; re-execution of about 206.6 million AES iterations per slot on every node |
 
@@ -254,9 +270,9 @@ A code-level design of the fork, with the affected crates and functions, activat
 
 ## Open questions
 
-1. **drand outage policy:** halt until recovery or governance key rotation, as Filecoin does, or specify a pre-armed emergency fallback? Any automatic fallback to chain-internal entropy reopens grinding.
-2. **Slack `S` and timestamp period:** short enough to deny a forger a head start, long enough to survive Bitcoin congestion. Real headers leave at least 24 inclusion chances at 6 h and 10 at 3 h, so `S` could be lowered; fee spikes are not yet modelled.
-3. **Relayer rewards:** the amount and its funding. The recipient is fixed (Section 6).
+1. **drand outage policy:** resolved: halt, resume with catch-up authoring, beacon changes by a slot-keyed schedule, emergency changes by client release, no automatic fallback (Section 1, [`drand_outages.md`](./aip-2-analysis/drand_outages.md)). Open: the League of Entropy's current quicknet group and threshold, and a measurement of quicknet's catch-up speed.
+2. **Slack `S` and timestamp period:** resolved for `S`: 6 h, which survived every fee spike since 2017 without a fee cap, where 3 h did not (Section 6).
+3. **Relayer rewards:** proposed at about 20,000 sats-equivalent per era (Section 6). Open: how governance sets and updates the AI3 rate.
 4. **Parameter validation** on real Bitcoin data. Done for block-interval tails, anchor depth, lookahead, and timestamp margins on 60 days of headers, and for reorganization rates by depth since 2012, which support `k` = 3 (shadow mode). Since resolved: producers follow a validating Bitcoin node by client default with an explicit opt-out, and contentious splits halt authoring until governance chooses a branch (Section 3); previously open: orphan and reorganization rates at the crossing block, which public header data does not show, and the choice of `k`.
 
 ## References
@@ -293,4 +309,6 @@ A code-level design of the fork, with the affected crates and functions, activat
   - 比特币时间戳：只承认按时写入比特币的历史，伪造的分叉必须实时构建，因而必须持有存储，恢复了 PoT 原本提供的这层保护。思路来自 Babylon，但不依赖签名法定人数，而是做及时性检查并配合空间加权分叉选择。
 - **信任**：只信任 drand 门限（不合谋、持续出值，紧急情况下可由治理轮换公钥）和比特币，加上节点时钟大致同步。不引入质押。
 - **影子模式实测（真实数据）**：drand 四个中继一小时内无缺失、无分歧，每个轮次在需要它的 slot 开始前至少 1.69 秒就可获得；锚点规则在 60 天真实比特币区块头上回放，Δ = 4 h 时深度中位数 19、合谋最多提前 3.92 小时、无需等待锚点出现；时间戳在 S = 6 h 下每个 era 至少有 24 个比特币区块可收录。
-- **待定**：drand 长期停摆时的治理恢复细则；时间戳宽限期 S（实测可降到 3 小时）和写入频率；中继者奖励的金额和资金来源。（已解决：k = 3 的取值；出块者使用验证型比特币节点的要求；有争议分裂的处理。）
+- **drand 停摆**：2020 年 7 月以来 League of Entropy 主网没有停止出值的记录，事故都在中继层面。drand 从不跳过轮次，恢复后按约每 2 秒一轮补签。停摆期间链停止出块；恢复后出块者按顺序为过去的 slot 补出块，链随 drand 一起恢复。信标参数按 slot 编排进计划表；紧急更换走客户端发布（停摆的链无法链上治理）；不设自动回退。quicknet 上线时门限为 22 中 12，此后成员变动过，当前门限未公布。
+- **时间戳费用**：承诺交易 237 vB（把奖励付给找零输出的密钥可降到 194 vB）。用 2017、2021、2023、2024 年的费用高峰和最近 60 天的真实区块数据逐个 era 定价：平时每笔约 570 sats；不设费用上限时 S = 6 h 在所有时期都没有错过截止，3 h 在 2023 年 5 月错过过；费用上限比 S 更关键，中继软件需愿意出到约 1,500 sat/vB。S 保持 6 h；奖励约每 era 2 万 sats 等值的 AI3，每年约 0.5 BTC。诚实 era 因审查或长时间 drand 停摆而不及时，由随后的客户端发布移动新节点的可信检查点。
+- **待定**：quicknet 当前门限和补签速度的实测；治理如何设定奖励的 AI3 汇率。（已解决：k、S、停摆策略、出块者使用验证型比特币节点、有争议分裂的处理。）

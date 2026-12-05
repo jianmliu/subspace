@@ -120,7 +120,7 @@ Activation is set by a runtime upgrade well ahead of time:
 
 ### 4.3 Slot clock, holding queue, and future blocks
 
-- **Slot source.** `t(s) = t_fork + (s − s_fork)`. A timer fires at each slot start. The source emits slot `s` to the slot worker, the farmer RPC, and the domain operator once it has `σ_{r(s)}` and a confirmed `anchor(r(s))`. Otherwise it waits for whichever is missing and skips slots whose start has passed by more than 1 s by then.
+- **Slot source.** `t(s) = t_fork + (s − s_fork)`. A timer fires at each slot start. The source emits slot `s` to the slot worker, the farmer RPC, and the domain operator once it has `σ_{r(s)}` and a confirmed `anchor(r(s))`. Otherwise it waits for whichever is missing. After an outage it does not skip: it emits every past slot above the best block's slot, in order, as its round arrives (catch-up authoring, AIP-2 Section 1).
 - **Future blocks (`MAX_DRIFT` = 2 s).** A `V1` block whose slot starts more than 2 s after the local clock is held until it is not, as BABE does, rather than rejected. It is dropped if it would still be early after 30 s (a skewed producer).
 - **Holding queue.** A block whose beacon entry or anchor headers are missing is held, keyed by slot. Limits: 512 blocks in total, 32 per peer, 10 minutes per block. A new beacon entry, a new Bitcoin tip, or a clock tick re-checks the queue. Overflow drops the highest slots first. A block that only lacks inputs is never reported as bad to the peer set.
 - **Sync.** During major sync (`V1` blocks far behind the tip) the beacon entries are fetched in bulk from relays by round and the Bitcoin headers are already local, so sync does not wait per block.
@@ -216,7 +216,7 @@ Once per era, for the era's last block at the archiving point, a 72-byte `OP_RET
 - **`submit_timestamp(era, tx, merkle_proof, block_hash)`**, unsigned. It checks that the block is on the stored chain with at least 6 confirmations, that the Merkle proof includes `tx`, that `tx` has the commitment for the era's block (number and hash match the canonical chain), and records `Timestamps[era] = (btc_height, btc_hash, MTP)`. It pays the fixed reward from the treasury to the reward address in an extra output tag of the commitment, first valid proof only. `ValidateUnsigned` rejects duplicates for a recorded era.
 - **Timeliness** (`MTP ≤ T(end of era) + S`) is recorded but not enforced by the runtime; it is evaluated by fresh nodes, light clients, and verifiers (AIP-2 Section 6). A runtime API `timestamps(from_era, to_era)` serves them.
 
-The reward address in the transaction is the open item of AIP-2's relayer-reward question; the PoC puts it in the Bitcoin transaction itself: besides the `OP_RETURN`, the commitment transaction pays a dust output to a Taproot key whose x-coordinate is the relayer's reward account. (Alternatively, the extrinsic's signer is paid; that makes front-running the proof submission trivial, so it is not used.)
+The reward recipient is in the Bitcoin transaction itself: the x-coordinate of the change output's Taproot key is the relayer's reward account. (A separate dust output would cost 43 vB and 330 sats more, about two thirds of a commitment's normal-time cost; [`timestamp_fees`](./timestamp_fees/).) (Alternatively, the extrinsic's signer is paid; that makes front-running the proof submission trivial, so it is not used.)
 
 ### 8.3 Relayer
 
