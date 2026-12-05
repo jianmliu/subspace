@@ -181,6 +181,8 @@ A retrieval challenge proves that a replica holds a record, not that it delivers
 
 ## Reference implementation (plan)
 
+A code-level design of a minimal Data Domain for the proof of concept, as a standalone pallet on a development chain, is in [`aip-4-analysis/poc-5-design.md`](./aip-4-analysis/poc-5-design.md).
+
 1. **Data Domain runtime pallets and host functions:**
    - object registry and CRUD;
    - leases;

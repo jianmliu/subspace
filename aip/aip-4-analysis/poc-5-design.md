@@ -1,0 +1,270 @@
+# PoC-5 design: a minimal Data Domain (AIP-4)
+
+| | |
+|---|---|
+| **Covers** | [AIP-4](../aip-4-data-domain-draft.md): object registry and CRUD, replica assignment and caps, leases, retrieval challenges, publish challenges, repair and exit |
+| **Plan** | [implementation plan](../implementation-plan.md), PoC-5: "a standalone pallet first, without the domains framework", level L1, 6–8 person-weeks |
+| **Status** | Design, 2026-12-05. No code yet |
+| **Code base** | this repository at `b5d40918c` |
+
+This document turns AIP-4 into a code-level plan for PoC-5. It fixes what the PoC answers and leaves out, the crates and their interfaces, the on-chain state machine, the operator and client software, the measurements, and the tests. It also lists the questions the PoC settles for AIP-4 and for the retrieval challenge scheme `aigg:storage:kzg-we-challenge:v1` (Section 9).
+
+## 1. What PoC-5 must answer
+
+1. **Does the control plane fit in blocks?** Registry, leases, assignment by bond weight with independence, per-replica caps, and settlement, with a cost per object that does not grow with the number of objects.
+2. **What do KZG witness-encryption challenges cost** on Subspace records (2^15 scalars, about 1 MiB)? Encapsulation and decapsulation per constraint, an opening at a point outside every evaluation domain, and the dispute checks D1 and D2 when they run in the runtime.
+3. **What does a publish challenge cost?** Putting a whole record on chain and checking it against its commitment.
+4. **Does the lifecycle hold together end to end?** Create, ingest, `Live`, periodic challenges, failure and slashing, repair, publish challenges, update, release, refund, and operator exit, with honest and dishonest operators, writers, and challengers.
+
+## 2. Scope
+
+| In | Out (and why) |
+|---|---|
+| A FRAME pallet in a development chain | the domains framework, operators as domain block producers, and fraud proofs (AIP-4's own deployment step; the pallet is written so that it can move into a domain runtime unchanged) |
+| AI3 bonds held by the pallet | native BTC bonds (AIP-5; PoC-6) |
+| Mutable and Sealed objects; `OnRelease` by the owner key and `AtHeight` | `OnRelease` from source pallets (AIP-3's release messages need PoC-2) |
+| The stage-1 availability attestation as an event, with `b_avail` reserved | its consumption by AIP-6's `Pending → Live` (PoC-2 uses sudo instead; joined later) |
+| Independence profiles as declared, enforced at assignment | proofs of misdeclaration |
+| Fixed per-operator prices | a price market |
+| One governance-set conversion parameter, swept lazily | a real conversion feed |
+| Migration to PoAS (Route C) | (needs PoC-2) |
+
+## 3. Where the code goes
+
+| Crate | `no_std` | Contents |
+|---|---|---|
+| `sp-data-domain` (new, `crates/`) | yes | types shared by the pallet, operators and clients: `ObjectId`, `ObjectKind`, `ReleaseCondition`, `IndependenceProfile`, challenge records; the tagged hashes and derivations of the challenge scheme; the commitment Merkle tree; KZG witness-encryption **encapsulation and decapsulation** (`std` only) and the **dispute checks** D1 and D2 (`no_std`, for the runtime); the publish-challenge check |
+| `pallet-data-domain` (new, `crates/`) | yes | storage operators, objects, assignment, caps, leases, challenges, publish challenges, repair, exit, settlement (Sections 4 and 5) |
+| `data-domain-operator` (new, `test/` or `crates/`) | no | storage operator software: ingestion endpoint, record store, receipts, answering challenges and publish challenges, repair fetch, audit duty |
+| `data-domain-client` (new) | no | writer, reader, and challenger: chunking and commitments, upload, read with verification, challenges |
+| `subspace-test-runtime` | — | adds `pallet-data-domain` at a new index: one block of configuration, no other change |
+| `subspace-kzg` | — | an opening at an arbitrary point (`compute_proof_single` of the underlying `rust-kzg-blst`); the check at an arbitrary point already exists (`check_proof_single`, used by `Kzg::verify`, `shared/subspace-kzg/src/lib.rs:792`) |
+
+**Development chain.** L1 runs on `test/subspace-farmerless-dev-node`, which wraps `MockConsensusNode` (`test/subspace-test-service`): blocks are produced on demand without a farmer, so lifecycle tests are fast and deterministic, and the test drives operators and clients in the same process. The test runtime's block length (5 MiB, 75% for normal extrinsics) fits one 1 MiB record per publish answer.
+
+**Records.** Objects use the `subspace-record-v1` profile: an object is cut into records of 2^15 chunks of 31 bytes (1,015,808 bytes of payload), and each record's commitment is the KZG commitment of the inverse FFT of its chunk scalars, computed exactly as the archiver computes source-record commitments. The PoC reuses the archiver's code path through `subspace-data-segments` (PoC-1), so that a Data Domain object can later migrate into AIP-3 data segments without re-encoding.
+
+## 4. On-chain state
+
+### 4.1 Storage operators
+
+```rust
+pub struct StorageOperator<AccountId, Balance> {
+    pub owner: AccountId,             // signs receipts, answers and disputes
+    pub bond: Balance,                // held by the pallet (balances hold reason `DataDomainBond`)
+    pub reserved: Balance,            // sum of reservations backing objects
+    pub profile: IndependenceProfile, // provider, jurisdiction, beneficial owner (hashes of declared strings)
+    pub endpoint: BoundedVec<u8, ConstU32<128>>,
+    pub price_per_mib_era: Balance,
+    pub status: OperatorStatus,       // Active | Exiting { since } | Exited
+    pub strikes: u32,                 // failed challenges in the current window
+}
+```
+
+- Calls: `register(bond, profile, endpoint, price)` above `MinBond`; `bond_more`; `bond_less` (only free bond, `bond − reserved`); `set_endpoint`; `set_price`; `request_exit`; `withdraw` (after exit completes).
+- **Independence.** Two replicas of an object may not share a beneficial owner or a hosting provider; jurisdictions may repeat. (AIP-4 says only "distinct independence profiles"; the PoC uses this rule and reports how it constrains assignment, Section 9.)
+
+### 4.2 Objects
+
+```rust
+pub struct Object<AccountId, Balance, BlockNumber> {
+    pub owner: AccountId,
+    pub namespace_key: H256,          // blake3(namespace ‖ key); namespace = owner account
+    pub version: u32,
+    pub kind: ObjectKind,             // Mutable | Sealed { release: ReleaseCondition }
+    pub n_records: u32,
+    pub commitments_root: H256,       // binary Merkle root (BLAKE3) over the records' 48-byte commitments
+    pub size: u64,                    // payload bytes
+    pub value_at_risk: Balance,       // in AI3 after conversion
+    pub lease: Lease<Balance, BlockNumber>,
+    pub refund_to: AccountId,
+    pub state: ObjectState,           // Pending { deadline } | Live | Repairing | Released | Cancelled
+    pub replicas: BoundedVec<Replica, ConstU32<8>>,
+}
+
+pub struct Replica { pub operator: OperatorId, pub reserved: Balance, pub state: ReplicaState }
+// ReplicaState: Assigned | Received | Live | Failed | Dropped
+```
+
+- **Commitments as a Merkle root.** Storing every commitment would cost 48 bytes per MiB of object. The registry stores one root; a challenger supplies the commitment and its path, as the challenge scheme allows (its Section 6.2, option 2). The writer posts the full list once in `create` for operators and readers to fetch from the block, and the pallet checks it against the root.
+- **Size limit in the PoC:** 4,096 records (about 4 GiB) per object, bounded by the length of the `create` extrinsic (48 bytes per record).
+- Maps: `Objects: ObjectId → Object`, `Handles: namespace_key → ObjectId` (current version), `OperatorObjects: (OperatorId, ObjectId) → ()` (for exit and recomputation), `Challenges: ChallengeId → Challenge`, `PublishChallenges: Id → PublishChallenge`.
+
+### 4.3 Calls
+
+| Call | Who | Effect |
+|---|---|---|
+| `create(key, kind, commitments, size, value_at_risk, lease_eras, refund_to)` | writer | checks the root; converts value at risk; prepays the lease at the assigned operators' prices; **assigns `r` replicas** (4.4); reserves bond on each; `Pending` with an ingestion deadline |
+| `receipt(object, version)` | assigned operator | the operator has the data and checked it against the commitments; replica `Received` |
+| `ingestion_check` | (internal) | when all `r` replicas are `Received` and each has passed one retrieval challenge from the writer, the object is `Live` (AIP-4 Section 4) |
+| `update(key, commitments, size)` | owner of a Mutable object | creates version `v + 1` as a new object with the same lease terms; on `Live`, the handle moves and version `v` is released |
+| `release(object)` | owner, or anyone once `AtHeight` has passed | lease ends; unearned remainder refunded; reservations freed; open challenges `Void` |
+| `claim(object)` | anyone | pays each replica its earned lease since the last claim (4.5) |
+| challenge calls | Section 5 | |
+| `set_conversion(rate)` | root | starts a lazy cap sweep (4.4) |
+
+### 4.4 Assignment and caps
+
+- **Assignment** samples operators by **free bond** with the block's randomness (`pallet_subspace::BlockRandomness` in the test runtime; the beacon of AIP-2 after its fork), rejecting operators that would break the independence rule or whose free bond is below `value_at_risk · margin / r`, until `r` are chosen. Sampling uses a Fenwick tree over operator free bonds kept in storage, so it costs `O(r · log n)` reads, not `O(n)`.
+- **Caps.** `cap(object) = r · min_i reserved_i / margin`. `create` fails if no `r` eligible operators exist.
+- **Bond changes.** `bond_less` is limited to free bond, so a cap can only break through slashing. After a slash, only that operator's objects are rechecked; an object over its cap goes to `Repairing` and a replacement with enough free bond is assigned.
+- **Conversion changes.** `set_conversion` sets a cursor; `on_idle` re-evaluates `K_recomp` objects per block (AIP-4 Section 3).
+
+### 4.5 Leases
+
+- Prepaid at `create`: `Σ_i price_i × size_MiB × lease_eras`, held by the pallet.
+- **Lazy settlement.** Each replica accrues its price per era while `Live`; `claim` pays the accrued amount. Nothing iterates over objects per era, so settlement cost is per claim, not per block.
+- A replica in `Failed` accrues nothing from its failure to its replacement or recovery. On release or cancellation, the unearned prepayment goes to `refund_to`.
+- A share `challenge_share` of each payment funds protocol audits (5.3).
+
+## 5. Challenges
+
+### 5.1 Retrieval challenges (`aigg:storage:kzg-we-challenge:v1`)
+
+The pallet implements the scheme's lifecycle: commit, beacon, publish, answer or dispute, and resolution.
+
+| Step | Call | Runtime work |
+|---|---|---|
+| Commit | `challenge_commit(object, replica, nonce, salt_commit, ℓ)` with bond `B_ch` | liveness, assignment, rate limits (`L_open`, `L_epoch`), distinct challenger; computes `challenge_id` |
+| Beacon | (none) | `R` = block randomness at `commit_height + Δ_beacon` |
+| Publish | `challenge_publish(id, salt, com, path, β[ℓ], ct[ℓ], key_hash)` | salt check; derivation of `record_index` and the points `α_j` (outside every power-of-two subgroup); Merkle path to the root; canonical `Fr` scalars and `G2` points (subgroup check) |
+| Answer | `challenge_answer(id, k)` by the replica's owner | one tagged BLAKE3 hash: `Passed` |
+| Dispute D1 | `challenge_dispute_value(id, j, β', π')` | one KZG check at `α_j` (two pairings): `ChallengerFault` |
+| Dispute D2 | `challenge_dispute_key(id, π[ℓ])` | `ℓ` KZG checks and `ℓ` pairings `e(π_j, ct_j)`, then the key: `ChallengerFault` or `Passed` |
+| Deadline | `on_initialize` | `Failed` (slash `s` of the replica's reservation; `ρ` of it to the challenger; strike) or `Abandoned` |
+
+- **Pairings in the runtime.** D1 and D2 run in Wasm through `rust-kzg-blst` (already compiled into the runtime for solution verification). The PoC measures their weight (Section 7). If they are too heavy for one extrinsic, they move to a host function, as AIP-4 Section 5 foresees.
+- **Pinned encodings** (the scheme's open issues 1, 2 and 4): `GT` as `blst_bendian_from_fp12`; the record mapping of `subspace-record-v1` from the archiver's code; the commitment path as a BLAKE3 binary Merkle path.
+- **Strikes.** `MaxStrikes` failures within `P_c` drop the replica, slash its full reservation, and start repair.
+
+### 5.2 Ingestion challenges
+
+The writer holds the data, so the writer challenges each replica once after its receipt. Its bond and compensation follow the scheme; the challenge's `Passed` outcome moves the replica to `Live`.
+
+### 5.3 Protocol audits
+
+The runtime cannot challenge (it does not hold data), so audits are **duties**: at each era, for each `Live` replica, the runtime assigns an **auditor**, another replica of the same object with a different beneficial owner, chosen by the block's randomness. The auditor must commit a challenge within the era. An auditor that skips its duty forfeits its audit fee and accrues a strike. The audit is paid from `challenge_share`. Assignment is lazy: the duty for (object, era) is a pure function of randomness and the replica set, so nothing is stored or iterated per era; an auditor proves its duty when it commits. This settles the scheme's open issue 7 for the PoC, and its weakness (colluding replicas audit each other gently) is the one the scheme states in its Section 12.3.
+
+### 5.4 Publish challenges (AIP-4 Section 5a)
+
+| Step | Call | Runtime work |
+|---|---|---|
+| Open | `publish_open(object, replica, record_index)` with deposit `d_pub` | liveness |
+| Answer | `publish_answer(id, data: [32-byte scalar; 2^15], com, path, y, π)` | Merkle path; `z = H(com ‖ blake3(data))` (Fiat–Shamir); evaluate the submitted values' polynomial at `z` by the barycentric formula over the 2^15 domain; check `y` equals it and that `π` opens `com` to `y` at `z` |
+| Deadline (`T_pub`) | `on_initialize` | not answered: slash `s`, deposit returned with a share, repair |
+
+- **Change from AIP-4.** AIP-4 has the beacon pick the point *after* submission, which would require keeping 1 MiB in state until the next block. The data are fixed by the commitment, so a Fiat–Shamir point derived from the submitted data is as sound and needs one transaction and no state: a respondent with wrong data would need `z` to be one of at most 2^15 roots of a nonzero polynomial, for each attempt. The reader then reads the record from the block body.
+- **Cost.** One barycentric evaluation (2^15 multiplications and one batch inversion) and one KZG check in Wasm, plus 1 MiB of block space. Measured in Section 7.
+
+### 5.5 Repair and exit
+
+- **Repair** starts when a replica is dropped. A replacement is assigned (4.4) and fetches the records from survivors over their endpoints. A survivor that refuses faces a publish challenge from the replacement. The replacement then submits a receipt and must pass a challenge from a surviving replica; the object returns to `Live`.
+- **Exit.** `request_exit` marks the operator `Exiting`; each of its objects is repaired as above (a cursor processes `K_exit` objects per block); when none remain and `P_c` has passed, `withdraw` releases the bond.
+
+### 5.6 Stage-1 availability attestation (AIP-6)
+
+For an object created with `attest_for: DataSegmentIds`, each replica additionally reserves `b_avail`, and on `Live` the pallet emits `AvailabilityAttested { object, segments }`. PoC-2's `Pending → Live` uses sudo; joining the two is a later step.
+
+## 6. Off-chain software
+
+- **`data-domain-operator`.**
+  - Watches the chain for assignments to it (events through the node's RPC, or in-process in L1 tests).
+  - Serves `PUT /object/{id}/record/{i}` for ingestion and `GET` for reads, checks each record against its commitment, keeps records on disk, and submits receipts.
+  - Answers retrieval challenges (opening at `α_j`, decapsulation, answer), and files D1 or D2 when a challenge is malformed.
+  - Answers publish challenges, performs audit duties, and fetches records during repair.
+  - Fault modes for tests: drop records, refuse reads, answer late, collude.
+- **`data-domain-client`.** Chunks a file into records and commits them (the archiver's mapping); creates the object; uploads to the assigned endpoints; reads and verifies records; challenges (encapsulation) with honest and malicious modes (wrong `β`, wrong `ct`, wrong key hash, no publication).
+
+## 7. Measurements
+
+| Quantity | How | Reported against |
+|---|---|---|
+| Encapsulation and decapsulation per constraint | native, one core | FHS24's laptop figures (about 2 ms and 1 ms) |
+| Opening one record at a point outside the domain | native: polynomial division of degree 2^15 and an MSM of length 2^15 | the operator's cost per challenge |
+| D1 and D2 verification | native and in the Wasm runtime (weights from benchmarks) | block weight; whether a host function is needed |
+| Publish answer verification | barycentric evaluation and one KZG check, native and Wasm | block weight; `d_pub` |
+| `create`, `receipt`, `claim`, `challenge_*` weights | FRAME benchmarks with 10, 100, 1,000 operators and 10^4–10^6 objects | constant cost per object |
+| State per object and per operator | storage sizes | AIP-4 Costs table |
+| Time to `Live` | 1 GiB object, three local operators, localhost | ingestion bound by bandwidth |
+| Repair throughput | records per second from survivors to a replacement | AIP-4 Section 6's repair-time bound |
+
+## 8. Tests
+
+### 8.1 L0: pallet with a mock runtime, and the crypto crate
+
+- Every state transition of objects, replicas, retrieval challenges (all outcomes of the scheme's Section 11, including `Void` on release during a challenge), and publish challenges.
+- Caps: the `r · min` rule, reservation arithmetic, the lopsided-bond case AIP-4 describes, slashing that breaks a cap and triggers re-replication, and the lazy conversion sweep.
+- Independence: assignment never pairs a beneficial owner or a provider; assignment fails cleanly when not enough independent bond exists.
+- Leases: accrual, claims, refunds on release and cancellation, no accrual while `Failed`.
+- Exit with objects outstanding; withdraw only after replacements and `P_c`.
+- Challenge crypto: deterministic vectors for every tag and derivation (including a rejected candidate point), encapsulation and decapsulation, D1, both branches of D2, and the scheme's negative cases (non-canonical, off-curve, wrong-subgroup and identity encodings, out-of-range scalars, a reused nonce, a wrong salt, a wrong path, a late answer, an answer after a terminal state).
+
+### 8.2 L1: farmerless development chain, operators and clients in process
+
+| Scenario | Pass condition |
+|---|---|
+| Happy path | 1 GiB object `Live` on three independent operators; reads verify; audits pass every era; lease paid; release refunds the remainder |
+| Lost data | an operator deletes a record; its next audit `Failed`; slash and strike; after `MaxStrikes` it is dropped and repair restores three replicas |
+| Withheld reads | an operator answers audits but refuses reads; a publish challenge forces the record on chain, or slashes it if it does not answer |
+| Malicious challenger | wrong `β`: D1 upheld; malformed `ct` or key hash: D2 upheld; the challenger's bond is forfeited and the replica compensated |
+| Abandoned challenge | no publication: `Abandoned`, part of the bond forfeited |
+| Mutable update | version 2 goes `Live`, the handle moves, version 1's replicas are released and refunded |
+| Sealed `AtHeight` | release happens at the height; the owner cannot release early |
+| Operator exit | all its objects re-replicated before its bond is released |
+| Slash breaks a cap | the object is re-replicated with enough bond |
+| Self-challenge | a challenger sharing a beneficial owner with the replica is rejected at commit |
+
+## 9. Questions the PoC settles
+
+For AIP-4:
+
+1. Whether the control plane's per-object costs stay constant at 10^6 objects (registry, assignment by Fenwick tree, lazy settlement and audits).
+2. Whether dispute pairings fit in the runtime or need a host function.
+3. The publish challenge with a Fiat–Shamir point (5.4), and its block-space cost.
+4. A concrete independence rule (distinct owner and provider) and how much it constrains assignment.
+5. Audit duties among replicas as the source of protocol challenges (AIP-4 open question 5, at PoC scale).
+
+For the retrieval challenge scheme: its open issues 1 (`GT` serialization), 2 (record mapping), 4 (commitments as a Merkle root), and 7 (audit duties), with measured costs for its Section 13. Its issue 3 (the beacon) follows AIP-2: block randomness from the beacon challenges.
+
+## 10. Work breakdown
+
+| Step | Content | Effort (person-weeks) |
+|---|---|---|
+| 1 | `sp-data-domain`: types, tagged hashes, derivations, Merkle tree, encapsulation and decapsulation, D1 and D2, publish check, opening at an arbitrary point; vectors and negative tests; native measurements | 1.5 |
+| 2 | `pallet-data-domain`: operators, objects, assignment and caps, leases; L0 tests | 1.5 |
+| 3 | Challenges, publish challenges, audits, repair, exit; L0 tests; benchmarks and weights, including Wasm pairings | 1.5 |
+| 4 | Operator and client software | 1.5 |
+| 5 | Test-runtime wiring, L1 scenarios, measurements, report | 1–1.5 |
+| | **Total** | **7–7.5** |
+
+Steps 1 and 2 touch no existing crate. Step 5 adds one pallet to `subspace-test-runtime`, the only file shared with PoC-2.
+
+---
+
+## 中文摘要
+
+**PoC-5 详细设计：最小版 Data Domain（AIP-4）**
+
+- **要回答的问题**：控制面（登记、租约、按质押分配副本并保证独立性、每副本上限、结算）每个对象的成本是否与对象总数无关；KZG 见证加密挑战在 Subspace 记录（约 1 MiB）上的实际成本，包括封装、解封、在评估域外的打开，以及争议检查 D1、D2 在运行时里的开销；公布挑战把整条记录上链的成本；整个生命周期能否端到端跑通，包括诚实和不诚实的运营者、写入者和挑战者。
+- **范围**：做成独立 pallet，放在开发链上；不接 domains 框架和欺诈证明，不做 BTC 质押（属于 AIP-5）、不做来源 pallet 的释放消息和向 PoAS 迁移（需要 PoC-2），一期可用性证明只发事件。
+- **代码**：
+  - 新 crate `sp-data-domain`（共享类型、挑战派生、承诺 Merkle 树、见证加密封装解封、D1/D2 和公布检查）；
+  - `pallet-data-domain`；
+  - 运营者软件和客户端；
+  - 测试运行时里只加一个 pallet，这是唯一和 PoC-2 共用的文件。
+  - L1 用无需农民的开发节点，按需出块，测试确定且快速。
+  - 记录格式与归档器完全一致，日后可直接迁入 AIP-3 数据段。
+- **链上设计要点**：
+  - 对象只存记录承诺的 Merkle 根（挑战时由挑战者提供路径），不按每 MiB 存 48 字节；
+  - 分配按空闲质押加权抽样，用 Fenwick 树做到 O(r log n)，要求同一对象的副本实际所有人和托管商都不同；
+  - 质押只能减少空闲部分，上限只会因罚没被打破，此时只重查该运营者的对象并重新复制；
+  - 租约懒结算，按需领取，不按 era 遍历对象。
+- **挑战**：
+  - 按 `aigg:storage:kzg-we-challenge:v1` 实现提交、信标、公布、应答或争议、结算的完整流程；
+  - 争议里的配对在 Wasm 运行时里执行并实测，太重就改用宿主函数；
+  - 入库挑战由写入者发起；
+  - 周期审计由运行时按随机数为每个副本指定另一个副本做审计员，不需要存储或遍历。
+  - 公布挑战改用 Fiat–Shamir 取点：数据已由承诺确定，从提交的数据派生评估点，一笔交易完成，不用把 1 MiB 暂存到下一个区块。这是对 AIP-4 的修改建议。
+- **测量**：封装、解封、域外打开、D1/D2、公布应答的原生和 Wasm 成本；各调用在 1,000 个运营者、百万对象规模下的权重；每对象状态；1 GiB 对象到 Live 的时间；修复吞吐。
+- **测试**：L0 覆盖所有状态转换、上限、独立性、租约、退出和挑战密码学的负面用例；L1 覆盖正常路径、丢数据、拒绝读取、恶意挑战者、放弃挑战、可变对象更新、按高度释放、运营者退出、罚没打破上限、自我挑战。
+- **工作量**：约 7–7.5 人周，在计划的 6–8 人周之内。
