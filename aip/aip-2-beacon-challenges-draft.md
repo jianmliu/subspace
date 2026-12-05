@@ -9,7 +9,7 @@
 | **Category** | Consensus |
 | **Requires** | none (AIP-1 is independent) |
 | **Created** | 2026-12-05 |
-| **Analysis and data** | [jianmliu/subspace/tree/main/aip/aip-2-analysis](https://github.com/jianmliu/subspace/tree/main/aip/aip-2-analysis): [`drand_sp1`](https://github.com/jianmliu/subspace/tree/main/aip/aip-2-analysis/drand_sp1), [`btc_anchor`](https://github.com/jianmliu/subspace/tree/main/aip/aip-2-analysis/btc_anchor), [`plotting`](https://github.com/jianmliu/subspace/tree/main/aip/aip-2-analysis/plotting), [`pot_speed`](https://github.com/jianmliu/subspace/tree/main/aip/aip-2-analysis/pot_speed), [`vdf_sp1`](https://github.com/jianmliu/subspace/tree/main/aip/aip-2-analysis/vdf_sp1) |
+| **Analysis and data** | [jianmliu/subspace/tree/main/aip/aip-2-analysis](https://github.com/jianmliu/subspace/tree/main/aip/aip-2-analysis): [`drand_sp1`](https://github.com/jianmliu/subspace/tree/main/aip/aip-2-analysis/drand_sp1), [`btc_anchor`](https://github.com/jianmliu/subspace/tree/main/aip/aip-2-analysis/btc_anchor), [`plotting`](https://github.com/jianmliu/subspace/tree/main/aip/aip-2-analysis/plotting), [`pot_speed`](https://github.com/jianmliu/subspace/tree/main/aip/aip-2-analysis/pot_speed), [`fork_weight`](https://github.com/jianmliu/subspace/tree/main/aip/aip-2-analysis/fork_weight), [`vdf_sp1`](https://github.com/jianmliu/subspace/tree/main/aip/aip-2-analysis/vdf_sp1) |
 
 ## Abstract
 
@@ -96,7 +96,19 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
   - the solution is valid for `global_challenge(s)`;
   - all existing checks still apply.
 - **When an input is missing:** a node that lacks the beacon entry or the Bitcoin headers delays validation in a bounded holding queue keyed by slot. It does not reject the block.
-- **Fork weight:** each block adds weight proportional to implied space, `u128::MAX / u128::from(solution_range)`, replacing `SolutionRange::MAX − solution_range` (nearly a block count). Without PoT, a small real-time fork eases its `solution_range` by up to `4×` per era until its block rate matches the honest chain and can still post valid Bitcoin timestamps; block-count weight would then fail to distinguish it for fresh nodes and light clients.
+- **Fork weight:** each block adds weight proportional to implied space, replacing `SolutionRange::MAX − solution_range` (nearly a block count):
+
+  ```text
+  weight(block) = (2^96 − 1) / max(solution_range, 1)        // u128 integer division
+  ```
+
+  - **Why space-proportional.** Without PoT, a small real-time fork eases its `solution_range` by up to `4×` per era until its block rate matches the honest chain, and it can still post valid Bitcoin timestamps. Block-count weight would then fail to distinguish it for fresh nodes and light clients.
+  - **Why `2^96 − 1` and not `u128::MAX`.** The cumulative weight stays a `u128` (`BlockForkWeight`, summed with `saturating_add`). An earlier draft used `u128::MAX / solution_range`. That puts 2^105 into every block at 100× today's space, or at the 2025 peak of 562.5 PiB, and the sum saturates after about 1.7–1.9 years. Every chain then has the same weight, and fork choice stops working. With `2^96 − 1`:
+    - a block adds at most 2^96, so the sum needs at least 2^32 blocks (817 years) to saturate even at `solution_range = 1`, and about 7 × 10^9 years at 100× today's space;
+    - the relative rounding error is below `solution_range / 2^96 ≤ 2^−32`, so a fork with a `4×` wider `solution_range` adds 1/4 of the weight per block, to within that error;
+    - `max(solution_range, 1)` removes the division by zero, and a block at `solution_range = SolutionRange::MAX` (the test runtime) still adds weight 2^32, so the test-only special case in `calculate_block_fork_weight` is no longer needed.
+  - **Across activation.** Blocks before the activation slot keep today's weight and blocks after it use the new one. Every branch counts the same block heights the same way, so branches that diverge before activation are still compared consistently. The weight carried over from before the fork, about 2^87.4 at today's height, does not affect the bounds above.
+  - Figures: [`aip-2-analysis/fork_weight`](./aip-2-analysis/fork_weight/).
 - **Verification cost:** one BLS signature check per block, a few milliseconds natively.
 
 ### 6. Bitcoin timestamps
@@ -128,7 +140,7 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 | `Δ` | 4 h | anchor lag; bounds colluding lookahead |
 | `S` | 6 h | timestamp timeliness slack |
 | Timestamp period | one era (2,016 blocks) | about 8 Bitcoin transactions a day |
-| Fork weight | `u128::MAX / u128::from(solution_range)` | proportional to implied space |
+| Fork weight | `(2^96 − 1) / max(solution_range, 1)` in `u128` | proportional to implied space; at least 2^32 blocks before the `u128` sum can saturate |
 
 ## Rationale
 
@@ -174,6 +186,7 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
   - **drand outage:** block production halts, as in Filecoin. Governance can rotate the beacon key or trigger an emergency fallback via runtime upgrade if quicknet is retired.
   - **Bitcoin stall:** if fewer than about six Bitcoin blocks are mined over four hours (`3.1 × 10^-6` analytic probability), rounds wait for the crossing Bitcoin header rather than falling back to `⊥`, preserving determinism across live and historical verifiers.
   - **Relayer outage:** eras go untimestamped, which weakens fresh-node and verifier protection for those eras but does not stop the chain.
+- **Fork-weight arithmetic.** The cumulative weight is a saturating `u128`. If any reachable `solution_range` let it saturate within the chain's life, every chain would tie and fork choice would fail. The numerator `2^96 − 1` keeps at least 2^32 blocks of headroom whatever the solution range (Section 5).
 - **Clock attacks.** Nodes with skewed clocks may reject or delay valid blocks; the standard NTP-based mitigations of slot-clock chains apply.
 - **Unchanged:** the 100-block archiving-point rejection and the archiver's refusal to reorganize past archived blocks. We recommend, independently of this AIP, applying the archiving-point check to every block origin, not only `NetworkBroadcast`.
 
@@ -223,7 +236,7 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 - **改什么**：
   - 每个 slot 的全局挑战改由 drand quicknet 信标产生（每 3 秒一个 BLS 门限签名），并混入一个比特币区块哈希。这个区块由基于比特币 MTP 的确定性规则选出：`MTP(h) > T − Δ` 的最低高度，`Δ = 4` 小时（不设基于超时或时间戳的自动 `⊥` 回退，以防比特币允许回填旧时间戳导致实时节点与历史同步节点分歧）。
   - slot 按墙钟时间划分（仍为 1 秒，每 3 个 slot 共用一轮信标）。
-  - 分叉选择权重由近乎区块计数的 `MAX − solution_range` 改为按隐含空间加权 `u128::MAX / solution_range`，防止低空间实时分叉在降难度后凭相同出块速率混淆轻客户端与新节点。
+  - 分叉选择权重由近乎区块计数的 `MAX − solution_range` 改为按隐含空间加权 `(2^96 − 1) / max(solution_range, 1)`，防止低空间实时分叉在降难度后凭相同出块速率混淆轻客户端与新节点。分子取 2^96 而不是 `u128::MAX`：早先的 `u128::MAX / solution_range` 在空间达到今天的 100 倍（或 2025 年峰值）时，每块权重约 2^105，u128 累计和约 1.7–1.9 年后饱和，所有链权重相同，分叉选择失效；改后无论 solution_range 多小，至少 2^32 块（817 年）才会饱和，舍入误差不超过 2^-32，并消除了除以零。
   - 每个 era 把归档确认点区块哈希及最新归档段头哈希前缀写入比特币（OP_RETURN），作为时间戳。
   - 删除计时者、PoT 检查点和 gossip、熵注入。绘图、PoAS 审计、难度调整和奖励都不变，现有绘图继续有效；可作为独立共识硬分叉先行上线。
 - **为什么**：AES PoT 只能靠重算来验证，轻客户端和 SNARK 都无法验证；它依赖 AES 硬件对等，运维也复杂。类群 VDF 需要 3,200–4,096 位判别式和 ASIC 计时者，SNARK 成本约 3.0e11 gas/era（外推）。drand 一个 era 的验证实测只需 9.8e8 gas。

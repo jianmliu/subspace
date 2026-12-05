@@ -33,7 +33,7 @@ Space is the protocol's own estimate: `pieces = MAX / 6 / 2^15 × 2^16 / solutio
 | 2026-01-22 | about 35 PiB |
 | 2026-08 to 2026-12 | 5–7.5 PiB (5.1 PiB at 2026-12-05) |
 
-Fastest net growth, a lower bound on plotting because re-plotting is not counted. `W` converts it into TiB of source data a day that its data slots (`1 − φ` = half of each sector) could bring to replication 25 (`e(25)` = 5.41 × 10^7 record encodings per TiB):
+Fastest net growth. In these launch months every sector was new, so net growth is close to plotting. Afterwards it is not, because plots go online and offline (see [`../solution_history`](../solution_history/), which measures plotting from solutions' `history_size`). `W` converts it into TiB of source data a day that its data slots (`1 − φ` = half of each sector) could bring to replication 25 (`e(25)` = 5.41 × 10^7 record encodings per TiB):
 
 | Window | Sectors a day | `W`, TiB a day | AIP-6 `Q = 2β·W`, `β` = 0.5 |
 |---|---|---|---|
@@ -47,5 +47,5 @@ AIP-3 data-class capacity, `(1 − φ) × space / (2ρ)` at `φ` = 0.5 and `ρ` 
 ## Limitations
 
 - Space is estimated from the solution range, not measured; the solution range adjusts once per era, so short-term figures are noisy.
-- Net growth undercounts plotting: re-plots of expired sectors and replacements of departing farmers are not visible in it. AIP-6's estimator, based on `Solution::history_size`, would count them; it is not yet validated on historical solutions (AIP-6, Open question 4).
+- Net growth is not plotting outside the launch months. Re-plots and replacements of departing farmers are not visible in it, and plots going online or offline show up as growth or loss. [`../solution_history`](../solution_history/) measures plotting from solutions instead.
 - The causes of the drops in September 2025 and January 2026 were not investigated.

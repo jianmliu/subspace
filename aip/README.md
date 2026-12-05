@@ -2,7 +2,7 @@
 
 Draft AIPs for storage that can be written, released, and scaled on succinctly verifiable history (CRUD) for Autonomys. They are drafts for discussion, not adopted proposals.
 
-See also the [implementation plan and proofs of concept](./implementation-plan.md).
+See also the [implementation plan and proofs of concept](./implementation-plan.md), and the [100× scale review](./scale-review-100x.md).
 
 Start with the [series overview](./aip-series-overview.md): the main line (AIP-2, 3, 4, 6, 7) does not depend on witness encryption; AIP-5 is the series' only bet on it; AIP-1 and a WE Bitcoin bridge are outside the series.
 
@@ -13,7 +13,7 @@ Start with the [series overview](./aip-series-overview.md): the main line (AIP-2
 | 3 | [Retention predicates: deletion conditions fixed at write time](./aip-3-retention-predicates-draft.md) | — | |
 | 4 | [Data Domain: stake-secured off-chain storage with CRUD](./aip-4-data-domain-draft.md) | — | |
 | 5 | [Native BTC stake for Data Domain operators, slashed by witness encryption](./aip-5-btc-stake-we-slashing-draft.md) | 3, 4, 6 (`Plotted`), verifiable WE; 2 only for the Autonomys slashing path (bounded MVP: 4 + Bitcoin path + `Burn`) | |
-| 6 | [Blob ingestion and data availability for data segments](./aip-6-blob-ingestion-availability-draft.md) | 3 (stage 1 also 4) | [`aip-6-analysis`](./aip-6-analysis/space_history/) |
+| 6 | [Blob ingestion and data availability for data segments](./aip-6-blob-ingestion-availability-draft.md) | 3 (stage 1 also 4) | [`space_history`](./aip-6-analysis/space_history/), [`solution_history`](./aip-6-analysis/solution_history/) |
 | 7 | [Data availability sampling for data segments](./aip-7-data-availability-sampling-draft.md) | 6 | |
 
 Notes:
