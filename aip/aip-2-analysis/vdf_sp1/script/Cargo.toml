@@ -1,0 +1,13 @@
+[package]
+name = "vdf-verify-script"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+sp1-sdk = { version = "=6.10.0", default-features = false }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[features]
+# Use SP1's portable executor. In our environment the native JIT executor aborted on the
+# u256x2048_mul precompile, including on SP1's own u256x2048-mul test program.
+portable = ["sp1-sdk/profiling"]

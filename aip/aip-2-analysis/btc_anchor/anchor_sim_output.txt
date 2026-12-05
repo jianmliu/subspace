@@ -1,0 +1,6 @@
+DELTA | FIRST: lookahead median / p99 / max (h) | depth median / p1 | anchor not mined at T: probability, mean wait (min) | HIGH: late change
+  1 h |  0.05 /  0.70 /  0.91 |   0 /   0 | 4.5e-01,  21.7 | 2.9e-01
+  2 h |  1.05 /  1.70 /  1.94 |   6 /   0 | 2.1e-02,  15.5 | 7.6e-03
+  3 h |  2.05 /  2.70 /  2.93 |  12 /   3 | 3.7e-04,  13.0 | 1.1e-04
+  4 h |  3.05 /  3.70 /  3.95 |  18 /   7 | 0.0e+00,   0.0 | 0.0e+00
+  5 h |  4.05 /  4.70 /  4.94 |  24 /  12 | 0.0e+00,   0.0 | 0.0e+00
