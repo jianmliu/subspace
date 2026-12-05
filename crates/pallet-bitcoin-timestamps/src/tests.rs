@@ -4,12 +4,13 @@
 //! path is tested on regtest chains mined here.
 
 use crate::mock::{
-    DEPTH, PERIOD, SLACK, Test, new_test_ext, rewards, set_can_pay, set_keep, set_now,
-    set_segment_header,
+    DEPTH, MAX_REORG_DEPTH, PERIOD, SLACK, Test, new_test_ext, rewards, set_can_pay, set_keep,
+    set_now, set_segment_header,
 };
 use crate::{
     BestHeader, CanonicalChain, Checkpoint, CheckpointHeight, EraEnds, Error, Event,
-    HashesAtHeight, Headers, Pallet, RawHeader, TimestampProof, Timestamps,
+    HashesAtHeight, Headers, Pallet, RawHeader, RewardedEras, TimestampProof, Timestamps,
+    TimestampsAtHeight,
 };
 use frame_support::pallet_prelude::ValidateUnsigned;
 use frame_support::traits::Hooks;
@@ -1116,4 +1117,207 @@ fn assert_canonical_consistent_from(lowest: u32) {
         );
         hash = Headers::<Test>::get(hash).unwrap().header.prev_blockhash;
     }
+}
+
+// Bitcoin reorganizations after a timestamp
+
+#[test]
+fn reorganized_timestamps_are_reverted() {
+    let checkpoint = regtest_checkpoint();
+    let base = tip_of(&checkpoint.headers);
+    new_test_ext(Some(checkpoint)).execute_with(|| {
+        set_segment_header(Some([3; 32]));
+        run_to_block(2 * PERIOD + 1);
+        set_now(u64::from(T0) + 1_000_000);
+        let c0 = era_commitment(0);
+        let tx = transaction(&[(0, c0.to_script().to_vec()), (330, p2tr_to(9))], 1);
+
+        // Recorded at height 11, and its recipient paid
+        let (block, proof) = block_with(base, T0 + 7_000, tx.clone());
+        let mut headers = vec![block];
+        headers.extend(mine_chain(
+            block.header().block_hash(),
+            T0 + 7_600,
+            DEPTH - 1,
+            1,
+        ));
+        assert_ok!(BitcoinTimestamps::submit_headers(
+            RawOrigin::None.into(),
+            headers
+        ));
+        assert_ok!(BitcoinTimestamps::submit_timestamp(
+            RawOrigin::None.into(),
+            proof.clone()
+        ));
+        assert_eq!(rewards(), vec![(0, 9)]);
+        assert_eq!(
+            TimestampsAtHeight::<Test>::get(11).unwrap().to_vec(),
+            vec![0]
+        );
+
+        // A longer branch from the checkpoint without the transaction: the record is reverted
+        let side = mine_chain(base, T0 + 7_100, DEPTH + 1, 2);
+        System::reset_events();
+        assert_ok!(BitcoinTimestamps::submit_headers(
+            RawOrigin::None.into(),
+            side.clone()
+        ));
+        assert_eq!(
+            BitcoinTimestamps::best(),
+            Some((tip_of(&side), 10 + DEPTH + 1))
+        );
+        assert_eq!(Timestamps::<Test>::get(0), None);
+        assert_eq!(TimestampsAtHeight::<Test>::get(11), None);
+        assert!(RewardedEras::<Test>::contains_key(0));
+        assert!(System::events().iter().any(|r| {
+            r.event
+                == Event::TimestampReverted {
+                    era: 0,
+                    bitcoin_block_hash: proof.block_hash,
+                }
+                .into()
+        }));
+        assert!(!BitcoinTimestamps::is_timely(0));
+        // The old proof no longer counts
+        assert_noop!(
+            BitcoinTimestamps::submit_timestamp(RawOrigin::None.into(), proof),
+            Error::<Test>::NotCanonical
+        );
+
+        // The same transaction mined again on the new branch: recorded again, not paid again
+        let (again, again_proof) = block_with(tip_of(&side), T0 + 12_000, tx);
+        let mut headers = vec![again];
+        headers.extend(mine_chain(
+            again.header().block_hash(),
+            T0 + 12_600,
+            DEPTH - 1,
+            3,
+        ));
+        assert_ok!(BitcoinTimestamps::submit_headers(
+            RawOrigin::None.into(),
+            headers
+        ));
+        System::reset_events();
+        assert_ok!(BitcoinTimestamps::submit_timestamp(
+            RawOrigin::None.into(),
+            again_proof
+        ));
+        let height = 10 + DEPTH + 2;
+        assert_eq!(Timestamps::<Test>::get(0).unwrap().bitcoin_height, height);
+        assert_eq!(
+            TimestampsAtHeight::<Test>::get(height).unwrap().to_vec(),
+            vec![0]
+        );
+        assert_eq!(rewards(), vec![(0, 9)]);
+        assert!(!System::events().iter().any(|r| matches!(
+            r.event,
+            crate::mock::RuntimeEvent::BitcoinTimestamps(Event::TimestampRewarded { .. })
+        )));
+    });
+}
+
+#[test]
+fn deep_reorganizations_are_refused() {
+    let checkpoint = regtest_checkpoint();
+    let base = tip_of(&checkpoint.headers);
+    new_test_ext(Some(checkpoint)).execute_with(|| {
+        set_now(u64::from(T0) + 1_000_000);
+        let main = mine_chain(base, T0 + 7_000, MAX_REORG_DEPTH + 2, 1);
+        assert_ok!(BitcoinTimestamps::submit_headers(
+            RawOrigin::None.into(),
+            main.clone()
+        ));
+        let best = BitcoinTimestamps::best().unwrap();
+        assert_eq!(best.1, 10 + MAX_REORG_DEPTH + 2);
+
+        // A heavier branch from the checkpoint would replace 17 blocks: refused, in the pool too
+        let deep = mine_chain(base, T0 + 7_100, MAX_REORG_DEPTH + 3, 2);
+        let (stored, overtaking) = deep.split_at(deep.len() - 1);
+        // Not heavier yet: stored as a side branch
+        assert_ok!(BitcoinTimestamps::submit_headers(
+            RawOrigin::None.into(),
+            stored.to_vec()
+        ));
+        assert_eq!(BitcoinTimestamps::best(), Some(best));
+        assert_noop!(
+            BitcoinTimestamps::submit_headers(RawOrigin::None.into(), overtaking.to_vec()),
+            Error::<Test>::ReorgTooDeep
+        );
+        assert!(
+            BitcoinTimestamps::validate_unsigned(
+                TransactionSource::External,
+                &crate::Call::submit_headers {
+                    headers: overtaking.to_vec()
+                }
+            )
+            .is_err()
+        );
+
+        // A branch replacing exactly `MaxReorgDepth` blocks is followed
+        let fork_parent = main[1].header().block_hash();
+        let ok = mine_chain(fork_parent, T0 + 7_200, MAX_REORG_DEPTH + 1, 3);
+        assert_ok!(BitcoinTimestamps::submit_headers(
+            RawOrigin::None.into(),
+            ok.clone()
+        ));
+        assert_eq!(
+            BitcoinTimestamps::best(),
+            Some((tip_of(&ok), 10 + MAX_REORG_DEPTH + 3))
+        );
+        assert_canonical_consistent();
+    });
+}
+
+#[test]
+fn timestamps_per_bitcoin_block_are_bounded() {
+    let checkpoint = regtest_checkpoint();
+    let base = tip_of(&checkpoint.headers);
+    new_test_ext(Some(checkpoint)).execute_with(|| {
+        set_segment_header(Some([3; 32]));
+        run_to_block(5 * PERIOD + 1);
+        set_now(u64::from(T0) + 1_000_000);
+        // Eras 0 to 4 committed in one block; the mock allows 4 per block
+        let txs: Vec<Vec<u8>> = (0..5)
+            .map(|era| transaction(&[(0, era_commitment(era).to_script().to_vec())], era as u8))
+            .collect();
+        let txids: Vec<Hash256> = txs
+            .iter()
+            .map(|raw| Transaction::parse(raw).unwrap().txid)
+            .collect();
+        let block = mine(base, merkle(&txids, 0).0, T0 + 7_000);
+        let mut headers = vec![block];
+        headers.extend(mine_chain(
+            block.header().block_hash(),
+            T0 + 7_600,
+            DEPTH - 1,
+            1,
+        ));
+        assert_ok!(BitcoinTimestamps::submit_headers(
+            RawOrigin::None.into(),
+            headers
+        ));
+        for (index, tx) in txs.into_iter().enumerate() {
+            let proof = TimestampProof {
+                block_hash: block.header().block_hash(),
+                transaction: tx,
+                index: index as u32,
+                merkle_branch: merkle(&txids, index).1,
+            };
+            if index < 4 {
+                assert_ok!(BitcoinTimestamps::submit_timestamp(
+                    RawOrigin::None.into(),
+                    proof
+                ));
+            } else {
+                assert_noop!(
+                    BitcoinTimestamps::submit_timestamp(RawOrigin::None.into(), proof),
+                    Error::<Test>::TooManyTimestampsInBlock
+                );
+            }
+        }
+        assert_eq!(
+            TimestampsAtHeight::<Test>::get(11).unwrap().to_vec(),
+            vec![0, 1, 2, 3]
+        );
+    });
 }

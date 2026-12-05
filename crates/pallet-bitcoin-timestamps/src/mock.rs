@@ -94,6 +94,8 @@ pub const PERIOD: u64 = 10;
 pub const SLACK: u32 = 6 * 60 * 60;
 /// Confirmations for timestamps.
 pub const DEPTH: u32 = 6;
+/// Deepest reorganization followed.
+pub const MAX_REORG_DEPTH: u32 = 15;
 
 impl crate::Config for Test {
     type UnixTime = MockTime;
@@ -106,6 +108,9 @@ impl crate::Config for Test {
     type Reward = MockReward;
     type HeadersToKeep = Keep;
     type MaxPrunePerSubmission = ConstU32<500>;
+    type MaxReorgDepth = ConstU32<MAX_REORG_DEPTH>;
+    type MaxTimestampsPerBitcoinBlock = ConstU32<4>;
+    type WeightInfo = ();
 }
 
 pub fn new_test_ext(checkpoint: Option<Checkpoint>) -> TestExternalities {

@@ -1024,7 +1024,12 @@ parameter_types! {
     /// Bitcoin headers kept below the tip: two retarget periods.
     pub const BitcoinHeadersToKeep: u32 = 4_032;
     /// Heights pruned at most per header submission.
-    pub const MaxBitcoinPrunePerSubmission: u32 = 2_000;
+    pub const MaxBitcoinPrunePerSubmission: u32 = 100;
+    /// Deepest Bitcoin reorganization followed: a day of blocks. The deepest on record is 53
+    /// blocks (2010, the value-overflow fork); a Bitcoin block this deep is final for the relay.
+    pub const MaxBitcoinReorgDepth: u32 = 144;
+    /// Timestamps recorded at most in one Bitcoin block.
+    pub const MaxTimestampsPerBitcoinBlock: u32 = 16;
     /// Reward for an era's first Bitcoin timestamp. Placeholder: AIP-2 proposes about
     /// 20,000 sats-equivalent per era, converted to AI3 at a governance-set rate.
     pub const BitcoinTimestampReward: Balance = 10 * AI3;
@@ -1068,6 +1073,9 @@ impl pallet_bitcoin_timestamps::Config for Runtime {
     type Reward = TreasuryTimestampReward;
     type HeadersToKeep = BitcoinHeadersToKeep;
     type MaxPrunePerSubmission = MaxBitcoinPrunePerSubmission;
+    type MaxReorgDepth = MaxBitcoinReorgDepth;
+    type MaxTimestampsPerBitcoinBlock = MaxTimestampsPerBitcoinBlock;
+    type WeightInfo = ();
 }
 
 impl pallet_domains::extensions::DomainsCheck for Runtime {
