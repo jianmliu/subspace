@@ -235,7 +235,7 @@ A blob pays, at `open_blob`:
 2. **Plotted and demotion statistics.** Simulate `ρ_P`, `ρ_D`, `ε_P`, `ε_D`, `h_seg`, and `T_min` against farmer churn and refresh lag.
 3. **Partial-segment withholding.** Whether a cell-level sampling target per segment, rather than per blob, should gate `Live` for value-bearing blobs.
 4. **`Q` and `μ`.** Calibrate against the network's plotting capacity rather than its realized rate (AIP-3, Open question 4).
-5. **Retrieval.** PoAS rewards holding pieces, not serving them. Readers of data segments need a retrieval incentive or service (research proposal RQ-A4).
+5. **Retrieval.** Addressed in research proposal Section 7.5: consensus cannot reward serving, so readers pay per piece off chain; the recovery bounty guarantees reads of PoAS data; caches stay at 1%, and cold reads from plots cost about 300 CPU core-hours per TiB. Open: the off-chain service protocol.
 6. **Bundling.** An aggregator protocol for small writers that share a predicate instance.
 
 ## References

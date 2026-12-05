@@ -102,6 +102,17 @@ Availability rests on three things:
   - Anyone holding the data may also challenge, paying a deposit returned on a valid challenge.
 - **Failure.** A failed or unanswered challenge slashes the replica's reserved bond by a fraction `s`, pays the challenger, and starts repair. A replica that fails repeatedly is dropped, and its full reservation is slashed.
 
+### 5a. Publish challenges (read guarantee)
+
+A retrieval challenge proves that a replica holds a record, not that it delivers it. Publish challenges guarantee delivery:
+
+- **Opening.** A reader that has been refused a piece of a `Live` object opens a publish challenge naming the replica and the piece, with a deposit `d_pub`.
+- **Answering.** The replica must publish the piece in a Data Domain block within `T_pub`. The runtime checks it against the record commitment without recomputing the commitment: a beacon picks a point after submission, the replica opens the commitment there, and the runtime evaluates the submitted values at that point (as in the recovery bounty's on-chain fallback, Durable gate analysis Section 8.6).
+- **Outcomes.**
+  - If the piece is published in time, the reader's deposit pays for the block space and the reader obtains the piece from the domain. A replica that refuses reads therefore gains nothing and pays for publication.
+  - If it is not, the replica's reservation for the object is slashed by `s`, the reader's deposit is returned with a share of the slash, and repair starts, as for a failed retrieval challenge.
+- **Normal reads stay off chain** and are paid by readers (research proposal Section 7.5). Publish challenges are a deterrent: a piece is about 1 MiB, so publishing is costly and is meant to be rare.
+
 ### 6. Repair and exit
 
 - **Repair** starts at the first missing replica. A replacement is assigned as in Section 3, fetches from survivors, and submits a receipt and a passed challenge.
@@ -130,7 +141,9 @@ Availability rests on three things:
 | `r` | 3 | distinct independence profiles |
 | `margin` | 2 | value at risk at most half the reserved bond |
 | `P_c` (challenge period) | one era (2,016 blocks) | |
-| `s` (slash fraction per failed challenge) | 10% of the reservation | full reservation on repeated failure |
+| `s` (slash fraction per failed challenge) | 10% of the reservation | full reservation on repeated failure; also for unanswered publish challenges |
+| `T_pub` (publish deadline) | 100 blocks | |
+| `d_pub` (publish challenge deposit) | the block-space cost of one piece | |
 | Minimum operator bond | governance-set | |
 | Exit lock | until replacements hold all objects, plus `P_c` | |
 
@@ -150,7 +163,7 @@ Availability rests on three things:
 
 - **Value beyond stake.** Prevented by caps (Section 3). The remaining risk is the conversion parameter lagging a fall in the AI3 price, so the margin should cover the price volatility expected between updates.
 - **Correlated loss.** Mitigated by independence profiles. Profiles are self-declared, and only provable misdeclaration is slashable, so a single owner hiding behind several profiles remains a risk.
-- **Withholding while answering challenges.** An operator may answer challenges but refuse reads. Reads by challengers and repairs fetch whole records, and a refusal there is treated as a failed challenge. Read guarantees beyond this (latency) are open.
+- **Withholding while answering challenges.** An operator may answer retrieval challenges but refuse reads. Publish challenges (Section 5a) make that refusal costly: the operator must publish the piece on chain or be slashed. What remains open is latency: how fast an object of many GiB can be read under these mechanisms.
 - **Bribery to delete.** Deleting costs the replicas' reservations if detected. The recovery bounty of the Durable gate analysis (Section 8.6) can make deletion bribes worthless: a paid deleter does better to keep a copy and wait for the bounty.
 - **Concentration.** At 2026-12-05 the largest of the 4 mainnet domain operators held 53% of the stake. A Data Domain needs a broader set of storage operators before it can carry meaningful value.
 
@@ -179,7 +192,7 @@ Availability rests on three things:
 
 ## Open questions
 
-1. **Read latency guarantees** for readers (RQ-A4).
+1. **Read latency guarantees** for readers (RQ-A4). Who pays for reads is settled (readers, research proposal Section 7.5), and publish challenges guarantee delivery. The time bound for large objects is open.
 2. **Proof of independence** beyond self-declaration.
 3. **Whether nominators' stake is slashable** for storage duties. (BTC bonds, including delegated BTC, are in AIP-5.)
 4. **The conversion parameter's update cadence and margin.**
@@ -211,4 +224,5 @@ Availability rests on three things:
   - 作为 Route C 的入口，对象需要时迁入数据段，记录格式相同，不必重新计算承诺；达到 Plotted 后才进入承担价值的阶段。
 - **BTC 质押**：用 WE 罚没的原生 BTC 质押单独写成 AIP-5；按 AIP-5 计入的 BTC 质押视同保留质押，以 BTC 计价的对象由 BTC 质押担保时不需要换算。
 - **兼容性**：运营这个 domain 不需要共识硬分叉；与共识相关的确认消息和释放消息属于 AIP-3 和 AIP-6。
-- **待定**：读取延迟保证；如何证明运营者真的彼此独立；提名人的质押是否可罚没；换算系数的更新周期和余量；协议挑战的资金和调度；恢复赏金的参数。
+- **读取保证**：新增“公布或罚没”挑战。读者被拒绝读取时可以发起挑战，运营者必须在期限内把 piece 公布到 domain 区块里，否则按失败挑战罚没；公布的区块空间由读者押金支付，所以拒绝读取的运营者得不到任何好处。日常读取仍在链下进行，由读者付费。
+- **待定**：大对象的读取延迟上限；如何证明运营者真的彼此独立；提名人的质押是否可罚没；换算系数的更新周期和余量；协议挑战的资金和调度；恢复赏金的参数。

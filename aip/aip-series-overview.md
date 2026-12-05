@@ -81,7 +81,7 @@ There are no cycles. AIP-2 and AIP-3 are independent of each other and of everyt
 
 - **Plotting throughput** bounds how fast data can be written. Writing needs re-encoding, and the network realizes 6,000–14,000 sectors a day. AIP-6's quota (0.1 TiB a day) follows from it.
 - **Capacity** is bounded by the data share of sectors and the replication target: about 64 TiB at `φ` = 0.5 and replication 25 (AIP-3). It grows only with the network's space.
-- **Reads have no incentive.** PoAS rewards holding pieces, not serving them. A retrieval incentive or service is a research question (RQ-A4), not yet an AIP.
+- **Reads are paid by readers, not by consensus.** A third party cannot verify that data was served, so serving cannot be rewarded at the consensus level. Readers pay per piece off chain; the recovery bounty guarantees reads of PoAS data; AIP-4's publish challenges guarantee reads from Data Domain replicas. Caches stay at 1%, so cold reads are served from plots at about 300 CPU core-hours per TiB, and their price reflects it. The off-chain service protocol is not yet specified (research proposal Section 7.5).
 
 ## 8. Relation to the research proposal
 
@@ -107,5 +107,5 @@ The research proposal (*AI3 WE storage chain*) starts from WE and asks what Auto
   - 体系外：AIP-1（投票奖励，单独的激励问题）、WE 比特币桥（独立应用）。
 - **依赖**：没有循环；AIP-2 和 AIP-3 互相独立。
 - **部署顺序**：AIP-3 → AIP-4 + AIP-6 一期 → AIP-2（也可以更早）→ AIP-7（之后一期退役）→ AIP-5（仅当可验证 WE 已经实用；可以先用比特币路径加默认销毁）。
-- **扩容的真正约束和未覆盖的部分**：绘图吞吐限制写入速度；容量约 64 TiB，只随全网空间增长；读取没有激励，目前只是研究问题。
+- **扩容的真正约束和未覆盖的部分**：绘图吞吐限制写入速度；容量约 64 TiB，只随全网空间增长；读取由读者付费而不是共识层奖励（服务无法被第三方验证）：链下按 piece 付费，恢复赏金和 AIP-4 的“公布或罚没”挑战保证必须读到的数据，冷读从 plot 解码约每 TiB 300 核时；链下服务协议尚未规范。
 - **与研究提案的关系**：研究提案从 WE 出发，问 Autonomys 需要什么；AIP 系列是它的落地结果，保留能独立成立的部分，把依赖 WE 的部分隔离在 AIP-5。研究提案的出发点不代表本系列押注 WE。
