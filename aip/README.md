@@ -2,7 +2,7 @@
 
 Draft AIPs for storage that can be written, released, and scaled on succinctly verifiable history (CRUD) for Autonomys. They are drafts for discussion, not adopted proposals.
 
-See also the [implementation plan and proofs of concept](./implementation-plan.md).
+See also the [implementation plan and proofs of concept](./implementation-plan.md), and the [100× scale review](./scale-review-100x.md).
 
 Start with the [series overview](./aip-series-overview.md): the main line (AIP-2, 3, 4, 6, 7) does not depend on witness encryption; AIP-5 is the series' only bet on it; AIP-1 and a WE Bitcoin bridge are outside the series.
 
