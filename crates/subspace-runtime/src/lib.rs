@@ -1075,7 +1075,7 @@ impl pallet_bitcoin_timestamps::Config for Runtime {
     type MaxPrunePerSubmission = MaxBitcoinPrunePerSubmission;
     type MaxReorgDepth = MaxBitcoinReorgDepth;
     type MaxTimestampsPerBitcoinBlock = MaxTimestampsPerBitcoinBlock;
-    type WeightInfo = ();
+    type WeightInfo = weights::pallet_bitcoin_timestamps::WeightInfo<Runtime>;
 }
 
 impl pallet_domains::extensions::DomainsCheck for Runtime {

@@ -151,6 +151,15 @@ The runtime side of AIP-2 Section 6, wired into `subspace-runtime` at pallet ind
 - **Reorganized timestamps.** Records are indexed by the height of their Bitcoin block, at most 16 per block. When a reorganization replaces or removes that block, the record is removed with a `TimestampReverted` event, and the era can be timestamped again, typically by the same transaction mined on the new branch. The reward is not paid again: the first record settled it. Tests: a record reverted by a longer branch, its old proof refused, and the same transaction recorded again on the new branch without a second reward; with the tests' limits of 15 blocks and 4 timestamps, a reorganization replacing 17 blocks is refused (in the pool too) while one replacing 15 is followed, and a fifth timestamp in one block is refused.
 - **Pruning.** Only headers within 4,032 of the canonical tip are kept, with every branch at the pruned heights, at most 100 heights per submission. Stored headers carry their median-time and retarget context, so nothing older is needed. Tests: 100 headers relayed with 20 kept leave exactly the last 21 heights, branches at pruned heights are removed, a branch from a pruned header is refused, and a reorganization inside the kept window still works.
 - **Weights** are benchmarked (`benchmarking.rs`, generated into `crates/subspace-runtime/src/weights/pallet_bitcoin_timestamps.rs`): header submission, reorganization by depth with full blocks of timestamps, pruning, timestamp proofs by transaction size and Merkle depth, and the era-end hook. A header submission is charged for the deepest reorganization and the most pruning, and refunded what it did not use.
+  Measured on a cloud VM (Intel Xeon, wasm compiled; reference times, before database weights):
+  - a header: 9.5 µs;
+  - a timestamp proof: 49 µs, plus 5.6 ns per transaction byte and 1.0 µs per Merkle level;
+  - a reorganization: 107 µs per replaced block, with 16 timestamps in each;
+  - pruning: 22 µs per height;
+  - initialization: 2.1 µs per checkpoint header;
+  - the era-end hook: 7.3 µs.
+
+  In the runtime the database weights dominate. A replaced block costs 19 reads and 18 writes, so the 144-block limit and 100 pruned heights are what a submission is charged for in advance: with 1,000 headers, about 0.36 s of the 1.5 s a 2-second block allows normal extrinsics (ParityDb weights).
 - **Not done:** the relayer itself.
 
 ## 8. When the AIPs go to the forum
