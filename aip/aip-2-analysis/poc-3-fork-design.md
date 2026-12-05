@@ -4,7 +4,7 @@
 |---|---|
 | **Covers** | [AIP-2](../aip-2-beacon-challenges-draft.md): replacing proof of time with drand challenges, Bitcoin anchors, and Bitcoin timestamps |
 | **Builds on** | the shadow mode in [`shadow/`](./shadow/) (real drand, Bitcoin, and mainnet slot data) |
-| **Status** | Design, 2026-12-05. No code yet |
+| **Status** | Design, 2026-12-05. Step 1 (`sp-beacon`, `sp-bitcoin-anchor`) and the drand client of step 2 (`sc-beacon`) built (Section 12) |
 | **Code base** | this repository at `1b94fb0d0`. Line numbers below refer to that commit |
 
 This document turns AIP-2 into a code-level plan for the PoC-3 fork: which crates and functions change, what is new, how activation works, and how it is tested. It also proposes answers to AIP-2's two remaining open questions (Section 10) and lists the changes to AIP-2 that the design needs (Section 11).

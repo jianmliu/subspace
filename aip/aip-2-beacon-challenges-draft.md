@@ -186,7 +186,7 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 
 | Parameter | Value | Note |
 |---|---|---|
-| Beacon | drand quicknet | chain hash and public key in the chain spec; governance-rotatable in emergencies |
+| Beacon | drand quicknet | chain hash and public key in a slot-keyed beacon schedule in the chain spec; planned changes by runtime upgrade, emergency changes by client release (Section 1) |
 | Slot duration | 1 s | three slots per beacon round |
 | `MAX_DRIFT` | 2 s | future-block tolerance |
 | `Δ` | 4 h | anchor lag; bounds colluding lookahead (3.92 h on real headers) |
@@ -264,7 +264,8 @@ A code-level design of the fork, with the affected crates and functions, activat
    - pre-digest changes in `sp-consensus-subspace`;
    - slot worker on wall-clock slots and bounded deferred-validation queue in `sc-consensus-subspace`;
    - Bitcoin header follower and anchor rule;
-   - timestamp pallet and relayer.
+   - votes and domain bundle election proofs on beacon challenges;
+   - timestamp pallet with a runtime Bitcoin header relay, and the relayer.
 2. Local testnet: liveness under drand delays, slow Bitcoin intervals, shallow Bitcoin reorgs, and clock skew; era difficulty transition across the hard-fork block.
 3. Public testnet, then an audit, then mainnet activation.
 
@@ -307,7 +308,7 @@ A code-level design of the fork, with the affected crates and functions, activat
   - drand：挑战在所有分叉上相同，无法被磨；
   - 比特币锚点：drand 门限即使合谋，最多提前约 4 小时知道挑战，避免“绘一次、只留中奖部分”；
   - 比特币时间戳：只承认按时写入比特币的历史，伪造的分叉必须实时构建，因而必须持有存储，恢复了 PoT 原本提供的这层保护。思路来自 Babylon，但不依赖签名法定人数，而是做及时性检查并配合空间加权分叉选择。
-- **信任**：只信任 drand 门限（不合谋、持续出值，紧急情况下可由治理轮换公钥）和比特币，加上节点时钟大致同步。不引入质押。
+- **信任**：只信任 drand 门限（不合谋、持续出值；停摆时链暂停，计划内更换走运行时升级，紧急更换走客户端发布）和比特币，加上节点时钟大致同步。不引入质押。
 - **影子模式实测（真实数据）**：drand 四个中继一小时内无缺失、无分歧，每个轮次在需要它的 slot 开始前至少 1.69 秒就可获得；锚点规则在 60 天真实比特币区块头上回放，Δ = 4 h 时深度中位数 19、合谋最多提前 3.92 小时、无需等待锚点出现；时间戳在 S = 6 h 下每个 era 至少有 24 个比特币区块可收录。
 - **drand 停摆**：2020 年 7 月以来 League of Entropy 主网没有停止出值的记录，事故都在中继层面。drand 从不跳过轮次，恢复后按约每 2 秒一轮补签。停摆期间链停止出块；恢复后出块者按顺序为过去的 slot 补出块，链随 drand 一起恢复。信标参数按 slot 编排进计划表；紧急更换走客户端发布（停摆的链无法链上治理）；不设自动回退。quicknet 上线时门限为 22 中 12，此后成员变动过，当前门限未公布。
 - **时间戳费用**：承诺交易 237 vB（把奖励付给找零输出的密钥可降到 194 vB）。用 2017、2021、2023、2024 年的费用高峰和最近 60 天的真实区块数据逐个 era 定价：平时每笔约 570 sats；不设费用上限时 S = 6 h 在所有时期都没有错过截止，3 h 在 2023 年 5 月错过过；费用上限比 S 更关键，中继软件需愿意出到约 1,500 sat/vB。S 保持 6 h；奖励约每 era 2 万 sats 等值的 AI3，每年约 0.5 BTC。诚实 era 因审查或长时间 drand 停摆而不及时，由随后的客户端发布移动新节点的可信检查点。

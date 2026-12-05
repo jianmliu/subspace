@@ -4,7 +4,7 @@
 |---|---|
 | **Covers** | AIP-2 to AIP-7 (draft numbers); see the [series overview](./aip-series-overview.md) |
 | **Author** | Jianming Liu |
-| **Status** | Draft, 2026-12-05. PoC-1, its follow-ups, and the AIP-6 estimator check done; PoC-2 next |
+| **Status** | Draft, 2026-12-05. PoC-1, its follow-ups, and the AIP-6 estimator check done; PoC-2 in progress; PoC-3 shadow mode and first crates done; PoC-4 and PoC-5 designed; PoC-6 consensus layer done |
 
 ## 1. Purpose
 
@@ -27,11 +27,11 @@ The proofs of concept (PoCs) **validate the designs and produce measurements for
 | PoC | Question | Code | Level | Rough effort | Status |
 |---|---|---|---|---|---|
 | **PoC-1** | Are the cores of AIP-3 and AIP-6 sound? Data segments from commitments alone, the `φ` split, data-slot verification, record replacement, and live-set costs | `subspace-core-primitives`, `subspace-archiving`, `subspace-verification`, `subspace-farmer-components`; new crate `subspace-data-segments` | L0 | 3–4 person-weeks | **done** (Section 4) |
-| **PoC-2** | Does the full data segment lifecycle run on chain? Blob write, `Pending`, `Live` (by sudo in place of attestation), farmers plotting data slots, block verification, `Plotted` and `Recoverable` counting, owner release, hard expiry, refill | `pallet-subspace`, `sc-consensus-subspace` (liveness in block import), farmer | L1 | 6–8 person-weeks | next |
-| **PoC-3** | Can drand challenges with Bitcoin anchors replace proof of time (AIP-2)? | `sc-proof-of-time`, `subspace-proof-of-time`, `sp-consensus-subspace`, `pallet-subspace` | first a shadow mode: nodes keep proof of time and compute beacon challenges in parallel, comparing timing and availability (2–3 person-weeks); then a fork that replaces it (8–12 person-weeks) | see left | **shadow mode done** (`aip-2-analysis/shadow/`): real-data results confirm `Δ` = 4 h and `S`, and led to anchor confirmations `k` = 3 and slots anchored at activation (AIP-2 Sections 1–3, 6); **fork designed** ([`aip-2-analysis/poc-3-fork-design.md`](./aip-2-analysis/poc-3-fork-design.md): 11–13.5 person-weeks once votes, domain bundles and the runtime header relay are counted), step 1 built (`crates/sp-beacon`, `crates/sp-bitcoin-anchor`: the anchor rule reproduces the shadow replay exactly; one BLS check 0.72 ms) |
+| **PoC-2** | Does the full data segment lifecycle run on chain? Blob write, `Pending`, `Live` (by sudo in place of attestation), farmers plotting data slots, block verification, `Plotted` and `Recoverable` counting, owner release, hard expiry, refill | `pallet-subspace`, `sc-consensus-subspace` (liveness in block import), farmer | L1 | 6–8 person-weeks | in progress |
+| **PoC-3** | Can drand challenges with Bitcoin anchors replace proof of time (AIP-2)? | `sc-proof-of-time`, `subspace-proof-of-time`, `sp-consensus-subspace`, `pallet-subspace` | first a shadow mode: nodes keep proof of time and compute beacon challenges in parallel, comparing timing and availability (2–3 person-weeks); then a fork that replaces it (8–12 person-weeks) | see left | **shadow mode done** (`aip-2-analysis/shadow/`): real-data results confirm `Δ` = 4 h and `S`, and led to anchor confirmations `k` = 3 and slots anchored at activation (AIP-2 Sections 1–3, 6); **fork designed** ([`aip-2-analysis/poc-3-fork-design.md`](./aip-2-analysis/poc-3-fork-design.md): 11–13.5 person-weeks once votes, domain bundles and the runtime header relay are counted), step 1 built (`crates/sp-beacon`, `crates/sp-bitcoin-anchor`: the anchor rule reproduces the shadow replay exactly; one BLS check 0.72 ms); drand client `crates/sc-beacon` built (600 of 600 live rounds verified within 0.55 s) |
 | **PoC-4** | AIP-7 sampling: the 16-cell group sample protocol, row custody by stratum with samples routed to custodians, publishing and looking up FK20 proof sets, and the pending-validity window | `subspace-networking`, fork choice | L2 | 4–6 person-weeks | **designed** ([`aip-7-analysis/poc-4-design.md`](./aip-7-analysis/poc-4-design.md): 5–5.5 person-weeks; steps 1–4 can run alongside PoC-2), not yet built |
 | **PoC-5** | A minimal AIP-4 Data Domain: object registry, leases, retrieval challenges, publish challenges | a standalone pallet first, without the domains framework | L1 | 6–8 person-weeks | **designed** ([`aip-4-analysis/poc-5-design.md`](./aip-4-analysis/poc-5-design.md): 7–7.5 person-weeks), not yet built |
-| **PoC-6** | The Bitcoin side of AIP-5: stake output, slashing transaction, child-pays-for-parent, the Bitcoin-only statement (already measured) | Bitcoin signet and scripts; witness encryption mocked by an escrowed key | L0/L1 | 3–4 person-weeks | planned |
+| **PoC-6** | The Bitcoin side of AIP-5: stake output, slashing transaction, child-pays-for-parent, the Bitcoin-only statement (already measured) | Bitcoin signet and scripts; witness encryption mocked by an escrowed key | L0/L1 | 3–4 person-weeks | **consensus layer done** (`aip-5-analysis/btc_stake_poc/`: 12 checks with libbitcoinconsensus; AIP-5 Annex); mempool policy open (needs Bitcoin Core) |
 | **Estimator check** | Does AIP-6's plotting-rate estimator (Section 6) track real plotting? Tested on mainnet's recorded block solutions | `aip/aip-6-analysis/solution_history/` (scripts reading an archive node; no node changes) | data only | 2–3 person-days | **done** (Section 6) |
 | (optional) Tier-1 reads | Pay-per-piece delivery off chain | extending `subspace-gateway` | L2 | to be decided | — |
 
@@ -143,11 +143,11 @@ After PoC-1 (done) and PoC-2 have produced data. The AIP drafts are edited in th
   - 测量结果回填到 AIP 的成本表，并注明平台。
 - **六个 PoC**：
   - PoC-1：AIP-3/6 核心（库级），已完成；
-  - PoC-2：开发链上的数据段完整生命周期，下一步；
+  - PoC-2：开发链上的数据段完整生命周期，进行中；
   - PoC-3：用 drand 加比特币锚点替换 PoT，先做影子模式，再做替换分支；**影子模式已完成**：真实数据验证了 Δ = 4 h 和 S 的取值，并据此在 AIP-2 中加入锚点确认数 k = 3、slot 从激活时刻起算；正式分支已完成代码级设计（`aip-2-analysis/poc-3-fork-design.md`，计入投票、domain bundle 和运行时区块头中继后约 11–13.5 人周），第 1 步（`sp-beacon` 和 `sp-bitcoin-anchor` 两个库）已实现：锚点规则与影子模式回放完全一致，单次验签 0.72 ms；
   - PoC-4：AIP-7 抽样；已完成详细设计（`aip-7-analysis/poc-4-design.md`，约 5–5.5 人周，前四步可与 PoC-2 并行），尚未实现；
   - PoC-5：最小版 Data Domain；已完成详细设计（`aip-4-analysis/poc-5-design.md`，约 7–7.5 人周），尚未实现；
-  - PoC-6：AIP-5 的比特币侧，WE 用模拟。
+  - PoC-6：AIP-5 的比特币侧，WE 用模拟；共识层已验证，mempool 策略待在 Bitcoin Core 上确认。
   - 另有一项估计量检验（已完成，只用数据）：用主网每 250 个区块抽一个的出块 solution 检验 AIP-6 绘图速率估计量。结论：原公式因时间平均少算约一半，改为按时间加权；窗口从起点那一段归档时算起，避免漏掉下一段归档前绘制的扇区；上线后空间净增长不能代表绘图量（矿工上下线）；三种测量一致，上线时每天约 1,000–1,800 万个扇区，2026 年底约 5,000–12,000 个。
   - 顺序：PoC-1 与 PoC-3 影子模式并行 → PoC-2（估计量检验已先完成）→ PoC-4 与 PoC-5 并行 → PoC-3 正式分支 → PoC-6。
 - **PoC-1 结果**：
