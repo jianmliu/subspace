@@ -99,7 +99,7 @@ Code: crate `crates/subspace-data-segments` and module `crates/subspace-farmer-c
   - `Solution` carrying the data-slot witness (about 660 bytes);
   - data-slot checks in block import and for votes;
   - farmer plotting with the `φ` split, per-slot versions, empty slots, and refills of dead slots;
-  - `Plotted` counting (AIP-6 Section 5.4).
+  - `Plotted` counting with storage tickets, stage E1: tickets in blocks, the per-era ticket range, and the replication floor (AIP-6 Section 5.4).
 - **Environment:** building the full node and farmer needs more than the 4-vCPU cloud session. A Mac mini is available.
   - It is attached to the session as a Remote Control folder.
   - The first attempt failed: the computer listed its folders but did not offer them to cloud sessions. Updating the Claude desktop app, or keeping the folder outside hidden directories and `~/Library`, are the usual fixes.
