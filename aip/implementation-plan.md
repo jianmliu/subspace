@@ -4,7 +4,7 @@
 |---|---|
 | **Covers** | AIP-2 to AIP-7 (draft numbers); see the [series overview](./aip-series-overview.md) |
 | **Author** | Jianming Liu |
-| **Status** | Draft, 2026-12-05. PoC-1 done; PoC-2 next |
+| **Status** | Draft, 2026-12-05. PoC-1 and its follow-ups done; PoC-2 next |
 
 ## 1. Purpose
 
@@ -85,9 +85,9 @@ Code: crate `crates/subspace-data-segments` and module `crates/subspace-farmer-c
    - Slots now count while their segment counts; every version's root is kept; dead slots are refilled at the farmer's choice.
 3. **AIP-6 evidence for `Plotted`** now uses only solutions from slots filled after a blob became `Live` (AIP-6 Section 5.4), so it does not depend on how fast farmers replot.
 
-**Follow-ups for the PoC code** (small; before PoC-2):
-- Bind each data slot's proof-of-space seed to its version and record commitment (`pos_seed_data`, AIP-3 Section 6). PoC-1 used today's per-offset seed.
-- Count history slots as `⌊φ · M⌋`, as AIP-3 specifies. PoC-1 rounds up; both give 500 of 1,000 at `φ` = 0.5.
+**Follow-ups for the PoC code** (done):
+- Each data slot's proof-of-space seed is bound to its version and record commitment (`pos_seed_data`, AIP-3 Section 6). Replacement encodes with it, and reading and verification accept it through `read_piece_with_pos_seed` and `verify_solution_with_pos_seed`; the existing functions delegate with today's seed. The end-to-end test checks that a data-slot proof of space fails under the per-offset seed and under another version's seed.
+- History slots are counted as `⌊φ · M⌋`, as AIP-3 specifies.
 
 ## 5. PoC-2 (next)
 
@@ -133,6 +133,6 @@ After PoC-1 (done) and PoC-2 have produced data. The AIP drafts are edited in th
   - Q1–Q6 全部通过；
   - 记录替换每条 0.31 秒，与绘图相同；数据槽验证 0.86 ms；54.1 万个段的活数据集合证明 640 字节；
   - 带来的设计修改都已写进 AIP：数据段使用独立的头链；取消强制刷新（原规则成本约为全网近期实际绘图量的 230 倍）；Plotted 只用 Live 之后填充的槽作证据；
-  - PoC 代码还需跟进两处：PoS 种子同时绑定版本号和记录承诺，历史槽数量改为向下取整。
+  - PoC 代码的两处跟进已完成：数据槽的 PoS 种子同时绑定版本号和记录承诺（端到端测试确认，用原来按偏移推导的种子或其他版本的种子都无法通过验证），历史槽数量改为向下取整。
 - **PoC-2**：在单节点开发链上跑通写入 → Pending → Live → 绘图 → 验证 → Plotted → 释放 → 硬过期 → 重填的全过程，并测量区块导入和投票验证的开销。需要用 Mac mini 编译整个节点，第一次接入没有成功，需要更新 Claude 桌面应用或调整文件夹位置后再试。
 - **AIP 只在本仓库的 `aip/` 目录下编辑**，保持单一来源。
