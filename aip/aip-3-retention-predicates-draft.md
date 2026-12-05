@@ -257,7 +257,7 @@ A write into the data class pays two parts.
 |---|---|
 | Runtime state | status per blob; the live-set sum tree (about 0.4 MiB today, 26 MiB at 100 times, versions sharing unchanged nodes); a root per version, kept forever (32 bytes per era); paged rank-select bitvectors for recent versions (~68 KiB each at 541,000 segments, 2 storage reads per vote check) |
 | Runtime work per block | at most `B_live` leaf updates and `B_evt` blob events; nothing proportional to the number of live segments or blobs |
-| Verification | one liveness lookup and one version check per data-slot solution (`pos_seed_data` adds zero extra inputs); for older versions, a live-set Merkle proof (about 640 bytes, 1.6 µs); measured total piece check 0.86 ms (PoC-1) |
+| Verification | one liveness lookup and one version check per data-slot solution (`pos_seed_data` adds zero extra inputs); for older versions, a live-set Merkle proof (about 640 bytes, 1.6 µs); measured total piece check 0.86 ms (PoC-1); on a development chain (PoC-2, implementation plan Section 5.2) a data-slot solution verifies in the same time as a history-slot one (`verify_solution` 1.13 vs 1.14 ms; the data-slot witness check adds 1.3–2.8 µs) and block import time does not change |
 | Farmers | refilling dead slots: 0.31 s per record on 4 vCPU (PoC-1; about 5–10 ms on a high-end GPU, no GPU shader changes) plus a copy-on-write sector rewrite of about 1 GiB, batched per sector |
 | Writers | storage escrow `P` (billing stops at soft expiry; remainder refunded at hard expiry) plus replication charge `E` (non-refundable) |
 

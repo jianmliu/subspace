@@ -163,7 +163,7 @@ Today's index space (5,300 leaves) costs 1.1% of normal dispatch at 512 updates.
 
 This run used the earlier live set: a list per version and a Merkle root over it (commits up to `c2ca834fb`, kept on branch `claude/poc2-stage3-old-liveset`). Section 5.1 replaced that live set with the sum tree; the farmer and the tools are being ported to it, and the lifecycle is to be rerun on it. The verification and import results below do not depend on how the live set is stored; the `LiveSetTree` row measures the earlier list.
 
-Code: branch `claude/poc2-data-segment-lifecycle` (stages 0 to 3: verifier, `pallet-subspace`, block import, farmer RPC, `subspace-farmer-components`, `subspace-farmer`, and the new crate `subspace-poc2-tools` with the blob writer, lifecycle driver and benchmarks). Raw logs and CSVs: [`poc2-results/`](./poc2-results/). Platform: Mac mini M4 (4 performance and 6 efficiency cores, 32 GB), release builds, run directly on the Mac mini.
+Code: branch `claude/poc2-data-segment-lifecycle` (stages 0 to 3: verifier, `pallet-subspace`, block import, farmer RPC, `subspace-farmer-components`, `subspace-farmer`, and the new crate `subspace-poc2-tools` with the blob writer, lifecycle driver and benchmarks). Raw logs and CSVs: [`poc2-results/`](./poc2-results/). Platform: Mac mini M4 (4 performance and 6 efficiency cores, 32 GB), release builds, run directly on the Mac mini; code at `c2ca834fb` (see `poc2-results/README.md`).
 
 **Setup.** A single-node `--dev` chain built with the runtime feature `poc2-dev-params` (era 20 blocks, `D_v` 10, `G` 10, `T_open` 100; default builds unchanged), one farmer with 2 GiB (2 sectors, `M` = 1,000, `H` = 500), and one blob of one data segment (124 MiB) written with `poc2-tools`. `Live` is set by sudo in place of attestation.
 
@@ -185,7 +185,7 @@ A second blob (version 3) then showed the last step: **dead slots refilled with 
 
 **The chain rejected exactly what it should.** The node rejected 4 solutions in the run, each with its own error (`poc2-results/node1-invalid-solutions.log`):
 - **2 × `History piece at data-slot offset`.** A bootstrap farmer had plotted with `H = M` before `H` was set, so its offsets 500–999 held history pieces. This is the attack the slot-kind check closes. It also shows, on a running chain, that setting `H` mid-chain invalidates the upper half of every existing sector.
-- **2 × `Data segment status HardExpired does not count`.** These came in the seconds after hard expiry, before the farmer's status refresh (about 6 s) stopped building witnesses for that segment.
+- **2 × `Data segment status HardExpired does not count`.** These came 1.7 s and 5.6 s after block #140 (hard expiry) was imported, within the farmer's status refresh interval (`DATA_SLOTS_REFRESH_INTERVAL`, 6 s), before it stopped building witnesses for that segment.
 
 **Measurements**
 
@@ -195,22 +195,28 @@ A second blob (version 3) then showed the last step: **dead slots refilled with 
 | `verify_solution` without a piece check, history slot / data slot | 0.565 ms / 0.563 ms |
 | Data-slot witness check alone (version, live-set membership, segment status) | 1.3–2.8 µs |
 | Live-set membership proof check at 541,000 segments (depth 20) | 1.2–2.7 µs |
-| Earlier live list: `LiveSetTree` build / root at 541,000 segments | 69–92 ms / 58–83 ms; one proof 0.1 µs |
+| Earlier live list: `LiveSetTree` build / root at 541,000 segments | 55–92 ms / 55–83 ms (two runs); one proof 0.1 µs |
 | Block import on a syncing node, history-slot / data-slot block solution (median of 74 / 46 blocks) | 78.8 / 67.2 ms, of which the verifier 75.9 / 64.5 ms |
 | Import minus verifier (`import_block`: full piece check and block execution), history / data | median 2.62 / 2.56 ms, mean 3.84 / 3.86 ms |
 | Refill of 500 data slots per sector while farming | 235–267 s: **0.47–0.53 s per record** |
 | First sector plotted (CPU, release) | about 2.5 min |
 
-- `verify_solution` times are the minimum over 1,000 iterations, in two runs. Medians were bimodal (about 1.14 or 2.2 ms) and swapped between the two kinds from one run to the next. The cause is scheduling across performance and efficiency cores, not the slot kind.
+- `verify_solution` times are the minimum over 1,000 iterations, in two runs. Medians were bimodal (about 1.14 ms, or 2.2–2.6 ms) and swapped between the two kinds from one run to the next. The cause is scheduling across performance and efficiency cores, not the slot kind.
 - **A data-slot solution costs the same as a history-slot one, to within the witness check of a few microseconds.** At block level, import time does not differ by solution kind. Import is dominated by the verifier (about 95%), which runs no piece check; it checks the header, the proof of space and the proof-of-time checkpoints, none of which PoC-2 changes. The split within the verifier was not profiled.
 - Refill ran at about 1.6 times PoC-1's isolated 0.31 s per record (4 vCPU), because it shared the CPU with farming and the node.
 - No votes were produced on the development chain, so vote verification is covered only by the `verify_solution` benchmark, which votes use as well.
 
 **Design consequences and open items**
 1. **`H` must be fixed at genesis, or bound to each sector** (review finding, now observed). Setting it later invalidates existing sectors. It also forces an awkward bootstrap: `set_history_slots` needs blocks, blocks need a farmer, and that farmer must not have plotted yet. The run used a throwaway bootstrap farmer.
-2. **`Plotted` follows the earlier AIP-6 Section 5.4** (blob-wide, consensus solutions only). In the revised AIP-6, a blob with one unrecoverable segment can become `Plotted`, so storage tickets and the per-segment `Recoverable` milestone (stage E1 above) replace this counting. That is the next PoC-2 stage.
+2. **`Plotted` follows the earlier AIP-6 Section 5.4** (blob-wide, consensus solutions only). In the revised AIP-6, a blob with one unrecoverable segment can become `Plotted`, so storage tickets and the per-segment `Recoverable` milestone (stage E1 above) replace this counting. That is the next PoC-2 stage. The gap is the one the Monte Carlo in [`aip-6-analysis/plotted_stats/`](./aip-6-analysis/plotted_stats/) found: a blob with one unrecoverable segment became `Plotted` in every trial at 8 and 64 segments.
 3. **Refill competes with farming.** During refills, and in some later periods, solutions reached the node after their slot (about 7 a minute right after the first refill, none after the third). The cause is not yet separated from CPU load; the next stage instruments data-slot proving.
-4. **Not covered:** vote solutions on chain, GPU plotting with data slots (implemented, not run), cluster mode (data slots stay empty), a crash-safe refill (sectors are rewritten in place), DSN publication of data pieces (the farmer reads a local directory), fees and escrow, and demotion.
+4. **Not covered:** vote solutions on chain, GPU plotting with data slots (implemented, not run), cluster mode (data slots stay empty; the whole list exceeds NATS's default 2 MB payload at full scale), a crash-safe refill (sectors are rewritten in place), DSN publication of data pieces (the farmer reads a local directory), fees and escrow, and demotion.
+5. **Negative paths not exercised on the chain** (only in unit tests): a bad witness or proof, a wrong or inactive version, a blob dropped after `T_open`, an `add_records` commitment mismatch, a double release.
+6. **Not measured:** weights (`add_records` is charged a flat 20 ms, `on_initialize` was charged nothing until the review fixes; the stage 3 review asks for benchmarks), `on_initialize` in wasm, `SoftExpiryAt` processing, hit counting, and the per-piece check on its own. From the full and the piece-check-free `verify_solution`, the history- or data-piece check costs about 0.57 ms, about 0.29 s per 500 refilled pieces.
+7. **Trust and compatibility.**
+   - The farmer takes data segment commitments and statuses from its own node; the live-set root commits to indices only.
+   - The PoC changes `Solution`, `LiveSetProof`, `DataSlotWitness` and the `SubspaceApi` (now with `live_set_memberships`, `live_set_version_info` and `data_segment_count`) without version bumps or migrations, and `spec_version` is unchanged: every PoC chain needs a fresh genesis.
+   - `poc2-dev-params` changes no runtime identifier, and Cargo feature unification can switch it on for the node through `subspace-poc2-tools/poc2-dev-params`. Its 20-block era is also the solution-range adjustment interval and what `chain_constants` reports as the era duration.
 
 ## 6. AIP-6 estimator check (done)
 
