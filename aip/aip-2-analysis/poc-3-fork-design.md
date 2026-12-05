@@ -303,7 +303,7 @@ BLS verification time per block; header size change (AIP-2 Costs table); holding
 
 ## 11. Changes AIP-2 needs
 
-This design implies the following changes to AIP-2. They are proposed here and not yet applied to the AIP.
+This design implies the following changes to AIP-2. They were applied to AIP-2 (Sections 2, 3, 5, 6, 7, backward compatibility, costs, and open questions) on 2026-12-05.
 
 1. **The pre-digest carries the anchor hash** (32 bytes) as well as its height. It makes the archived anchor checkpoint part of the archived history (Section 7) and lets nodes detect disagreement on the anchor immediately. Header size grows by 32 bytes.
 2. **Activation by block number and time:** `N` and `t_fork` set in advance, `s_fork = slot(N) + 1`, a short planned pause (Section 4).
@@ -364,7 +364,7 @@ This is slightly above the implementation plan's 8–12 person-weeks: the survey
   - L1：单节点加 regtest 比特币和测试信标，覆盖激活、信标延迟和中断、比特币长时间不出块、浅锚点、比特币重组（未归档和已归档）、时钟偏差、纪元调整、投票和 bundle、时间戳、同步；
   - L2：多节点，覆盖比特币视图分歧、网络分区和少数派降低空间。
   - regtest 需要 Bitcoin Core 二进制，可以放在 Mac mini 上跑。
-- **AIP-2 需要的修改**（已提出，尚未写进 AIP）：
+- **AIP-2 需要的修改**（已写进 AIP-2）：
   - 预摘要加锚点哈希；
   - 按区块号和时刻激活；
   - 未来区块暂缓；

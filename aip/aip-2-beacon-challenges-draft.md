@@ -54,18 +54,29 @@ The AES design does these jobs at a high cost:
 ### 2. Slots
 
 - **Wall-clock slots, anchored at activation:** slot `s ≥ s_fork` starts at `t(s) = t_fork + (s − s_fork)` seconds, where `s_fork` is the last proof-of-time slot plus one and `t_fork` is its activation time. The slot duration stays 1 s.
+  - **Activation parameters.** A runtime upgrade fixes, well in advance, the last proof-of-time block `N` and `t_fork`, a multiple of 3 s after drand genesis at which block `N` is expected about 10 minutes earlier. Then `s_fork = slot(N) + 1`, read from block `N` itself, so every branch derives its own `s_fork` from its chain.
+    - Block `N + 1` must carry the new pre-digest (Section 5) and a slot `≥ s_fork`; blocks up to `N` must carry the old one.
+    - If block `N` arrives before `t_fork`, the chain pauses until `t_fork`: a planned pause of about 10 minutes. If it arrives after `t_fork`, the first new block uses the current wall-clock slot, and slot numbers skip forward by the delay.
   - Slot numbers stay continuous. Counting from `chain_genesis_time` instead would make them jump by about 1.11 million at activation (12.9 days' worth): mainnet PoT slots have averaged 1.017 s since block 1 ([`aip-2-analysis/shadow`](./aip-2-analysis/shadow/)).
   - Wall-clock slots run about 1.6% faster than today's PoT slots (1.016 s recently). The per-era solution-range adjustment absorbs the change in block rate.
 - **Mapping to rounds:** slot `s` uses round `r(s) = ⌊(t(s) − 1692803367) / 3⌋`. Three consecutive slots share a round and differ by slot number in the challenge. A round is therefore at least 3 s old when its first slot starts. Measured over an hour on four public relays, every round was available at least 1.69 s before then, with no missing rounds and no relay disagreement ([`aip-2-analysis/shadow`](./aip-2-analysis/shadow/)).
-- **Future blocks:** a node rejects a block whose slot starts more than `MAX_DRIFT` (2 s) after its local clock. This is the BABE convention, and it requires loosely synchronized clocks (NTP).
+- **Future blocks:** a node holds a block whose slot starts more than `MAX_DRIFT` (2 s) after its local clock until it no longer does, and drops it if it would still be early after 30 s. This is the BABE convention, and it requires loosely synchronized clocks (NTP). Today's node has no wall-clock future-block check at all; the slot clock and this check are new.
 - **Unchanged:** `SLOT_PROBABILITY` (1/6), era length (2,016 blocks), and the solution range adjustment. Slot counts are now wall-clock slots.
 
 ### 3. Bitcoin anchor
 
 Nodes follow **the most-work Bitcoin chain that is valid under Bitcoin Core's consensus rules**.
-- **Block producers and full nodes** follow Bitcoin through a fully validating Bitcoin node, their own or one they trust; a pruned node suffices.
+- **Block producers and full nodes** follow Bitcoin through a fully validating Bitcoin node, their own or one they trust; a pruned node suffices (about 10 GB).
+  - Consensus cannot observe how a producer learns Bitcoin's state, so this is a client rule, not a consensus rule. The client refuses to author with a follower that does not validate, unless its operator explicitly opts out. A remote Bitcoin Core node is allowed; its operator is then trusted.
+  - A producer that opts out and follows an invalid most-work branch builds blocks that validating nodes reject. That harms the producer, not the network, while most block production validates.
 - **Light clients and verifiers** may follow headers only (about 4 MB a year), from their own header sync or from an on-chain relay, selecting the chain with the most cumulative work. They then accept the risk below.
 - **Why validity, not just work.** Every Bitcoin fork deeper than two blocks since 2012 came from a disagreement over consensus rules, not from block races: BIP50 in 2013 (about 24 blocks), validation-less mining after BIP66 in 2015 (6 and 3), the Bitcoin Cash split in 2017, and an 8-block minority chain in August 2026 ([`aip-2-analysis/shadow/btc_reorg_rates.md`](./aip-2-analysis/shadow/btc_reorg_rates.md)). A header-only follower cannot tell such a chain from a valid one, and no value of `k` protects against it.
+- **Contentious consensus splits: detect, halt authoring, and let governance choose.**
+  - "Valid" means valid under the Bitcoin Core versions that the Autonomys release states it supports.
+  - Nodes watch Bitcoin's competing chain tips. A split is declared when a branch the node considers invalid or has not validated is at least 6 blocks past the fork point, with at least 1/4 of the valid branch's work since then (client parameters).
+  - A split reaches anchors only about `Δ` after it starts, since until then anchors lie below the fork point. Nodes keep following their own valid branch, raise an alarm, and stop authoring once the split could reach anchors.
+  - Governance chooses a branch by recording a Bitcoin checkpoint (height and hash) in the runtime; followers then follow the most-work valid chain through it. Operators can set the same checkpoint on the command line in an emergency.
+  - No automatic choice: nodes running different Bitcoin Core versions would disagree, splitting Autonomys along Bitcoin's line. A pause keeps one chain, as for a drand outage. Uncontentious soft forks need nothing, since old and new versions follow the same chain.
 
 ```text
 MTP(h)    = median of the timestamps of Bitcoin blocks h−10 .. h
@@ -86,7 +97,8 @@ usable(r) once the node's best Bitcoin chain has k blocks at or above anchor(r) 
 - **When an anchor is replaced anyway.** If the node's valid most-work Bitcoin chain no longer contains `anchor(r)` for a round already used:
   - **Unarchived Autonomys blocks** (within the 100-block archiving depth) that used it become invalid for the node. It reorganizes back to the last block before the first affected slot and rebuilds with the new anchor.
   - **Archived Autonomys blocks are kept.** The anchor's role is unpredictability, not Bitcoin finality. The replaced Bitcoin block carried real proof of work and could not be foreseen when it was used, so the archived challenges stay unpredictable after the fact. Autonomys already refuses forks deeper than its archiving depth, so the anchor of an archived block is final for Autonomys.
-  - A node records each archived block's anchor hash as a checkpoint, so fresh nodes verify old challenges against the anchors actually used, even if Bitcoin has since reorganized.
+  - **The checkpoint is the anchor in the archived header.** The pre-digest carries the anchor's hash (Section 5), so archiving a block archives its anchor; nothing else is stored.
+  - A syncing node checks an archived block's anchor against its Bitcoin chain without the confirmation condition. If Bitcoin has since replaced the anchor, the node accepts a **stale-anchor proof** from a peer: the Bitcoin headers from a common ancestor on its chain to the anchor, with valid proof of work and the anchor rule holding on that branch. Until it has the proof, it holds the block rather than rejecting it.
 
 Properties:
 
@@ -111,13 +123,14 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 
 ### 5. Blocks and fork weight
 
-- **Header contents:** the pre-digest carries the drand round `r(s)` and its signature `σ` (48 bytes), and the Bitcoin anchor height `anchor(r(s))`. The PoT fields `proof_of_time` and `future_proof_of_time`, the PoT justifications, and `PotParametersChange` are removed.
+- **Header contents:** a new pre-digest version carries the drand round `r(s)` and its signature `σ` (48 bytes), and the Bitcoin anchor's height `anchor(r(s))` and hash (32 bytes). The hash lets nodes detect disagreement on the anchor at once, and makes the archived header the anchor checkpoint (Section 3). Blocks before activation keep the old version and are verified as today. The PoT fields `proof_of_time` and `future_proof_of_time`, the PoT justifications, and `PotParametersChange` are removed.
 - **Validity:**
   - the beacon entry is valid;
   - the anchor is the one given by Section 3, for the node's Bitcoin header chain;
   - the solution is valid for `global_challenge(s)`;
   - all existing checks still apply.
 - **When an input is missing:** a node that lacks the beacon entry or the Bitcoin headers delays validation in a bounded holding queue keyed by slot. It does not reject the block.
+- **Votes and domain bundles:** votes and domain bundle election proofs carry the beacon entry and anchor in place of the PoT outputs, and their challenges use the formula of Section 4. The runtime checks the beacon signature through a host function (BLS is too slow in Wasm) and the anchor against the anchors of recent blocks. Bundle slots use a fixed lookahead from the parent's slot equal to today's `BLOCK_AUTHORING_DELAY` (4), so bundle timing does not change.
 - **Fork weight:** each block adds weight proportional to implied space, replacing `SolutionRange::MAX − solution_range` (nearly a block count):
 
   ```text
@@ -137,7 +150,9 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 
 - **Commitment:** once per era, the hash of the era's last block at confirmation depth 100 (the archiving point) is committed to Bitcoin.
   - Format: an `OP_RETURN` output of 72 bytes: magic `AIP2`, genesis hash prefix (4 bytes), block number (8 bytes), block hash (32 bytes), and the hash of the latest archived segment header at that block (24-byte prefix).
-- **Relayers:** anyone may post. A relayer then submits an unsigned extrinsic with the Bitcoin header chain and Merkle proof. The runtime records the timestamp and pays a fixed reward from the treasury: one per era, to the first valid proof.
+- **Relayers:** anyone may post. A relayer then submits an unsigned extrinsic with the transaction and its Merkle proof. The runtime records the timestamp and pays a fixed reward from the treasury: one per era, to the first valid proof.
+  - **Header relay.** The runtime keeps a header-only Bitcoin chain from a checkpoint fixed at activation, extended by anyone with headers that pass proof-of-work, retargeting and MTP checks, as Babylon's Bitcoin light client does. The proof's block must be on it with 6 confirmations. This relay serves timestamps only; nodes check anchors against their own follower.
+  - **Reward recipient.** The reward goes to a key named in the Bitcoin transaction itself (a dust output to a Taproot key encoding the reward account), not to whoever submits the proof, so a proof cannot be front-run.
 - **Timeliness:** era `e` is *timely* if its commitment appears in a Bitcoin block `b` with `MTP(b) ≤ T(end of era e) + S`. The proposed `S` is 6 h. On 60 days of real headers, a commitment posted 10 minutes after each era's end had at least 24 Bitcoin blocks to be included in (median 40) before missing the deadline. With `S` = 3 h it would have had at least 10 ([`aip-2-analysis/shadow`](./aip-2-analysis/shadow/)).
 - **Use:**
   - Fresh nodes and light clients accept a history only if every era since their trusted checkpoint is timely. Among such histories, they select the heaviest chain by `1 / solution_range` fork weight (Section 5).
@@ -148,9 +163,9 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 ### 7. Removed
 
 - Timekeepers and their hardware requirement.
-- PoT proving, checkpoints, gossip, and the verifier cache (`subspace-proof-of-time`, `sc-proof-of-time`).
+- PoT proving, checkpoints, gossip, and the verifier cache (`subspace-proof-of-time`, `sc-proof-of-time`). PoT **verification** stays for pre-fork history: syncing nodes still verify about 10.7 million pre-fork blocks. It is removed once a post-fork checkpoint lets fresh nodes skip it.
 - Entropy injection: `POT_ENTROPY_INJECTION_INTERVAL`, `…_LOOKBACK_DEPTH`, `…_DELAY`.
-- `BLOCK_AUTHORING_DELAY` as a PoT pipelining parameter. A producer may author for slot `s` once it has `σ_{r(s)}`, the anchor, and a solution.
+- `BLOCK_AUTHORING_DELAY` as a PoT pipelining parameter. A producer may author for slot `s` once it has `σ_{r(s)}`, the anchor, and a solution. The value survives only as the bundle lookahead (Section 5).
 
 ### 8. Parameters
 
@@ -187,7 +202,7 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 
 ## Backward compatibility
 
-- A hard fork: client and runtime upgrade, activated at a slot announced in advance.
+- A hard fork: client and runtime upgrade, activated after block `N` at time `t_fork`, both announced in advance (Section 2).
 - **Existing plots remain valid:** sector contents depend on the farmer's identity, sector index, and history, not on PoT.
 - Farmers and nodes must upgrade their software. Timekeepers are retired.
 - Before activation, the first Bitcoin timestamp commits the last pre-fork era, and fresh-node checkpoints are updated.
@@ -218,14 +233,14 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 | Item | Cost |
 |---|---|
 | Node verification per block | one BLS12-381 signature check (milliseconds) |
-| Header size change | +48 bytes signature, +round and anchor height; minus PoT outputs and justifications |
+| Header size change | +48 bytes signature, +round, anchor height and 32-byte anchor hash; minus PoT outputs and justifications |
 | Bitcoin | about 7 `OP_RETURN` transactions a day; relayer rewards from the treasury |
 | SNARK or light-client verification of an era's beacons | `9.8 × 10^8` SP1 prover gas, measured with BLS12-381 precompiles (23–39 s on one 16-GPU cluster); Bitcoin headers and Merkle proofs add a few dozen double SHA-256 per era (estimated) |
 | Removed | timekeeper hardware; re-execution of about 206.6 million AES iterations per slot on every node |
 
 ## Reference implementation (plan)
 
-A code-level design of the fork, with the affected crates and functions, activation, anchor checkpoints, the timestamp relayer, a test plan, and proposed answers to open question 4, is in [`aip-2-analysis/poc-3-fork-design.md`](./aip-2-analysis/poc-3-fork-design.md).
+A code-level design of the fork, with the affected crates and functions, activation, anchor checkpoints, the timestamp relayer, and a test plan, is in [`aip-2-analysis/poc-3-fork-design.md`](./aip-2-analysis/poc-3-fork-design.md).
 
 1. Prototype in a fork of `autonomys/subspace` (shipped as a standalone consensus hard fork before data-segment changes):
    - beacon client and gossip;
@@ -241,8 +256,8 @@ A code-level design of the fork, with the affected crates and functions, activat
 
 1. **drand outage policy:** halt until recovery or governance key rotation, as Filecoin does, or specify a pre-armed emergency fallback? Any automatic fallback to chain-internal entropy reopens grinding.
 2. **Slack `S` and timestamp period:** short enough to deny a forger a head start, long enough to survive Bitcoin congestion. Real headers leave at least 24 inclusion chances at 6 h and 10 at 3 h, so `S` could be lowered; fee spikes are not yet modelled.
-3. **Relayer rewards** and their funding.
-4. **Parameter validation** on real Bitcoin data. Done for block-interval tails, anchor depth, lookahead, and timestamp margins on 60 days of headers, and for reorganization rates by depth since 2012, which support `k` = 3 (shadow mode). Open: whether to require producers to run a validating Bitcoin node or allow a trusted one, and how to handle a contentious Bitcoin consensus split; previously open: orphan and reorganization rates at the crossing block, which public header data does not show, and the choice of `k`.
+3. **Relayer rewards:** the amount and its funding. The recipient is fixed (Section 6).
+4. **Parameter validation** on real Bitcoin data. Done for block-interval tails, anchor depth, lookahead, and timestamp margins on 60 days of headers, and for reorganization rates by depth since 2012, which support `k` = 3 (shadow mode). Since resolved: producers follow a validating Bitcoin node by client default with an explicit opt-out, and contentious splits halt authoring until governance chooses a branch (Section 3); previously open: orphan and reorganization rates at the crossing block, which public header data does not show, and the choice of `k`.
 
 ## References
 
@@ -261,13 +276,16 @@ A code-level design of the fork, with the affected crates and functions, activat
 - **改什么**：
   - 每个 slot 的全局挑战改由 drand quicknet 信标产生（每 3 秒一个 BLS 门限签名），并混入一个比特币区块哈希。这个区块由基于比特币 MTP 的确定性规则选出：`MTP(h) > T − Δ` 的最低高度，`Δ = 4` 小时（不设基于超时或时间戳的自动 `⊥` 回退，以防比特币允许回填旧时间戳导致实时节点与历史同步节点分歧）。
   - slot 按墙钟时间划分（仍为 1 秒，每 3 个 slot 共用一轮信标），**从激活时刻起算**：`t(s) = t_fork + (s − s_fork)`，保持 slot 编号连续。若从创世时间起算，由于主网 PoT slot 两年来平均 1.017 秒，激活时编号会跳约 111 万。
+  - 激活：运行时升级提前设定最后一个 PoT 区块 N 和起始时刻 t_fork，s_fork = slot(N) + 1；N 早到时链计划性暂停约 10 分钟，晚到时从当前墙钟 slot 开始。未来区块在 2 秒漂移内暂缓而不拒绝，超过 30 秒仍早则丢弃。
   - 比特币锚点要有 **k = 3 个确认**才能使用，防止浅层重组事后改变挑战；用 60 天真实区块头回放，约 2.6 × 10⁻⁴ 的轮次需要等待。
   - 选 k = 3 的依据：2020 年以来比特币孤块约每 1,000 块 1.4 个，2 块深的重组 4 次（约两年一次），3 块以上的重组自 2012 年以来从未因普通出块竞争发生；k = 3 时锚点被替换的概率约 10⁻⁷（外推）。
-  - 锚点只取自**在 Bitcoin Core 共识规则下有效**、累计工作量最大的链：出块节点通过完整验证的比特币节点（修剪节点即可）跟随比特币；只看区块头只适用于轻客户端，并承担风险——历史上所有更深的分叉都来自共识规则分歧（BIP50、BIP66、BCH、2026 年 8 月的 8 块少数链），k 防不住。
-  - 锚点万一被替换：尚未归档（100 块以内）的 Autonomys 区块回滚重建；已归档的保持不变，因为锚点只提供不可预测性，被替换的比特币区块当时确有真实工作量，且 Autonomys 本就拒绝深于归档深度的分叉；节点把已归档区块所用的锚点哈希记为检查点。
+  - 锚点只取自**在 Bitcoin Core 共识规则下有效**、累计工作量最大的链：出块节点通过完整验证的比特币节点（修剪节点即可，约 10 GB）跟随比特币；只看区块头只适用于轻客户端，并承担风险——历史上所有更深的分叉都来自共识规则分歧（BIP50、BIP66、BCH、2026 年 8 月的 8 块少数链），k 防不住。共识无法强制这一点，所以由客户端默认要求验证型后端才允许出块，运营者可显式关闭。
+  - 比特币出现有争议的共识分裂：节点监测竞争链头，分裂约 Δ 后才会影响锚点，在那之前报警并停止出块，由治理在运行时记录比特币检查点选边（紧急时运营者可用命令行先行）；不自动选边，以免不同版本的 Core 把 Autonomys 也分裂开。
+  - 锚点万一被替换：尚未归档（100 块以内）的 Autonomys 区块回滚重建；已归档的保持不变，因为锚点只提供不可预测性，被替换的比特币区块当时确有真实工作量，且 Autonomys 本就拒绝深于归档深度的分叉；预摘要带锚点哈希，归档区块头里的锚点就是检查点；锚点事后被替换时，新节点向对等节点索取陈旧锚点证明（从共同祖先到该锚点的区块头）。
   - 分叉选择权重由近乎区块计数的 `MAX − solution_range` 改为按隐含空间加权 `(2^96 − 1) / max(solution_range, 1)`，防止低空间实时分叉在降难度后凭相同出块速率混淆轻客户端与新节点。分子取 2^96 而不是 `u128::MAX`：早先的 `u128::MAX / solution_range` 在空间达到今天的 100 倍（或 2025 年峰值）时，每块权重约 2^105，u128 累计和约 1.7–1.9 年后饱和，所有链权重相同，分叉选择失效；改后无论 solution_range 多小，至少 2^32 块（817 年）才会饱和，舍入误差不超过 2^-32，并消除了除以零。
-  - 每个 era 把归档确认点区块哈希及最新归档段头哈希前缀写入比特币（OP_RETURN），作为时间戳。
-  - 删除计时者、PoT 检查点和 gossip、熵注入。绘图、PoAS 审计、难度调整和奖励都不变，现有绘图继续有效；可作为独立共识硬分叉先行上线。
+  - 每个 era 把归档确认点区块哈希及最新归档段头哈希前缀写入比特币（OP_RETURN），作为时间戳。运行时内置比特币区块头中继来校验收录证明，奖励付给比特币交易中指定的密钥，防止抢跑。
+  - 投票和 domain bundle 的选举证明也改为携带信标条目和锚点；bundle 的 slot 窗口用固定前瞻（等于现在的 BLOCK_AUTHORING_DELAY = 4），时序不变。
+  - 删除计时者、PoT 生成、检查点和 gossip、熵注入；PoT 校验暂时保留，用于同步激活前的历史，等激活后的检查点让新节点可以跳过它再删除。绘图、PoAS 审计、难度调整和奖励都不变，现有绘图继续有效；可作为独立共识硬分叉先行上线。
 - **为什么**：AES PoT 只能靠重算来验证，轻客户端和 SNARK 都无法验证；它依赖 AES 硬件对等，运维也复杂。类群 VDF 需要 3,200–4,096 位判别式和 ASIC 计时者，SNARK 成本约 3.0e11 gas/era（外推）。drand 一个 era 的验证实测只需 9.8e8 gas。
 - **三个机制各管什么**：
   - drand：挑战在所有分叉上相同，无法被磨；
@@ -275,4 +293,4 @@ A code-level design of the fork, with the affected crates and functions, activat
   - 比特币时间戳：只承认按时写入比特币的历史，伪造的分叉必须实时构建，因而必须持有存储，恢复了 PoT 原本提供的这层保护。思路来自 Babylon，但不依赖签名法定人数，而是做及时性检查并配合空间加权分叉选择。
 - **信任**：只信任 drand 门限（不合谋、持续出值，紧急情况下可由治理轮换公钥）和比特币，加上节点时钟大致同步。不引入质押。
 - **影子模式实测（真实数据）**：drand 四个中继一小时内无缺失、无分歧，每个轮次在需要它的 slot 开始前至少 1.69 秒就可获得；锚点规则在 60 天真实比特币区块头上回放，Δ = 4 h 时深度中位数 19、合谋最多提前 3.92 小时、无需等待锚点出现；时间戳在 S = 6 h 下每个 era 至少有 24 个比特币区块可收录。
-- **待定**：drand 长期停摆时的治理恢复细则；时间戳宽限期 S（实测可降到 3 小时）和写入频率；中继者奖励；比特币孤块与重组率（公开区块头数据看不到），以及 k 的最终取值。
+- **待定**：drand 长期停摆时的治理恢复细则；时间戳宽限期 S（实测可降到 3 小时）和写入频率；中继者奖励的金额和资金来源。（已解决：k = 3 的取值；出块者使用验证型比特币节点的要求；有争议分裂的处理。）
