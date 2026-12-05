@@ -4,7 +4,7 @@
 |---|---|
 | **Covers** | [AIP-7](../aip-7-data-availability-sampling-draft.md): the 16-cell group sample protocol, row custody by stratum, samples routed to custodians, writer-computed FK20 proof sets, and the pending-validity rule |
 | **Plan** | [implementation plan](../implementation-plan.md), PoC-4: `subspace-networking`, fork choice, level L2, 4–6 person-weeks |
-| **Status** | Design, 2026-12-05. No code yet |
+| **Status** | Design, 2026-12-05. Step 1 (`crates/subspace-das`) built and measured (Section 11a) |
 | **Code base** | this repository at `6cb26d4c6` |
 
 This document turns AIP-7 into a code-level plan for PoC-4: what the PoC answers, the crates and messages, how custody and sampling work on the existing DSN, a test network with adversaries, the fork-choice part, measurements, and tests. AIP-7's figures so far come from a CPU benchmark (FK20 and sample checks, `analysis/das_serving` in the research material) and a capacity model ([`custody/`](./custody/)). PoC-4 is the first test on a real network.
@@ -126,6 +126,12 @@ The writer's push uses the same protocol in the other direction (`DasRowOffer`: 
 - **L0 (`subspace-das`):** a sample from a real segment verifies and every corrupted field fails; FK20 proof sets match on-demand openings at random groups; the batched proof-set check rejects a set with one wrong proof; custody keys and strata are deterministic; the manifest check rejects an inconsistent parity row.
 - **L0 (`sc-das`):** sampler, custody manager, and server against an in-memory network: retries, fallback, availability cache, era change and handover.
 - **L2 (`das-testnet`):** the scenarios of Section 8, each with honest controls; then the fork-choice simulation; then, in step 5, a small network of dev nodes with pending validity in block import.
+
+## 11a. Step 1 results
+
+[`crates/subspace-das`](../../crates/subspace-das) implements the grid (columns in natural order: even columns are the record's chunks, odd ones the erasure-coding extension, as farmers' s-buckets), row extension, FK20 proof sets in natural group order, the 664-byte sample and its verification, the batched proof-set check, custody keys and strata, and the manifest check. Tests pin the ordering against the archiver and farmer code, compare FK20 with on-demand proofs, and reject every corrupted sample field and every single-bit flip of an encoded sample. On one core ([`das_costs/`](./das_costs/)): FK20 7.88 s per record (0.56 core-hours per segment; AIP-7 cites 8.0 s); a sample's multi-proof check 1.49 ms, and 2.5–2.8 ms with decoding and the row witness; the **batched check of a row's 4,096 proofs 113 ms**, against about 6.1 s one by one; a custodian's full check of a row about 0.6 s; the manifest check about 0.1 s.
+
+Two findings for AIP-7: the sample's 8 index bytes need a 40-bit `data_index`; and a sampler that has checked the manifest already knows every record commitment, so the row commitment and its witness could be dropped from samples (568 bytes, about 1.5 ms per check).
 
 ## 11. Work breakdown
 
