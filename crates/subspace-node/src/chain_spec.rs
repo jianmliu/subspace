@@ -450,6 +450,8 @@ fn subspace_genesis_config(
             dev_accounts: None,
         },
         transaction_payment: Default::default(),
+        // AIP-2: the relay starts from a root call or a later chain spec
+        bitcoin_timestamps: Default::default(),
         sudo: SudoConfig {
             // Assign network admin rights.
             key: Some(sudo_account.clone()),

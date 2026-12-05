@@ -1014,6 +1014,62 @@ impl pallet_runtime_configs::Config for Runtime {
     type WeightInfo = weights::pallet_runtime_configs::WeightInfo<Runtime>;
 }
 
+parameter_types! {
+    /// AIP-2 `S`: 6 h.
+    pub const BitcoinTimelinessSlack: u32 = 6 * 60 * 60;
+    /// Bitcoin confirmations before a timestamp counts.
+    pub const BitcoinConfirmationDepth: u32 = 6;
+    pub const MaxBitcoinHeadersPerSubmission: u32 = 1_000;
+    pub const MaxBitcoinTransactionSize: u32 = 4_096;
+    /// Bitcoin headers kept below the tip: two retarget periods.
+    pub const BitcoinHeadersToKeep: u32 = 4_032;
+    /// Heights pruned at most per header submission.
+    pub const MaxBitcoinPrunePerSubmission: u32 = 2_000;
+    /// Reward for an era's first Bitcoin timestamp. Placeholder: AIP-2 proposes about
+    /// 20,000 sats-equivalent per era, converted to AI3 at a governance-set rate.
+    pub const BitcoinTimestampReward: Balance = 10 * AI3;
+}
+
+/// Pays timestamp rewards from the treasury (AIP-2 Section 6).
+pub struct TreasuryTimestampReward;
+
+impl pallet_bitcoin_timestamps::TimestampReward<AccountId> for TreasuryTimestampReward {
+    fn reward(_era: u32, recipient: &AccountId) -> bool {
+        use frame_support::traits::fungible::Mutate;
+        use frame_support::traits::tokens::Preservation;
+        <Balances as Mutate<AccountId>>::transfer(
+            &TreasuryAccount::get(),
+            recipient,
+            BitcoinTimestampReward::get(),
+            Preservation::Preserve,
+        )
+        .is_ok()
+    }
+}
+
+/// The latest archived segment header, for AIP-2 commitments.
+pub struct LatestArchivedSegment;
+
+impl pallet_bitcoin_timestamps::ArchivedHistory for LatestArchivedSegment {
+    fn latest_segment_header_hash() -> Option<[u8; 32]> {
+        Subspace::latest_segment_header_hash().map(|hash| *hash)
+    }
+}
+
+impl pallet_bitcoin_timestamps::Config for Runtime {
+    type UnixTime = Timestamp;
+    // One timestamp per era (AIP-2 Section 8)
+    type TimestampPeriod = EraDuration;
+    type TimelinessSlack = BitcoinTimelinessSlack;
+    type ConfirmationDepth = BitcoinConfirmationDepth;
+    type MaxHeadersPerSubmission = MaxBitcoinHeadersPerSubmission;
+    type MaxTransactionSize = MaxBitcoinTransactionSize;
+    type ArchivedHistory = LatestArchivedSegment;
+    type Reward = TreasuryTimestampReward;
+    type HeadersToKeep = BitcoinHeadersToKeep;
+    type MaxPrunePerSubmission = MaxBitcoinPrunePerSubmission;
+}
+
 impl pallet_domains::extensions::DomainsCheck for Runtime {
     fn is_domains_enabled() -> bool {
         RuntimeConfigs::enable_domains()
@@ -1108,6 +1164,7 @@ construct_runtime!(
 
         Domains: pallet_domains = 12,
         RuntimeConfigs: pallet_runtime_configs = 14,
+        BitcoinTimestamps: pallet_bitcoin_timestamps = 15,
 
         Mmr: pallet_mmr = 30,
         SubspaceMmr: pallet_subspace_mmr = 31,

@@ -157,7 +157,7 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 ### 6. Bitcoin timestamps
 
 - **Commitment:** once per era, the hash of the era's last block at confirmation depth 100 (the archiving point) is committed to Bitcoin.
-  - Format: an `OP_RETURN` output of 72 bytes: magic `AIP2`, genesis hash prefix (4 bytes), block number (8 bytes), block hash (32 bytes), and the hash of the latest archived segment header at that block (24-byte prefix).
+  - Format: an `OP_RETURN` output of 72 bytes: magic `AIP2`, genesis hash prefix (4 bytes), block number (8 bytes, little-endian), block hash (32 bytes), and the hash of the latest archived segment header at that block (24-byte prefix).
 - **Relayers:** anyone may post. A relayer then submits an unsigned extrinsic with the transaction and its Merkle proof. The runtime records the timestamp and pays a fixed reward from the treasury: one per era, to the first valid proof.
   - **Header relay.** The runtime keeps a header-only Bitcoin chain from a checkpoint fixed at activation, extended by anyone with headers that pass proof-of-work, retargeting and MTP checks, as Babylon's Bitcoin light client does. The proof's block must be on it with 6 confirmations. This relay serves timestamps only; nodes check anchors against their own follower.
   - **Reward recipient.** The reward goes to a key named in the Bitcoin transaction itself (a dust output to a Taproot key encoding the reward account), not to whoever submits the proof, so a proof cannot be front-run.
@@ -265,7 +265,7 @@ A code-level design of the fork, with the affected crates and functions, activat
    - slot worker on wall-clock slots and bounded deferred-validation queue in `sc-consensus-subspace`;
    - Bitcoin header follower and anchor rule;
    - votes and domain bundle election proofs on beacon challenges;
-   - timestamp pallet with a runtime Bitcoin header relay, and the relayer.
+   - timestamp pallet with a runtime Bitcoin header relay (`pallet-bitcoin-timestamps`, built: implementation plan, Section 7), and the relayer.
 2. Local testnet: liveness under drand delays, slow Bitcoin intervals, shallow Bitcoin reorgs, and clock skew; era difficulty transition across the hard-fork block.
 3. Public testnet, then an audit, then mainnet activation.
 
