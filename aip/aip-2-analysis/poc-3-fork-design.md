@@ -337,6 +337,8 @@ Native costs on one core of a 2.3 GHz Xeon (4-core cloud machine), `blst` (`exam
 
 AIP-2's estimate of "a few milliseconds" per block is confirmed: below one millisecond.
 
+**Step 2, first part: the drand client** ([`crates/sc-beacon`](../../crates/sc-beacon)). Several relays queried at once by round number; the first entry that verifies wins; invalid or wrong-round entries are counted against their relay; a bounded cache; verified imports for gossip; a stream of new entries; and a follower loop with catch-up. Mock-relay tests on recorded rounds cover the fastest valid relay winning, forged and wrong-round entries, all relays failing, imports, and the cache bound. Followed live for 30 minutes ([`beacon_client/`](./beacon_client/)): 600 of 600 rounds, each verified within 0.55 s of emission (median at most 0.33 s), so at least 2.45 s before its first slot; no invalid entry from any relay; 100 past rounds caught up in 3.3 s. The Bitcoin follower and Autonomys gossip remain.
+
 ## 13. Work breakdown
 
 | Step | Content | Effort (person-weeks) |
@@ -396,5 +398,6 @@ This is slightly above the implementation plan's 8–12 person-weeks: the survey
   - PoT 校验保留给历史；
   - 时间戳采用运行时区块头中继；
   - 上述两个开放问题的答案。
+- **第 2 步前半已完成**：drand 客户端 `sc-beacon`。实测 30 分钟 600 个轮次全部收到，按轮次号获取时每轮在发出后 0.55 秒内验签完成（中位数不超过 0.33 秒），距离首个使用它的 slot 至少还有 2.45 秒；各中继没有返回过无效条目。影子模式的 1.11 秒来自 `latest` 接口。
 - **第 1 步已完成**：`sp-beacon` 和 `sp-bitcoin-anchor` 两个 no_std crate。锚点规则在 8,745 个真实区块头、1,721,466 个轮次上与 Python 回放结果完全一致，k = 3 时 440 个轮次需等待（2.56 × 10⁻⁴）；300 个真实 quicknet 轮次全部验签通过，各类伪造都被拒绝。单条验签 0.72 ms，同步时批量验签每条 0.095 ms（快 7.5 倍），一个 era 约 0.45 s。
 - **工作量**：11–13.5 人周，比实施计划的 8–12 略多，因为多了投票、domain 和区块头中继。只做前三步、先让链跑在信标挑战上大约 6 人周。

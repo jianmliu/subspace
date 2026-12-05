@@ -1,1 +1,9 @@
 catch-up: 100 past rounds fetched and verified one by one in 3.3 s (33 ms each)
+followed 600 rounds (34567572..=34568171, 600 expected) over 30 min; missing 0
+available after emission: min 0.32 s, median 0.33 s, 99th percentile 0.36 s, max 0.55 s
+slot margin (3 s minus delay): minimum 2.45 s; rounds later than 3 s: 0
+first to deliver: {"api.drand.sh": 4, "api2.drand.sh": 2, "drand.cloudflare.com": 594}
+api.drand.sh: valid 702, invalid 0, errors 0, first 4
+api2.drand.sh: valid 701, invalid 0, errors 1, first 2
+api3.drand.sh: valid 702, invalid 0, errors 0, first 0
+drand.cloudflare.com: valid 702, invalid 0, errors 0, first 696
