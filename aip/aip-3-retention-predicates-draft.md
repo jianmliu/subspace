@@ -42,25 +42,40 @@ Block history, its archiving, and its sector expiry are unchanged.
 
 ## Specification
 
-### 1. Segment classes, header version, and piece-index namespaces
+### 1. Segment classes, header chains, and piece-index namespaces
+
+Data segments form **their own header chain and index space**, separate from block history:
 
 ```text
+// Block history: unchanged
 enum SegmentHeader {
-    V0 { segment_index, segment_commitment, prev_segment_header_hash, last_archived_block },  // unchanged
-    V1 { segment_index, segment_commitment, prev_segment_header_hash, kind: SegmentKind },
+    V0 { segment_index, segment_commitment, prev_segment_header_hash, last_archived_block },
 }
-enum SegmentKind {
-    History { history_index: SegmentIndex, last_archived_block },
-    Data { data_index: SegmentIndex, retention: RetentionPredicate, object: [u8; 32], owner_refund: AccountId },
+
+// Data segments: a separate chain
+struct DataSegmentIndex(u64);                       // data_index
+enum DataSegmentHeader {
+    V0 {
+        segment_index: DataSegmentIndex,
+        segment_commitment,
+        prev_segment_header_hash,                   // previous data segment header
+        retention: RetentionPredicate,
+        object: [u8; 32],
+        owner_refund: AccountId,
+    },
 }
 ```
 
-- `V0` means `History` with `history_index = segment_index` and retention `Never`, so all existing history keeps its meaning.
-- `segment_index` remains the global ordinal along the `SegmentHeader` hash chain; `history_index` and `data_index` count monotonically within each class.
-- **Disjoint `PieceIndex` namespaces.** The high bit (`bit 63`) of the 64-bit `PieceIndex` selects the class: `0` for `history_index * 256 + position` (unchanged from today), and `1` for `(1 << 63) | (data_index * 256 + position)`. Without separate class indices, `derive_piece_index` modulo `history_size * 256` would map history slots onto data segments as soon as the first data segment was archived.
+- **Block history is untouched.** Its `SegmentHeader`, `segment_index`, piece indices, and `history_size` keep their meaning, and all existing history keeps retention `Never`.
+- **Disjoint `PieceIndex` namespaces.** Where one 64-bit `PieceIndex` must address both classes, for example as DSN keys, the high bit (`bit 63`) selects the class:
+  - `0` for `segment_index * 256 + position`, unchanged from today;
+  - `1` for `(1 << 63) | (data_index * 256 + position)`.
+  
+  `derive_piece_index` reduces modulo `history_size * 256` over history only, so history slots can never map onto data segments.
 - A data segment archives no block.
 - A segment never mixes the two classes, and a data segment holds one predicate instance. The archiver pads and closes a data segment when the next blob's predicate differs.
-- Headers stay in the hash chain forever. Expired ones are only marked expired in runtime state.
+- Data segment headers stay in their hash chain forever. Expired ones are only marked expired in runtime state.
+- **Why two chains rather than one.** An alternative adds `SegmentHeader::V1 { kind: History | Data }` to one chain, with class-local indices. It works, but it changes the type that every history path matches on. PoC-1 implemented the separate chain (`subspace-data-segments` in `jianmliu/subspace`) and found that no existing `SegmentHeader` user changes: the archiver, the verifier, and the farmer components are untouched.
 
 ### 2. Retention predicates
 
@@ -103,12 +118,12 @@ Sources:
 - **Rate limit:** at most a fraction `x` of live data hard-expires per era of 2,016 blocks, first in, first out. Effective space then falls by at most `(1 − φ) · x` per era, which the solution-range adjustment absorbs.
 - **Live-set versions:**
   - The live set changes only at era boundaries, as version `v`, with a commitment (a Merkle root over the ordered list of live data segments, alongside a paged rank-select bitvector in runtime storage) stored in runtime state.
-  - Old roots and paged bitvectors are kept for as long as sectors may reference them.
+  - **Every version's root is kept**, because a data slot stays valid for as long as its segment counts, whatever version it was filled at (Section 5). That is 32 bytes per era, about 83 KB a year. Paged bitvectors of old versions can be pruned once no live segment's status depends on them; full nodes reconstruct any version's list from the history of status changes.
   - Version `v` applies to verification from `D_v` blocks after its creation (`D_v ≥ 100`, the confirmation and archiving depth; proposed `100` blocks), ensuring `live_v` is final across all unarchived forks and giving farmers time to switch.
 
 ### 5. Plotting and piece selection
 
-- **Separate counters.** `history_size` counts block-history segments (`history_index`) only; data segments never increase it. If they did, a single large write could expire every sector at once. A write of many times the current history (about 1,500 segments) would multiply `history_size` accordingly and force a whole-network replot.
+- **Separate counters.** `history_size` counts block-history segments only; data segments never increase it. If they did, a single large write could expire every sector at once. A write of many times the current history (about 1,500 segments) would multiply `history_size` accordingly and force a whole-network replot.
   - Sector expiry (`derive_expiration_history_size`) and the recent-segment rule stay as today, on block history.
 - **Split of each sector.** Offsets `piece_offset < ⌊φ · max_pieces_in_sector⌋` are **history slots**, drawn from block history via `derive_piece_index` with `history_size` (scaling the interleaved recent-history prefix to `⌊φ · max_pieces_in_sector⌋`). Offsets `piece_offset ≥ ⌊φ · max_pieces_in_sector⌋` are **data slots**.
 - **Data slots.** Data slot `o` of sector `S`, at live-set version `v`, holds:
@@ -118,7 +133,13 @@ Sources:
   ```
 
   `v` is the version the slot was last filled at. It is stored per record in the sector's `RecordMetadata`.
-- **Refresh rule.** A data slot whose version is more than `L` versions behind the current active version no longer counts for solutions. Farmers must therefore refresh data slots at least every `L` eras. Refreshing replicates newly written data and drops released data.
+- **A data slot counts while its segment counts.** A slot filled at version `v` counts for solutions as long as its `data_index` is `Live`, `Plotted`, or `SoftExpired`, however old `v` is. There is no forced refresh.
+- **Dead slots.** A slot whose segment has hard-expired, been demoted (AIP-6), or which was left empty, stops counting. The farmer may **refill** it at the current version (Section 6), when the slot's expected rewards justify the encoding.
+- **How new data is replicated.** New data reaches plots through newly plotted sectors, whose data slots use the current version, and through refilled dead slots. Both are paid for by the replication charge `E` (Section 8). Replication speed is thus bounded by the network's plotting capacity, which AIP-6's write quota follows.
+- **Why no forced refresh.** An earlier draft let a slot count only within `L` versions of the current one. A slot's piece and its `pos_seed_data` depend on `v`, so every data slot would then be re-encoded every `L + 1` versions.
+  - PoC-1 measured 0.31 s per record on 4 vCPU, the same as plotting.
+  - At `L` = 8 this costs about 17 s per sector per era, about 230 times the plotting the network realized at its recent low (6,000–14,000 sectors a day).
+  - Each refresh also rewrites the whole sector, about 1 GiB, so a farmer with 10 TiB of plots would write about 8 TiB a day.
 
 ### 6. Record replacement and version-bound encoding
 
@@ -129,24 +150,29 @@ Sources:
   ```
 
   Because Subspace masks chunks by XOR (`chunk ⊕ H(pos_proof)`), leaving `pos_seed` independent of `v` and `record_commitment` would let a farmer plot pure PoSpace masks once onto disks, hold a single unencoded copy of the live data set on fast storage, XOR on the fly at audit time without ever replotting, collect replotting rewards without encoding, and fake `Plotted` replicas.
-- **Single-record locality.** Each data slot's `pos_seed_data` still depends only on that slot's `(S, o, v, record_commitment)`, so a farmer re-encodes just the records it refreshes (`WgpuDevice` on GPU already takes a per-record `PosSeed` without shader changes).
-- **Crash-safe sector rewrite.** After re-encoding the refreshed records, the farmer writes the updated s-bucket layout to a spare staging sector slot (copy-on-write, about 1 GiB sequential write) before atomically swapping metadata.
-- Measured with Subspace's plotting benchmark on 4 vCPU (0.258 s per piece), refreshing 10–50% of a sector's data slots costs 13–64 s of CPU, against 258 s to replot the whole sector.
+- **Single-record locality.** Each data slot's `pos_seed_data` still depends only on that slot's `(S, o, v, record_commitment)`, so a farmer re-encodes just the records it refills (`WgpuDevice` on GPU already takes a per-record `PosSeed` without shader changes).
+- **Crash-safe sector rewrite.** After re-encoding the refilled records, the farmer writes the updated s-bucket layout to a spare staging sector slot (copy-on-write, about 1 GiB sequential write) before atomically swapping metadata. The rewrite costs the same whatever the number of records refilled, so farmers should batch refills per sector.
+- **Measured in PoC-1** (`subspace-farmer-components::replacement`, 4 vCPU):
+  - 0.31 s per refilled record, the same as plotting;
+  - extracting the kept records and rewriting takes about 0.5 s per 200-record sector, in memory;
+  - for a 1,000-record sector, refilling 10%, 25%, or 50% of its records costs about 34, 80, or 158 s, against about 270–310 s to plot it.
+  
+  PoC-1 used today's `derive_evaluation_seed` for data slots. The version- and commitment-bound seed above changes no cost: it is one more hash per record.
 - Writing and deleting share this one operation: a dead slot is refilled with a newly written piece, so one encoding both reclaims space and adds a replica.
 
 ### 7. Verification
 
 - A solution for a data slot carries the slot's version `v`.
 - The verifier:
-  - checks that `v` is active and within `L` versions of the current active version;
+  - checks that version `v` is active, i.e. its root is known and it is not newer than the current active version;
   - recomputes `(data_index, position)` from `(sector, offset, v)` using version `v`'s live list;
-  - checks that `data_index` is `Live` or `SoftExpired` at the block's height;
+  - checks that `data_index` is `Live`, `Plotted`, or `SoftExpired` at the block's height;
   - verifies the proof of space against `pos_seed_data` (which uses `v` and `solution.record_commitment`, adding zero extra inputs to `verify_solution`);
   - then verifies the record against that segment's commitment, as today.
 - History slots verify exactly as today.
 - **Where the checks run.**
   - Because `D_v ≥ 100`, recent `live_v` lists are finalized and cached in the client's auxiliary store; liveness at the block's height runs in stateful block import.
-  - For votes it runs in `pallet-subspace` using two storage reads against version `v`'s paged rank-select bitvector (4 KiB bit pages plus a 2 KiB superblock prefix-sum index).
+  - For votes it runs in `pallet-subspace`. For recent versions it uses two storage reads against version `v`'s paged rank-select bitvector (4 KiB bit pages plus a 2 KiB superblock prefix-sum index). Slots filled at older versions stay valid (Section 5), so for a version whose bitvector has been pruned, the solution carries a Merkle proof of `live_v[index]` against the kept root: about 640 bytes at 541,000 segments, verified in about 1.6 µs (PoC-1).
   - Light clients and SNARKs check liveness and index selection with Merkle proofs against the version roots.
 
 ### 8. Fees
@@ -159,7 +185,7 @@ A write into the data class pays two parts.
 - Proposed `δ = 0.95` per year. Drive prices fell about 14.3% a year from 2009 to 2022 (Backblaze), and `δ = 0.95` leaves about ten points of margin below that trend.
 
 **2. Replication charge `E`, non-refundable.** `E` is the target replication times the cost of encoding one record, times the number of records.
-- `E` goes to a replotting pool and streams uniformly over the next `L` eras, paying farmers in proportion to their solutions from data slots filled at versions at or after the write.
+- `E` goes to a replotting pool and streams uniformly over the next `W_E` eras, paying farmers in proportion to their solutions from data slots filled at versions at or after the write.
 - Without `E`, a write-then-release cycle would make the network re-encode at almost no cost to the writer: holding data for a month refunds about 99.6% of `P`.
 - At replication 25, one TiB of source data needs about 54 million record encodings (about 75–156 high-end GPU-hours; 88 million at replication 41).
 
@@ -170,20 +196,20 @@ A write into the data class pays two parts.
 | Parameter | Proposed | Note |
 |---|---|---|
 | `φ` (history share of a sector) | 0.5 | history replication stays above 8,900× today; data capacity about 64 TiB at replication 25 |
-| `x` (hard-expiry rate) | 10% of live data per era | effective space falls at most 5% per era |
+| `x` (hard-expiry rate) | 10% of live data per era | effective space falls at most 5% per era. It also caps how many data slots can die per era: refilling all of them at 10% would cost about 15 s per sector per era, so `x` should be lowered as live data approaches capacity. Refills are optional, and actual expiry is expected far below the cap |
 | `G` (grace before hard expiry) | one era | above reorganization and archiving depth |
 | Live-set version period | one era | |
 | `D_v` (version activation delay) | 100 blocks | matches confirmation and archiving depth |
-| `L` (refresh lag) | 8 versions | about 27 hours; trades refresh work against how fast new data is replicated |
 | `δ` | 0.95 per year | escrow discount; stops accruing at soft expiry |
-| Replication target for `E` | 25 | the storage fee's `MIN_REPLICATION_FACTOR`; streamed over `L` eras |
+| Replication target for `E` | 25 | the storage fee's `MIN_REPLICATION_FACTOR` |
+| `W_E` (streaming window of `E`) | 8 eras | about 27 hours |
 
 ## Rationale
 
 - **Write-time predicates, not deletion transactions.** Data that others rely on stays safe, and data meant to expire cannot be kept at the network's expense. Permanence remains the default, as `Never`.
 - **Segment granularity.** Erasure-coded parity spans a whole segment, so expiring part of one breaks its coding. Large objects waste little to padding: an 8 GiB object wastes under 1.5%. Small objects should use `Never` or be batched under one predicate instance.
 - **Separate counters and a fixed `φ`.** These keep block history's replication and sector expiry independent of how much data is written. They also prevent the expiration storm described in Specification 5.
-- **Versioned live set with a refresh lag.** Plots change only when farmers replot. A lag after which stale data slots stop counting is the only way, without forced expiry, to bring new data into plots and to drop released data from them.
+- **Versioned live set without forced refresh.** Plots change only when farmers replot. Released data drops out of plots when its segment hard-expires and the slot stops counting. New data enters through new sectors and refilled dead slots, paid for by `E`. Forcing every slot to be refreshed within a lag was measured to cost far more than the network's plotting capacity (Section 5).
 - **A non-refundable replication charge.** It prices the real cost of writing in PoAS, the encodings, and removes the cheap write-then-release cycle.
 
 ## Backward compatibility
@@ -210,20 +236,20 @@ A write into the data class pays two parts.
 
 | Item | Cost |
 |---|---|
-| Runtime state | status per data segment; per active version (`L` + buffer): a Merkle root plus a paged rank-select bitvector (~68 KiB at 541,000 segments, 2 storage reads per vote check) |
-| Verification | one liveness lookup and one version check per data-slot solution (`pos_seed_data` adds zero extra inputs); Merkle proofs for light clients |
-| Farmers | record replacement: re-encoding refreshed records (0.258 s per record on 4 vCPU, about 5–10 ms on a high-end GPU, no GPU shader changes) plus a copy-on-write sequential sector rewrite |
+| Runtime state | status per data segment; a Merkle root per version, kept forever (32 bytes per era); paged rank-select bitvectors for recent versions (~68 KiB each at 541,000 segments, 2 storage reads per vote check) |
+| Verification | one liveness lookup and one version check per data-slot solution (`pos_seed_data` adds zero extra inputs); for older versions, a live-set Merkle proof (about 640 bytes, 1.6 µs); measured total piece check 0.86 ms (PoC-1) |
+| Farmers | refilling dead slots: 0.31 s per record on 4 vCPU (PoC-1; about 5–10 ms on a high-end GPU, no GPU shader changes) plus a copy-on-write sector rewrite of about 1 GiB, batched per sector |
 | Writers | storage escrow `P` (billing stops at soft expiry; remainder refunded at hard expiry) plus replication charge `E` (non-refundable) |
 
 ## Reference implementation (plan)
 
 1. **`subspace-core-primitives`:**
-   - `SegmentHeader::V1`, `SegmentKind` (`history_index` / `data_index`), `RetentionPredicate`, disjoint `PieceIndex` high-bit namespace;
+   - `DataSegmentHeader`, `DataSegmentIndex`, `RetentionPredicate`, disjoint `PieceIndex` high-bit namespace (prototyped in PoC-1 as `subspace-data-segments`);
    - data-slot piece derivation and `pos_seed_data`;
-   - the refresh check.
+   - the data-slot check (prototyped in PoC-1).
 2. **`subspace-archiving`:**
    - data segments built from blobs;
-   - padding by predicate instance and crash-safe recovery across mixed segment classes.
+   - padding by predicate instance; data segments built from commitments alone (PoC-1).
 3. **`pallet-subspace`:**
    - segment status;
    - live-set versions, roots, `D_v` activation delay, and paged rank-select bitvectors;
@@ -232,7 +258,7 @@ A write into the data class pays two parts.
    - release sources (`Owner`, plus an interface for allow-listed pallets).
 4. **`pallet-transaction-fees`:**
    - share-unit escrow with `δ` streaming, soft-expiry lock, and hard-expiry refund;
-   - the replication charge and `L`-era streaming replotting pool;
+   - the replication charge and `W_E`-era streaming replotting pool;
    - `φ` / `(1 − φ)` pledged-space split and live-size fee formula.
 5. **`sc-consensus-subspace`:** auxiliary-store cache of finalized `live_v` lists and liveness/version checks in block import.
 6. **Farmer:**
@@ -240,13 +266,13 @@ A write into the data class pays two parts.
    - record metadata with versions;
    - copy-on-write record replacement and sector rewrite;
    - caches dropping released pieces.
-7. **Rollout:** shipped together with AIP-6 as a storage hard fork after AIP-2; local testnet with synthetic writes and releases (rate limit, refresh, capacity), then a public testnet, an audit, and mainnet activation.
+7. **Rollout:** shipped together with AIP-6 as a storage hard fork after AIP-2; local testnet with synthetic writes and releases (rate limit, refills, capacity), then a public testnet, an audit, and mainnet activation.
 
 ## Open questions
 
 1. **Data availability** of blobs before `Live`: addressed by AIP-6 (Data Domain attestation, then sampling; `Plotted` by solutions; demotion).
 2. **`φ`:** history replication against data capacity. Should it adjust with demand?
-3. **`L` and the replotting pool:** refresh work against replication latency, and fine-tuning the streaming schedule of `E`.
+3. **The replotting pool:** attributing replotting rewards to new sectors and refilled slots, the streaming window `W_E`, and the hard-expiry rate `x` against refill capacity.
 4. **The network's plotting capacity,** as opposed to its realized rate. It decides how fast `E` can buy replication. History shows a realized rate of up to about 3 × 10^7 sectors a day in late 2024 (AIP-6 analysis); AIP-6 measures the rate on chain rather than assuming it.
 5. **Escrow pricing scale and AI3 price exposure** (research proposal Section 7.3.7): using the full `CreditSupply` in `pallet-transaction-fees` over 64 TiB prices `P` at about 15,250 AI3 per GiB upfront, so the data class may warrant its own numerator scale.
 6. **Composition of predicates** (`Any`, `All`), and the governance of source allow-listing.
@@ -266,9 +292,9 @@ A write into the data class pays two parts.
 
 - **改什么**：
   - 写入 Autonomys 的数据可以在写入时声明“何时可以不再保存”：`Never`、`OnRelease`（由数据所有者或白名单 pallet 释放）、`AtHeight`。现在的永久历史就是 `Never` 这个特例。
-  - 新增“数据段”类别，删除条件写进新的段头版本 `SegmentHeader::V1`；历史段与数据段各自维护独立的类内序号（`history_index` / `data_index`），并在 64 位 `PieceIndex` 最高位区分命名空间，避免历史槽位抽中数据段。
+  - 新增“数据段”类别，有独立的头链和编号（`DataSegmentHeader`、`data_index`），删除条件写在数据段头里；区块历史的段头、编号和 piece 编号完全不变（PoC-1 已验证）；需要用一个 64 位 `PieceIndex` 同时寻址两类时，用最高位区分命名空间。
   - 新增“带版本的活数据集合”，每个 era 更新一次（延迟 `D_v = 100` 块确认后激活），带 Merkle 根与分页位图索引，并对硬过期限速。
-  - 新增“绑定版本与承诺的单条记录替换”，让 farmer 只重编码需要刷新的记录并以写时复制方式安全落盘。
+  - 新增“绑定版本与承诺的单条记录替换”，让 farmer 只重编码需要重填的记录，并以写时复制方式安全落盘。
   - 区块历史的归档和扇区过期都不变。
 - **为什么**：
   - 很多数据有自然的终点：已 peg-out 的数据、条件已满足的 WE 密文、过了挑战期的数据、所有者想删除的数据。
@@ -278,10 +304,12 @@ A write into the data class pays two parts.
   - 数据段不计入 `history_size`，否则一次大写入会让全部扇区同时过期。
   - 每个扇区前 `⌊φ · max_pieces_in_sector⌋`（建议 φ = 0.5）的槽位取自区块历史，其余是数据槽位，映射到当时版本的活数据集合。
   - 数据槽位的 PoSpace 种子绑定 `(sector_id, piece_offset, v, record_commitment)`，防止攻击者在机械盘存一次性纯掩码、单块 SSD 存明文实时异或来逃避重绘并伪造 `Plotted`；GPU 端无需修改着色器即可支持。
-  - 数据槽位落后超过 L 个版本（建议 8）就不再计入，迫使 farmer 刷新。刷新时只重编码这些记录：10–50% 的槽位需 13–64 秒 CPU，而整扇区重绘要 258 秒。写入和删除共用这一个操作。
-  - 验证时检查数据段是否仍然存活、版本是否在范围内；区块在区块导入时检查，投票在 runtime 里通过分页 rank-select 位图（2 次存储读）检查。
+  - 数据槽只要所指的段还计分（Live、Plotted、SoftExpired）就一直有效，**不强制刷新**；段硬过期、被降级或槽为空时才失效，由 farmer 自行决定是否重填。原来“落后 L 个版本就失效”的规则被 PoC-1 实测否定：它等于每个数据槽每 L+1 个版本重编码一次，成本约为全网近期实际绘图量的 230 倍。
+  - 重填只重编码这些记录（实测每条 0.31 秒，与绘图相同），但每次都要重写整个扇区（约 1 GiB），应按扇区批量进行。写入和删除共用这一个操作。
+  - 运行时永久保留每个 era 的活数据集合根（每年约 83 KB）；较旧版本的数据槽 solution 携带 Merkle 证明（约 640 字节）。
+  - 验证时检查该版本是否已激活、数据段是否仍然计分；区块在区块导入时检查，投票在 runtime 里通过分页 rank-select 位图（2 次存储读）检查。
 - **费用**：
   - 存储托管 P：按 δ = 0.95/年（份额记账 `O(1)` 结算）逐步付给 farmer，**软过期时刻立即停止计费**并锁定退款额，硬过期移出集合时退还，防止限速队列拥堵多扣费；`TotalSpacePledged` 按 φ 与 `1 − φ` 分别计入历史类与数据类费率公式；
-  - 复制费 E = 目标复制倍数 × 编码成本，不退款，在随后 L 个 era 内均匀释放进重绘奖励池。没有 E，“写入后再释放”几乎不花成本就能让全网重编码。
+  - 复制费 E = 目标复制倍数 × 编码成本，不退款，在随后 W_E（8）个 era 内均匀释放进重绘奖励池。没有 E，“写入后再释放”几乎不花成本就能让全网重编码。
 - **兼容性**：硬分叉（建议与 AIP-6 合并在 AIP-2 之后实施）。现有段视为 `History` / `Never`；现有扇区照常有效，直到按现有规则过期。
-- **待定**：写入数据在变成 Live 之前如何确认可用（见 AIP-6）；φ 和 L 的取值；全网实际的绘图能力；数据类押金分子系数校准及计价币种。
+- **待定**：写入数据在变成 Live 之前如何确认可用（见 AIP-6）；φ 的取值；硬过期限速 x 与重填能力的关系；全网实际的绘图能力；数据类押金分子系数校准及计价币种。
