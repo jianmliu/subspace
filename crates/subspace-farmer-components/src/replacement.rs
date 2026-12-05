@@ -146,6 +146,8 @@ where
                 commitment: *piece.commitment(),
                 witness: *piece.witness(),
                 piece_checksum: blake3_hash(piece.as_ref()),
+                // PoC-2: the slot's live-set version is passed in and stored in stage B
+                version: 0,
             };
             stats.encoded_records += 1;
         }

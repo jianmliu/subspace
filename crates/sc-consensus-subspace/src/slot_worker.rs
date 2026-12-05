@@ -558,6 +558,8 @@ where
                     solution_range: voting_solution_range,
                     piece_check_params: Some(PieceCheckParams {
                         max_pieces_in_sector,
+                        // PoC-2: no data slots until the φ split is wired in stage A
+                        history_slots: max_pieces_in_sector,
                         segment_commitment,
                         recent_segments: chain_constants.recent_segments(),
                         recent_history_fraction: chain_constants.recent_history_fraction(),

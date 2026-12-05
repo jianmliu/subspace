@@ -39,6 +39,10 @@ impl SectorSlotChallenge {
     }
 }
 
+/// PoC-2: version stored for a data slot that was left empty (AIP-6 Section 5.6). Such a slot
+/// cannot win until it is refilled.
+pub const EMPTY_DATA_SLOT_VERSION: u32 = u32::MAX;
+
 /// PoC-2: domain separator of the data-slot proof-of-space seed (AIP-3 Section 6).
 pub const DATA_SLOT_SEED_DOMAIN: &[u8] = b"autonomys-data-slot-v1";
 

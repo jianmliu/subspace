@@ -3,7 +3,7 @@
 //! Offsets `0 … H − 1` are history slots, with `H = ⌊φ · M⌋` (AIP-3 Section 5), and use today's
 //! `derive_piece_index` with `max_pieces_in_sector = H`. Offsets `H … M − 1` are data slots.
 
-use subspace_core_primitives::hashes::{blake3_hash, blake3_hash_with_key};
+use subspace_core_primitives::hashes::blake3_hash_with_key;
 use subspace_core_primitives::pieces::{PieceIndex, PieceOffset, RecordCommitment};
 use subspace_core_primitives::pos::PosSeed;
 use subspace_core_primitives::sectors::SectorId;
@@ -13,7 +13,7 @@ use subspace_core_primitives::segments::HistorySize;
 pub const PIECES_PER_DATA_SEGMENT: u64 = 256;
 
 /// Version value of an empty data slot (AIP-6 Section 5.6).
-pub const EMPTY_SLOT: u32 = u32::MAX;
+pub const EMPTY_SLOT: u32 = subspace_core_primitives::sectors::EMPTY_DATA_SLOT_VERSION;
 
 /// Kind of a slot.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -40,13 +40,8 @@ pub fn pos_seed_data(
     version: u32,
     record_commitment: &RecordCommitment,
 ) -> PosSeed {
-    let mut input = Vec::with_capacity(22 + 32 + 2 + 4 + RecordCommitment::SIZE);
-    input.extend_from_slice(b"autonomys-data-slot-v1");
-    input.extend_from_slice(sector_id.as_ref());
-    input.extend_from_slice(&u16::from(offset).to_le_bytes());
-    input.extend_from_slice(&version.to_le_bytes());
-    input.extend_from_slice(record_commitment.as_ref());
-    PosSeed::from(*blake3_hash(&input))
+    // PoC-2: one definition, shared with `verify_solution` and the no_std runtime
+    sector_id.derive_data_slot_evaluation_seed(offset, version, record_commitment)
 }
 
 /// Kind of the slot at `offset` given `H` history slots.

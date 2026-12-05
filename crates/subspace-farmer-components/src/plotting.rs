@@ -881,6 +881,8 @@ fn process_piece(
             commitment: *piece.commitment(),
             witness: *piece.witness(),
             piece_checksum: blake3_hash(piece.as_ref()),
+            // PoC-2: history slot; data slots are filled with their version in stage B
+            version: 0,
         };
     }
 }

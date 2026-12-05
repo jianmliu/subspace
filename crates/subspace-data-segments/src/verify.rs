@@ -43,18 +43,9 @@ impl SegmentStatus {
     }
 }
 
-/// What a data-slot solution carries in addition to `Solution`.
-#[derive(Debug, Clone)]
-pub struct DataSlotWitness {
-    /// Live-set version the slot was filled at
-    pub version: u32,
-    /// Length of the live list of that version
-    pub live_set_len: u64,
-    /// Merkle path of the data segment in that live list
-    pub live_set_proof: Vec<Blake3Hash>,
-    /// The data segment the piece belongs to
-    pub data_segment: DataSegmentIndex,
-}
+/// What a data-slot solution carries in addition to the history-slot fields; PoC-2 moved it into
+/// `Solution::data_slot`.
+pub use subspace_core_primitives::solutions::DataSlotWitness;
 
 /// Chain state the verifier needs.
 pub struct DataSlotCheckParams<'a> {
@@ -121,17 +112,18 @@ pub fn verify_data_slot_piece(
     let root = (params.live_root)(witness.version).ok_or(DataSlotError::UnknownVersion)?;
     let target = derive_data_slot(sector_id, offset, witness.version, witness.live_set_len)
         .ok_or(DataSlotError::EmptyLiveSet)?;
+    let data_segment = witness.data_segment;
     if !verify_membership(
         &root,
         witness.live_set_len,
         target.live_index,
-        witness.data_segment,
+        data_segment,
         &witness.live_set_proof,
     ) {
         return Err(DataSlotError::NotInLiveSet);
     }
     let (segment_commitment, status) =
-        (params.data_segment)(witness.data_segment).ok_or(DataSlotError::UnknownSegment)?;
+        (params.data_segment)(data_segment).ok_or(DataSlotError::UnknownSegment)?;
     if !status.counts_for_solutions() {
         return Err(DataSlotError::SegmentNotLive(status));
     }

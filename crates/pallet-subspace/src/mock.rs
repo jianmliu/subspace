@@ -181,6 +181,7 @@ pub fn go_to_block(
             chunk,
             chunk_witness: Default::default(),
             proof_of_space: Default::default(),
+            data_slot: None,
         },
     );
 
@@ -407,6 +408,7 @@ pub fn create_signed_vote(
                 chunk: solution.chunk,
                 chunk_witness: solution.chunk_witness,
                 proof_of_space: solution.proof_of_space,
+                data_slot: solution.data_slot.clone(),
             },
             proof_of_time,
             future_proof_of_time,

@@ -325,6 +325,8 @@ where
                 chunk,
                 chunk_witness: ChunkWitness::from(chunk_witness),
                 proof_of_space,
+                // PoC-2: set for data slots in stage B
+                data_slot: None,
             }
         };
 

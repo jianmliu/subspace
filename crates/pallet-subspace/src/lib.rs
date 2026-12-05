@@ -1531,6 +1531,8 @@ fn check_vote<T: Config>(
             solution_range: vote_verification_data.vote_solution_range,
             piece_check_params: Some(PieceCheckParams {
                 max_pieces_in_sector: T::MaxPiecesInSector::get(),
+                // PoC-2: no data slots until the φ split is wired in stage A
+                history_slots: T::MaxPiecesInSector::get(),
                 segment_commitment,
                 recent_segments,
                 recent_history_fraction,

@@ -72,6 +72,28 @@ pub enum Error {
     /// Piece verification failed
     #[error("Piece verification failed")]
     InvalidPiece,
+    /// PoC-2: a data-slot solution reached the history-slot piece check. Its piece is checked
+    /// against the live set and the data-segment chain instead (AIP-3 Section 7), which callers
+    /// must do; until they do, such solutions are rejected rather than checked as history pieces.
+    #[error("Data-slot piece check is not available here")]
+    DataSlotPieceCheckUnavailable,
+    /// PoC-2: a solution without a data-slot witness at a data-slot offset, i.e. a history piece
+    /// stored in a data slot
+    #[error("History piece at data-slot offset {piece_offset} (history slots: {history_slots})")]
+    HistoryPieceAtDataOffset {
+        /// Offset of the piece
+        piece_offset: u16,
+        /// `H`, the number of history slots
+        history_slots: u16,
+    },
+    /// PoC-2: a solution with a data-slot witness at a history-slot offset
+    #[error("Data-slot witness at history-slot offset {piece_offset} (history slots: {history_slots})")]
+    DataSlotWitnessAtHistoryOffset {
+        /// Offset of the piece
+        piece_offset: u16,
+        /// `H`, the number of history slots
+        history_slots: u16,
+    },
     /// Solution is outside of challenge range
     #[error(
         "Solution distance {solution_distance} is outside of solution range \
@@ -167,6 +189,10 @@ pub fn is_within_solution_range(
 pub struct PieceCheckParams {
     /// How many pieces one sector is supposed to contain (max)
     pub max_pieces_in_sector: u16,
+    /// PoC-2: number of history slots `H = ⌊φ · M⌋` (AIP-3 Section 5). Offsets below `H` are
+    /// history slots and offsets from `H` up are data slots. Equal to `max_pieces_in_sector` while
+    /// sectors have no data slots.
+    pub history_slots: u16,
     /// Segment commitment of segment to which piece belongs
     pub segment_commitment: SegmentCommitment,
     /// Number of latest archived segments that are considered "recent history"
@@ -257,9 +283,21 @@ where
     let sector_slot_challenge = sector_id.derive_sector_slot_challenge(&global_challenge);
     let s_bucket_audit_index = sector_slot_challenge.s_bucket_audit_index();
 
+    // PoC-2: a seed passed explicitly (PoC-1 tests) wins; otherwise data slots bind the live-set
+    // version and record commitment into the seed (AIP-3 Section 6), and history slots keep
+    // today's seed
+    let pos_seed = pos_seed.unwrap_or_else(|| match &solution.data_slot {
+        Some(data_slot) => sector_id.derive_data_slot_evaluation_seed(
+            solution.piece_offset,
+            data_slot.version,
+            &solution.record_commitment,
+        ),
+        None => sector_id.derive_evaluation_seed(solution.piece_offset),
+    });
+
     // Check that proof of space is valid
     if !<PosTable as SolutionPotVerifier>::is_proof_valid(
-        &pos_seed.unwrap_or_else(|| sector_id.derive_evaluation_seed(solution.piece_offset)),
+        &pos_seed,
         s_bucket_audit_index.into(),
         &solution.proof_of_space,
     ) {
@@ -294,6 +332,7 @@ where
 
     if let Some(PieceCheckParams {
         max_pieces_in_sector,
+        history_slots,
         segment_commitment,
         recent_segments,
         recent_history_fraction,
@@ -319,6 +358,28 @@ where
                 piece_offset: u16::from(solution.piece_offset),
                 max_pieces_in_sector: *max_pieces_in_sector,
             });
+        }
+
+        // PoC-2: the slot kind follows from the offset, not from what the solution claims
+        // (AIP-3 Section 5), so data slots cannot be filled with history pieces
+        let piece_offset = u16::from(solution.piece_offset);
+        match (piece_offset >= *history_slots, solution.data_slot.is_some()) {
+            (false, false) => {}
+            (false, true) => {
+                return Err(Error::DataSlotWitnessAtHistoryOffset {
+                    piece_offset,
+                    history_slots: *history_slots,
+                });
+            }
+            (true, false) => {
+                return Err(Error::HistoryPieceAtDataOffset {
+                    piece_offset,
+                    history_slots: *history_slots,
+                });
+            }
+            // The piece of a data slot is checked against the live set and the data-segment
+            // chain (AIP-3 Section 7), which callers do; until they do, reject
+            (true, true) => return Err(Error::DataSlotPieceCheckUnavailable),
         }
 
         if let Some(sector_expiration_check_segment_commitment) =
@@ -347,7 +408,8 @@ where
             .derive_piece_index(
                 solution.piece_offset,
                 solution.history_size,
-                *max_pieces_in_sector,
+                // PoC-2: history pieces are drawn over the history slots only
+                *history_slots,
                 *recent_segments,
                 *recent_history_fraction,
             )

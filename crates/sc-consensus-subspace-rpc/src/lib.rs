@@ -444,6 +444,7 @@ where
                                 chunk: solution.chunk,
                                 chunk_witness: solution.chunk_witness,
                                 proof_of_space: solution.proof_of_space,
+                                data_slot: solution.data_slot,
                             };
 
                             if solution_sender.try_send(solution).is_err() {

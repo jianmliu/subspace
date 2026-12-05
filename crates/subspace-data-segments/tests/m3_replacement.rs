@@ -6,12 +6,14 @@ mod common;
 use common::*;
 use futures::executor::block_on;
 use std::collections::HashSet;
+use std::num::NonZeroU64;
 use std::slice;
 use subspace_core_primitives::PublicKey;
 use subspace_core_primitives::hashes::{Blake3Hash, blake3_254_hash_to_scalar};
 use subspace_core_primitives::pieces::{Piece, PieceOffset};
 use subspace_core_primitives::pos::PosSeed;
 use subspace_core_primitives::pot::PotOutput;
+use subspace_core_primitives::segments::HistorySize;
 use subspace_data_segments::builder::{SEGMENT_SOURCE_BYTES, build_from_bytes};
 use subspace_data_segments::header::{DataSegmentIndex, DataSegmentMeta, RetentionPredicate};
 use subspace_data_segments::live_set::LiveSet;
@@ -26,8 +28,8 @@ use subspace_farmer_components::replacement::replace_records;
 use subspace_kzg::{Kzg, Scalar};
 use subspace_proof_of_space::{Table, TableGenerator};
 use subspace_verification::{
-    Error as VerificationError, VerifySolutionParams, is_record_commitment_hash_valid,
-    verify_solution_with_pos_seed,
+    Error as VerificationError, PieceCheckParams, VerifySolutionParams,
+    is_record_commitment_hash_valid, verify_solution_with_pos_seed,
 };
 use std::collections::HashMap;
 
@@ -126,7 +128,7 @@ fn replace_data_slots_then_read_prove_verify() {
     let witness = DataSlotWitness {
         version: 1,
         live_set_len: 1,
-        live_set_proof: live.proof(0),
+        live_set_proof: live.proof(0).try_into().unwrap(),
         data_segment: DataSegmentIndex(0),
     };
     let (mut history_ok, mut data_ok) = (0, 0);
@@ -174,6 +176,67 @@ fn replace_data_slots_then_read_prove_verify() {
                 };
                 verify_solution_with_pos_seed::<PosTable, _>(&solution, slot, &verify_params, &kzg, data_seed(o))
                     .unwrap();
+
+                // PoC-2: with the full piece check, the slot kind follows from the offset against
+                // `H`, whatever the solution claims (AIP-3 Section 5)
+                let hs = |n| HistorySize::from(NonZeroU64::new(n).unwrap());
+                let full_params = |history_slots| VerifySolutionParams {
+                    proof_of_time,
+                    solution_range: u64::MAX,
+                    piece_check_params: Some(PieceCheckParams {
+                        max_pieces_in_sector: P,
+                        history_slots,
+                        segment_commitment: history.segment_header.segment_commitment(),
+                        recent_segments: hs(5),
+                        recent_history_fraction: (hs(1), hs(10)),
+                        min_sector_lifetime: hs(4),
+                        current_history_size: hs(1),
+                        sector_expiration_check_segment_commitment: None,
+                    }),
+                };
+                let mut with_witness = solution.clone();
+                with_witness.data_slot = Some(witness.clone());
+                if o < h {
+                    // Without data slots (`H = M`) a history solution passes the full check. The
+                    // fixture plots history pieces over all `M` offsets; drawing them over `H`
+                    // once the split is on is stage B.
+                    verify_solution_with_pos_seed::<PosTable, _>(&solution, slot, &full_params(P), &kzg, None)
+                        .unwrap();
+                    // A data-slot witness at a history offset is rejected, even with a valid proof
+                    // of space
+                    assert_eq!(
+                        verify_solution_with_pos_seed::<PosTable, _>(
+                            &with_witness,
+                            slot,
+                            &full_params(h),
+                            &kzg,
+                            Some(sector_id.derive_evaluation_seed(solution.piece_offset)),
+                        ),
+                        Err(VerificationError::DataSlotWitnessAtHistoryOffset {
+                            piece_offset: o,
+                            history_slots: h,
+                        })
+                    );
+                } else {
+                    // A data-slot offset without a witness is rejected, even with a valid proof of
+                    // space: a farmer cannot fill data slots with history pieces
+                    assert_eq!(
+                        verify_solution_with_pos_seed::<PosTable, _>(&solution, slot, &full_params(h), &kzg, data_seed(o)),
+                        Err(VerificationError::HistoryPieceAtDataOffset {
+                            piece_offset: o,
+                            history_slots: h,
+                        })
+                    );
+                    // With its witness, the seed comes from the witness's version (no seed passed)
+                    verify_solution_with_pos_seed::<PosTable, _>(&with_witness, slot, &verify_params, &kzg, None)
+                        .unwrap();
+                    // The data-slot piece check is not wired into `verify_solution` yet (stage A),
+                    // so the full check rejects rather than accepts unchecked
+                    assert_eq!(
+                        verify_solution_with_pos_seed::<PosTable, _>(&with_witness, slot, &full_params(h), &kzg, None),
+                        Err(VerificationError::DataSlotPieceCheckUnavailable)
+                    );
+                }
                 if o >= h {
                     // A data-slot proof of space does not verify under today's per-offset seed,
                     // nor under the seed of another version

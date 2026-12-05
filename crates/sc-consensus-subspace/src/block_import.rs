@@ -239,6 +239,13 @@ where
                     Error::FutureHistorySize { current, solution }
                 }
                 VerificationPrimitiveError::InvalidPiece => Error::InvalidPiece(slot),
+                // PoC-2: slot kind does not match the offset, or a data-slot piece that this
+                // check cannot verify yet; stage A gives data slots their own import errors
+                VerificationPrimitiveError::DataSlotPieceCheckUnavailable
+                | VerificationPrimitiveError::HistoryPieceAtDataOffset { .. }
+                | VerificationPrimitiveError::DataSlotWitnessAtHistoryOffset { .. } => {
+                    Error::InvalidPiece(slot)
+                }
                 VerificationPrimitiveError::OutsideSolutionRange {
                     half_solution_range,
                     solution_distance,
@@ -540,6 +547,8 @@ where
                 solution_range: subspace_digest_items.solution_range,
                 piece_check_params: Some(PieceCheckParams {
                     max_pieces_in_sector,
+                    // PoC-2: no data slots until the φ split is wired in stage A
+                    history_slots: max_pieces_in_sector,
                     segment_commitment,
                     recent_segments: chain_constants.recent_segments(),
                     recent_history_fraction: chain_constants.recent_history_fraction(),
