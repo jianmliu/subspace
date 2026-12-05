@@ -9092,6 +9092,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "pallet-bitcoin-timestamps"
+version = "0.1.0"
+dependencies = [
+ "frame-support",
+ "frame-system",
+ "hex",
+ "parity-scale-codec",
+ "scale-info",
+ "serde",
+ "serde_json",
+ "sp-core",
+ "sp-io",
+ "sp-runtime",
+ "sp-std",
+]
+
+[[package]]
 name = "pallet-block-fees"
 version = "0.1.0"
 dependencies = [
@@ -16108,6 +16125,7 @@ dependencies = [
  "frame-system-benchmarking",
  "frame-system-rpc-runtime-api",
  "pallet-balances",
+ "pallet-bitcoin-timestamps",
  "pallet-collective",
  "pallet-democracy",
  "pallet-domains",

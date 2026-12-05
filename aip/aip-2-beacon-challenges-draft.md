@@ -123,7 +123,7 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 ### 6. Bitcoin timestamps
 
 - **Commitment:** once per era, the hash of the era's last block at confirmation depth 100 (the archiving point) is committed to Bitcoin.
-  - Format: an `OP_RETURN` output of 72 bytes: magic `AIP2`, genesis hash prefix (4 bytes), block number (8 bytes), block hash (32 bytes), and the hash of the latest archived segment header at that block (24-byte prefix).
+  - Format: an `OP_RETURN` output of 72 bytes: magic `AIP2`, genesis hash prefix (4 bytes), block number (8 bytes, little-endian), block hash (32 bytes), and the hash of the latest archived segment header at that block (24-byte prefix).
 - **Relayers:** anyone may post. A relayer then submits an unsigned extrinsic with the Bitcoin header chain and Merkle proof. The runtime records the timestamp and pays a fixed reward from the treasury: one per era, to the first valid proof.
 - **Timeliness:** era `e` is *timely* if its commitment appears in a Bitcoin block `b` with `MTP(b) ≤ T(end of era e) + S`. The proposed `S` is 6 h. On 60 days of real headers, a commitment posted 10 minutes after each era's end had at least 24 Bitcoin blocks to be included in (median 40) before missing the deadline. With `S` = 3 h it would have had at least 10 ([`aip-2-analysis/shadow`](./aip-2-analysis/shadow/)).
 - **Use:**
@@ -218,7 +218,7 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
    - pre-digest changes in `sp-consensus-subspace`;
    - slot worker on wall-clock slots and bounded deferred-validation queue in `sc-consensus-subspace`;
    - Bitcoin header follower and anchor rule;
-   - timestamp pallet and relayer.
+   - timestamp pallet (`pallet-bitcoin-timestamps`, done: implementation plan, Section 7) and relayer.
 2. Local testnet: liveness under drand delays, slow Bitcoin intervals, shallow Bitcoin reorgs, and clock skew; era difficulty transition across the hard-fork block.
 3. Public testnet, then an audit, then mainnet activation.
 
