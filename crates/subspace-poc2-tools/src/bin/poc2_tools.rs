@@ -927,7 +927,10 @@ async fn lifecycle(
     // Live -> listed in a new version
     let (version, created_at) = advance_version(node, sudo_key).await?;
     println!("advance_live_set_version: version {version} at #{created_at}");
-    let list = node.live_set_list(version, None).await?.unwrap_or_default();
+    let list = node
+        .live_set_list(version, None)
+        .await?
+        .with_context(|| format!("version {version} is not served by the node"))?;
     ensure!(
         indices.iter().all(|i| list.contains(i)),
         "version {version} does not list the blob's data segments"
@@ -1000,7 +1003,11 @@ async fn lifecycle(
     // Next version without it
     let (next, created_at) = advance_version(node, sudo_key).await?;
     println!("advance_live_set_version: version {next} at #{created_at}");
-    let list = node.live_set_list(next, None).await?.unwrap_or_default();
+    // A version the node does not serve proves nothing: fail rather than check an empty list
+    let list = node
+        .live_set_list(next, None)
+        .await?
+        .with_context(|| format!("version {next} is not served by the node"))?;
     ensure!(
         indices.iter().all(|i| !list.contains(i)),
         "version {next} still lists the blob's data segments"
