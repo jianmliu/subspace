@@ -106,7 +106,6 @@ fn replace_data_slots_then_read_prove_verify() {
         history_slots: h,
         max_pieces_in_sector: P,
         current_version: 1,
-        refresh_lag: 8,
         live_root: &live_root,
         data_segment: &segment_lookup,
     };

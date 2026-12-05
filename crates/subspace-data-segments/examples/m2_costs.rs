@@ -77,7 +77,7 @@ fn main() {
     let commitment = seg.header.segment_commitment();
     let live_root = |v: u32| (v == 1).then_some(root);
     let lookup = |i: DataSegmentIndex| (i == DataSegmentIndex(0)).then_some((commitment, SegmentStatus::Live));
-    let params = DataSlotCheckParams { history_slots: 500, max_pieces_in_sector: 1000, current_version: 1, refresh_lag: 8, live_root: &live_root, data_segment: &lookup };
+    let params = DataSlotCheckParams { history_slots: 500, max_pieces_in_sector: 1000, current_version: 1, live_root: &live_root, data_segment: &lookup };
     let w = DataSlotWitness { version: 1, live_set_len: 1, live_set_proof: live.proof(0), data_segment: DataSegmentIndex(0) };
     let off = PieceOffset::from(600);
     let pos = derive_data_slot(&id, off, 1, 1).unwrap().position as usize;

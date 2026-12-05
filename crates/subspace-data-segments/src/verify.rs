@@ -1,5 +1,8 @@
 //! Verifying the piece of a data-slot solution (AIP-3 Section 7).
 //!
+//! A data slot counts for as long as its segment counts, whatever version it was filled at
+//! (AIP-3 Section 5, after PoC-1 measured forced refresh to be unaffordable).
+//!
 //! The rest of a solution (solution range, chunk against the record commitment, proof of space)
 //! is checked by the unchanged `subspace_verification::verify_solution` with
 //! `piece_check_params = None`; this module replaces only the piece check for data slots.
@@ -61,9 +64,7 @@ pub struct DataSlotCheckParams<'a> {
     pub max_pieces_in_sector: u16,
     /// Current live-set version
     pub current_version: u32,
-    /// `L`, the refresh lag in versions
-    pub refresh_lag: u32,
-    /// Root of a live-set version, if known
+    /// Root of a live-set version, if known. Every version's root is kept (AIP-3 Section 4).
     pub live_root: &'a dyn Fn(u32) -> Option<Blake3Hash>,
     /// Commitment and status of a data segment at the block's height, if known
     pub data_segment: &'a dyn Fn(DataSegmentIndex) -> Option<(SegmentCommitment, SegmentStatus)>,
@@ -80,8 +81,6 @@ pub enum DataSlotError {
     EmptySlot,
     /// Version newer than the current one
     VersionFromFuture,
-    /// Version older than the refresh lag allows
-    VersionTooOld,
     /// Version root unknown
     UnknownVersion,
     /// Live list is empty
@@ -118,9 +117,6 @@ pub fn verify_data_slot_piece(
     }
     if witness.version > params.current_version {
         return Err(DataSlotError::VersionFromFuture);
-    }
-    if params.current_version - witness.version > params.refresh_lag {
-        return Err(DataSlotError::VersionTooOld);
     }
     let root = (params.live_root)(witness.version).ok_or(DataSlotError::UnknownVersion)?;
     let target = derive_data_slot(sector_id, offset, witness.version, witness.live_set_len)

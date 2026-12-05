@@ -154,7 +154,6 @@ fn data_slot_verification() {
     let f = fixture();
     let h = history_slots(M, 500);
     let current = 10u32;
-    let lag = 8u32;
     let status = Cell::new(SegmentStatus::Live);
     let live_root = |v: u32| f.live.get(v as usize).map(LiveSet::root);
     let commitment = f.segment.header.segment_commitment();
@@ -163,7 +162,6 @@ fn data_slot_verification() {
         history_slots: h,
         max_pieces_in_sector: M,
         current_version: current,
-        refresh_lag: lag,
         live_root: &live_root,
         data_segment: &data_segment,
     };
@@ -224,14 +222,12 @@ fn data_slot_verification() {
     // History slot presented as a data slot; offset out of range
     assert_eq!(check(&w, pos, PieceOffset::from(h - 1)), Err(DataSlotError::NotADataSlot));
     assert_eq!(check(&w, pos, PieceOffset::from(M)), Err(DataSlotError::OffsetOutOfRange));
-    // Versions: empty, future, too old (current − lag − 1 needs the lag window to exclude it)
+    // Versions: empty and future are rejected; there is no lower bound (no forced refresh)
     let mut e = w.clone();
     e.version = EMPTY_SLOT;
     assert_eq!(check(&e, pos, offset), Err(DataSlotError::EmptySlot));
     e.version = current + 1;
     assert_eq!(check(&e, pos, offset), Err(DataSlotError::VersionFromFuture));
-    e.version = current - lag - 1;
-    assert_eq!(check(&e, pos, offset), Err(DataSlotError::VersionTooOld));
     // A wrong live-set proof, a wrong length, or another segment claimed
     let mut e = w.clone();
     e.live_set_proof[0] = Blake3Hash::default();
@@ -248,7 +244,6 @@ fn data_slot_verification() {
         history_slots: h,
         max_pieces_in_sector: M,
         current_version: current,
-        refresh_lag: lag,
         live_root: &short_root,
         data_segment: &data_segment,
     };
@@ -256,9 +251,9 @@ fn data_slot_verification() {
         verify_data_slot_piece(&f.kzg, &id, offset, &f.segment.record_commitments[pos], &f.segment.record_witnesses[pos], &w, &p2),
         Err(DataSlotError::UnknownVersion)
     );
-    // Every version in the lag window verifies when its slot points at segment 13
+    // Every version since 0 verifies when its slot points at segment 13, however old
     let mut accepted = 0;
-    for v in current - lag..=current {
+    for v in 0..=current {
         let (wv, pv) = make(v);
         if wv.data_segment == DataSegmentIndex(13) {
             assert_eq!(check(&wv, pv, offset), Ok(()), "version {v}");
