@@ -24,7 +24,7 @@ All figures use the drafts' own parameters and the mainnet snapshot they quote. 
 | AIP | Space ×100 | Data ×100 | Participants ×100 | Limit |
 |---|---|---|---|---|
 | 1 (vote rewards, v0.2) | on-chain cost fine; estimate degrades | — | fine | `V(p)` for small farmers; era settlement |
-| 2 (beacon challenges) | **overflows** | — | fine | fork weight in `u128` |
+| 2 (beacon challenges) | fine (was: overflows; fixed, Section 4) | — | fine | — |
 | 3 (retention predicates) | fine | **no** | fine | capacity bound; per-segment runtime work |
 | 4 (Data Domain) | — | bounded by stake | conditional | per-object challenges; domain state |
 | 5 (BTC stake) | — | — | **no** | ciphertexts fill the data class |
@@ -33,7 +33,7 @@ All figures use the drafts' own parameters and the mainnet snapshot they quote. 
 
 Recommended order of work:
 
-1. Change the AIP-2 fork-weight type (Section 4). Small change, high risk if left.
+1. ~~Change the AIP-2 fork-weight type (Section 4).~~ Done: AIP-2 now uses `(2^96 − 1) / max(solution_range, 1)`.
 2. Move AIP-6 record commitments out of block history (Section 5).
 3. Give AIP-6, and AIP-1's `V(p)`, a measurement channel whose rate grows with the data (Section 3).
 4. Add sample assignment and column custody to AIP-7 (Section 7).
@@ -67,6 +67,8 @@ The chain produces about 157,000 solutions a day: 14,400 blocks, each with about
 The evidence then grows with the data. Raising `EXPECTED_VOTES_PER_BLOCK` instead is limited by `CurrentBlockVoters`, a single storage value read and written in full on every vote, which costs quadratic work per block.
 
 ## 4. AIP-2: fork weight overflows `u128`
+
+**Status: fixed in the AIP-2 draft.** Section 5 of AIP-2 now sets `weight = (2^96 − 1) / max(solution_range, 1)`, which needs at least 2^32 blocks to saturate the `u128` sum whatever the solution range ([`aip-2-analysis/fork_weight`](./aip-2-analysis/fork_weight/)). The analysis below is kept as the reason for the change.
 
 AIP-2 sets each block's weight to `u128::MAX / u128::from(solution_range)`. `BlockForkWeight` is `u128`. Using `pieces_to_solution_range` with today's constants:
 
@@ -201,7 +203,7 @@ The cost of the precomputation attacks it discusses grows with the network, whic
    - AIP-5 要等 Plotted 才计入质押，同样被拖住。
    - AIP-1 的 `V(p)`：农民 ×100 后，小农民每天只有约 0.07 票，EMA 窗口和 `V_min` 要随网络规模调整。
    - 修法：在共识之外增加一条低难度、不计分叉权重、可批量提交的存储证明通道，让证据量随数据量增长。
-2. **AIP-2 的分叉权重会溢出 u128。** 空间到 2025 年峰值或 ×100 时，每块权重约 2^105，从硬分叉起累加约 1.7–1.9 年就溢出。修法：用 256 位累计权重，或先整体缩放再相除。
+2. **AIP-2 的分叉权重会溢出 u128（已在 AIP-2 草案中修正为 `(2^96 − 1) / max(solution_range, 1)`）。** 空间到 2025 年峰值或 ×100 时，每块权重约 2^105，从硬分叉起累加约 1.7–1.9 年就溢出。修法：用 256 位累计权重，或先整体缩放再相除。
 3. **AIP-6 的记录承诺进了区块历史。** 每天写 10 TiB 时，区块历史增长速度翻倍；每天 130 TiB 时约为今天的 13 倍。扇区随之更快过期、被迫重绘，这正是 AIP-3 想避免的。修法：承诺放到数据段链或 DSN，区块里只放每个 blob 的根。
 4. **AIP-3/6 的容量由空间决定。** 数据 ×100 需要约 640 PiB 空间，高于历史峰值。到数千万段时，状态记录、活跃集合的根、硬过期队列（×100 时每 era 约 550 万段）和 Plotted 测试都要写明分摊或增量做法。`μ_hits` 用全局前缀和计算。
 5. **AIP-7 让每个节点抽样每一段。** 每个节点的负担随总写入量增长，服务方带宽随抽样节点数增长：10 万个节点时，每段要服务的数据约是数据本身的 38 倍。修法：像 PeerDAS 一样固定分配子集，并让节点托管列。
@@ -216,4 +218,4 @@ The cost of the precomputation attacks it discusses grows with the network, whic
    - era 结算时，α 部分在投票被打包时就可以支付，(1−α) 部分按账户累计、事后领取；
    - PoC 里 u128 乘法在权重超过约 90 AI3 时就饱和，v0.2 要改用定比例乘法。
 
-**建议顺序：** 修 AIP-2 的权重类型 → 承诺移出区块历史 → 可扩展的证据通道 → AIP-7 的抽样分片和列托管 → 写明 AIP-3/6 每个 era 工作的分摊方式。
+**建议顺序：** 修 AIP-2 的权重类型（已完成）→ 承诺移出区块历史 → 可扩展的证据通道 → AIP-7 的抽样分片和列托管 → 写明 AIP-3/6 每个 era 工作的分摊方式。
