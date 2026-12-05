@@ -162,7 +162,30 @@ const_assert!(POT_ENTROPY_INJECTION_INTERVAL as u64 > POT_ENTROPY_INJECTION_DELA
 const_assert!(POT_ENTROPY_INJECTION_DELAY > BLOCK_AUTHORING_DELAY + 1);
 
 /// Era duration in blocks.
+#[cfg(not(feature = "poc2-dev-params"))]
 const ERA_DURATION_IN_BLOCKS: BlockNumber = 2016;
+/// PoC-2 dev chain: short eras, so that hard expiry (processed at era boundaries) happens within
+/// minutes. Solution range adjustment, when enabled, works with any era length.
+#[cfg(feature = "poc2-dev-params")]
+const ERA_DURATION_IN_BLOCKS: BlockNumber = 20;
+
+/// PoC-2: `D_v`, live-set version activation delay in blocks (AIP-3 proposes 100 blocks).
+#[cfg(not(feature = "poc2-dev-params"))]
+const LIVE_SET_ACTIVATION_DELAY: BlockNumber = 100;
+#[cfg(feature = "poc2-dev-params")]
+const LIVE_SET_ACTIVATION_DELAY: BlockNumber = 10;
+
+/// PoC-2: `T_open`, blocks within which an opened blob must be closed (AIP-6 Section 8: one era).
+#[cfg(not(feature = "poc2-dev-params"))]
+const BLOB_OPEN_TIMEOUT: BlockNumber = ERA_DURATION_IN_BLOCKS;
+#[cfg(feature = "poc2-dev-params")]
+const BLOB_OPEN_TIMEOUT: BlockNumber = 100;
+
+/// PoC-2: `G`, grace period between soft and hard expiry (AIP-3 Section 9: one era).
+#[cfg(not(feature = "poc2-dev-params"))]
+const HARD_EXPIRY_GRACE_PERIOD: BlockNumber = ERA_DURATION_IN_BLOCKS;
+#[cfg(feature = "poc2-dev-params")]
+const HARD_EXPIRY_GRACE_PERIOD: BlockNumber = 10;
 
 /// Tx range is adjusted every DOMAIN_TX_RANGE_ADJUSTMENT_INTERVAL blocks.
 const TX_RANGE_ADJUSTMENT_INTERVAL_BLOCKS: u64 = 100;
@@ -308,12 +331,12 @@ impl pallet_subspace::Config for Runtime {
     type BlockSlotCount = BlockSlotCount;
     type ExtensionWeightInfo = weights::pallet_subspace_extension::WeightInfo<Runtime>;
     // PoC-2: D_v, live-set version activation delay (AIP-3 proposes 100 blocks)
-    type LiveSetActivationDelay = ConstU32<100>;
+    type LiveSetActivationDelay = ConstU32<LIVE_SET_ACTIVATION_DELAY>;
     // PoC-2: B_max and T_open (AIP-6 Section 8)
     type MaxBlobSegments = ConstU32<4096>;
-    type BlobOpenTimeout = EraDuration;
+    type BlobOpenTimeout = ConstU32<BLOB_OPEN_TIMEOUT>;
     // PoC-2: G and x (AIP-3 Section 9: one era, 10% per era)
-    type HardExpiryGracePeriod = EraDuration;
+    type HardExpiryGracePeriod = ConstU32<HARD_EXPIRY_GRACE_PERIOD>;
     type HardExpiryRatePermille = ConstU32<100>;
 }
 

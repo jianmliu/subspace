@@ -1,0 +1,87 @@
+[package]
+name = "subspace-poc2-tools"
+version = "0.1.0"
+authors = ["Jianming Liu"]
+edition.workspace = true
+license = "0BSD"
+description = "PoC-2 tooling for AIP-3/AIP-6 data segments: blob writer, lifecycle driver, measurements"
+publish = false
+include = [
+    "/src",
+    "/Cargo.toml",
+    "/README.md",
+]
+
+[[bin]]
+name = "poc2-tools"
+path = "src/bin/poc2_tools.rs"
+required-features = ["driver"]
+
+[[bin]]
+name = "poc2-bench"
+path = "src/bin/poc2_bench.rs"
+required-features = ["bench"]
+
+[dependencies]
+anyhow.workspace = true
+clap = { workspace = true, features = ["derive"] }
+hex = { workspace = true, features = ["std"] }
+parity-scale-codec = { workspace = true, features = ["derive", "std"] }
+subspace-core-primitives = { workspace = true, features = ["std"] }
+subspace-data-segments = { path = "../subspace-data-segments" }
+subspace-erasure-coding = { workspace = true, features = ["std"] }
+subspace-kzg = { workspace = true, features = ["std"] }
+subspace-verification = { workspace = true, features = ["std", "kzg"] }
+
+# `driver`: talks to a node (signed extrinsics, storage, metrics)
+frame-system = { workspace = true, features = ["std"], optional = true }
+jsonrpsee = { workspace = true, features = ["ws-client"], optional = true }
+pallet-domains = { workspace = true, features = ["std"], optional = true }
+pallet-messenger = { workspace = true, features = ["std"], optional = true }
+pallet-subspace = { workspace = true, features = ["std"], optional = true }
+pallet-sudo = { workspace = true, features = ["std"], optional = true }
+pallet-transaction-payment = { workspace = true, features = ["std"], optional = true }
+serde_json = { workspace = true, optional = true }
+sp-consensus-subspace = { workspace = true, features = ["std"], optional = true }
+sp-core = { workspace = true, features = ["std"], optional = true }
+sp-crypto-hashing = { workspace = true, features = ["std"], optional = true }
+sp-keyring = { workspace = true, optional = true }
+sp-runtime = { workspace = true, features = ["std"], optional = true }
+subspace-runtime = { workspace = true, optional = true }
+subspace-runtime-primitives = { workspace = true, features = ["std"], optional = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"], optional = true }
+
+# `bench`: verification benchmarks with the node's proof-of-space table, no runtime
+subspace-proof-of-space = { workspace = true, features = ["parallel"], optional = true }
+
+[dev-dependencies]
+sp-io = { workspace = true, features = ["std"] }
+
+[features]
+default = ["driver"]
+driver = [
+    "dep:frame-system",
+    "dep:jsonrpsee",
+    "dep:pallet-domains",
+    "dep:pallet-messenger",
+    "dep:pallet-subspace",
+    "dep:pallet-sudo",
+    "dep:pallet-transaction-payment",
+    "dep:serde_json",
+    "dep:sp-consensus-subspace",
+    "dep:sp-core",
+    "dep:sp-crypto-hashing",
+    "dep:sp-keyring",
+    "dep:sp-runtime",
+    "dep:subspace-runtime",
+    "dep:subspace-runtime-primitives",
+    "dep:tokio",
+]
+# Only to test the runtime's PoC-2 dev parameters; the tool works with either runtime
+poc2-dev-params = ["subspace-runtime?/poc2-dev-params"]
+bench = [
+    "dep:subspace-proof-of-space",
+]
+
+[lints]
+workspace = true
