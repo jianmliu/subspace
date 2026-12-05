@@ -1,0 +1,138 @@
+# Implementation Plan and Proofs of Concept
+
+| | |
+|---|---|
+| **Covers** | AIP-2 to AIP-7 (draft numbers); see the [series overview](./aip-series-overview.md) |
+| **Author** | Jianming Liu |
+| **Status** | Draft, 2026-12-05. PoC-1 done; PoC-2 next |
+
+## 1. Purpose
+
+The proofs of concept (PoCs) **validate the designs and produce measurements for discussing the AIPs**. They are not production code. The AIPs will be posted for community discussion once PoC-1 and PoC-2 have produced data.
+
+## 2. Principles
+
+- **Ordered by risk.** Each PoC answers one question. The least certain question that is cheap to test comes first.
+- **PoC order is not deployment order.** The PoCs test the riskiest designs first. The deployment order in the series overview (Section 6: AIP-2 first, then AIP-4, then AIP-3 with AIP-6, then AIP-7, then AIP-5) is about how changes would ship.
+- **The main line first, AIP-5 last.** This follows the overview: the main line does not depend on witness encryption, and AIP-5 is the series' only bet on it.
+- **Three levels:**
+  - **L0, library:** changes to existing crates, verified by unit tests and benchmarks; no node.
+  - **L1, single-node development chain:** `subspace-node --dev` with one farmer.
+  - **L2, multi-node test network:** only where network behaviour matters, such as sampling and reads.
+- **Measurements go back into the AIPs.** Every PoC replaces estimates in the AIPs' cost tables with measurements, stating the platform.
+- **Where the code lives.** PoC code is in this repository, in its own crate where possible, with changes to existing crates marked `PoC-n`.
+
+## 3. The PoCs
+
+| PoC | Question | Code | Level | Rough effort | Status |
+|---|---|---|---|---|---|
+| **PoC-1** | Are the cores of AIP-3 and AIP-6 sound? Data segments from commitments alone, the `φ` split, data-slot verification, record replacement, and live-set costs | `subspace-core-primitives`, `subspace-archiving`, `subspace-verification`, `subspace-farmer-components`; new crate `subspace-data-segments` | L0 | 3–4 person-weeks | **done** (Section 4) |
+| **PoC-2** | Does the full data segment lifecycle run on chain? Blob write, `Pending`, `Live` (by sudo in place of attestation), farmers plotting data slots, block verification, `Plotted` counting, owner release, hard expiry, refill | `pallet-subspace`, `sc-consensus-subspace` (liveness in block import), farmer | L1 | 6–8 person-weeks | next |
+| **PoC-3** | Can drand challenges with Bitcoin anchors replace proof of time (AIP-2)? | `sc-proof-of-time`, `subspace-proof-of-time`, `sp-consensus-subspace`, `pallet-subspace` | first a shadow mode: nodes keep proof of time and compute beacon challenges in parallel, comparing timing and availability (2–3 person-weeks); then a fork that replaces it (8–12 person-weeks) | see left | planned; the shadow mode can run in parallel with PoC-2 |
+| **PoC-4** | AIP-7 sampling: the 16-cell group sample protocol, publishing and looking up FK20 proof sets, and the pending-validity window | `subspace-networking`, fork choice | L2 | 4–6 person-weeks | planned |
+| **PoC-5** | A minimal AIP-4 Data Domain: object registry, leases, retrieval challenges, publish challenges | a standalone pallet first, without the domains framework | L1 | 6–8 person-weeks | planned |
+| **PoC-6** | The Bitcoin side of AIP-5: stake output, slashing transaction, child-pays-for-parent, the Bitcoin-only statement (already measured) | Bitcoin signet and scripts; witness encryption mocked by an escrowed key | L0/L1 | 3–4 person-weeks | planned |
+| (optional) Tier-1 reads | Pay-per-piece delivery off chain | extending `subspace-gateway` | L2 | to be decided | — |
+
+Effort estimates assume one engineer familiar with Substrate and Subspace. They are for ordering, not commitments.
+
+**Sequence:**
+
+```text
+step 1   PoC-1 (library, AIP-3/6 core)          ∥  PoC-3 shadow mode (AIP-2)
+step 2   PoC-2 (data segment lifecycle on a development chain)
+step 3   PoC-4 (sampling)                       ∥  PoC-5 (minimal Data Domain)
+step 4   PoC-3 fork (replacing proof of time)
+last     PoC-6 (AIP-5, Bitcoin side; WE mocked)
+```
+
+**Each PoC delivers:**
+- code in this repository, with tests that include negative cases;
+- a measurement report whose figures go into the cost tables of the AIPs concerned;
+- a conclusion stating which designs must change.
+
+## 4. PoC-1 results (done)
+
+Code: crate `crates/subspace-data-segments` and module `crates/subspace-farmer-components/src/replacement.rs`. Platform: x86-64, Intel Xeon @ 2.30 GHz, 4 vCPU.
+
+**Questions, all passed** (12 new tests including every planned negative case; the 35 existing tests of the touched crates still pass):
+
+| # | Result |
+|---|---|
+| Q1 | A data segment built from its 128 source record commitments equals the one built from 124 MiB of bytes. Parity commitments derived homomorphically equal commitments to the parity records' bytes, so the segment is the consistent two-dimensional code that AIP-7 samples. |
+| Q2 | Data segment headers form their own chain; `SegmentHeader` is unchanged. |
+| Q3 | Recent-history interleaving keeps its 10% share within history slots. Data slots are uniform over the live list and over piece positions (χ² tests). |
+| Q4 | Data-slot pieces verify; every planned negative case is rejected with its own error. |
+| Q5 | After replacing the data slots of a plotted sector with data-segment pieces, every slot reads back correctly. Audit and proving produce solutions from both history and data slots that pass `verify_solution` and the slot's piece check. |
+| Q6 | Live-set proofs verify, and fail when tampered with. |
+
+**Measurements:**
+
+| What | Result |
+|---|---|
+| Plotting, existing benchmark | 0.264 s per record |
+| Reading one piece from a plot, existing benchmark | 1.36 s |
+| Building a data segment from 128 commitments (every node) | 1.4 s per segment |
+| Building it from bytes (writer) | 42 s per segment |
+| Data-slot piece check | 0.86 ms; the live-set proof adds about 1 µs |
+| Live set of 541,000 segments | built in 88 ms; proof 640 bytes, verified in 1.6 µs |
+| Replacing 10%, 25%, 50%, 100% of a 200-record sector | 6.9, 16.1, 31.3, 62.2 s: **0.31 s per replaced record, the same as plotting**, plus about 0.5 s to extract and rewrite |
+
+**Design changes it caused, now in the AIPs:**
+1. **Data segments in their own header chain** (AIP-3 Section 1). This leaves every existing `SegmentHeader` user unchanged.
+2. **No forced refresh** (AIP-3 Section 5).
+   - Requiring every data slot to be refreshed within `L` versions would re-encode every data slot every `L + 1` versions. At `L` = 8 that is about 230 times the plotting the network realized at its recent low, and a whole-sector rewrite each time.
+   - Slots now count while their segment counts; every version's root is kept; dead slots are refilled at the farmer's choice.
+3. **AIP-6 evidence for `Plotted`** now uses only solutions from slots filled after a blob became `Live` (AIP-6 Section 5.4), so it does not depend on how fast farmers replot.
+
+**Follow-ups for the PoC code** (small; before PoC-2):
+- Bind each data slot's proof-of-space seed to its version and record commitment (`pos_seed_data`, AIP-3 Section 6). PoC-1 used today's per-offset seed.
+- Count history slots as `⌊φ · M⌋`, as AIP-3 specifies. PoC-1 rounds up; both give 500 of 1,000 at `φ` = 0.5.
+
+## 5. PoC-2 (next)
+
+- **Goal:** run the data segment lifecycle end to end on a single-node development chain, and measure block import and vote verification with data slots.
+- **Scope:**
+  - blob extrinsics (AIP-6 Section 2), with `Live` set by sudo in place of attestation;
+  - data segment status, live-set versions and roots, the rate limiter, and the grace period in `pallet-subspace`;
+  - `Solution` carrying the data-slot witness (about 660 bytes);
+  - data-slot checks in block import and for votes;
+  - farmer plotting with the `φ` split, per-slot versions, empty slots, and refills of dead slots;
+  - `Plotted` counting (AIP-6 Section 5.4).
+- **Environment:** building the full node and farmer needs more than the 4-vCPU cloud session. A Mac mini is available.
+  - It is attached to the session as a Remote Control folder.
+  - The first attempt failed: the computer listed its folders but did not offer them to cloud sessions. Updating the Claude desktop app, or keeping the folder outside hidden directories and `~/Library`, are the usual fixes.
+  - The two machines differ in architecture, so measurements are compared only on the same machine.
+
+## 6. When the AIPs go to the forum
+
+After PoC-1 (done) and PoC-2 have produced data. The AIP drafts are edited in this repository's `aip/` directory only, so that there is one source.
+
+---
+
+## 中文摘要
+
+**实施计划与 PoC**
+
+- **目的**：PoC 用来验证设计、为 AIP 讨论提供实测数据，不是生产代码；等 PoC-1 和 PoC-2 拿到数据后，再把 AIP 发到论坛讨论。
+- **原则**：
+  - 按风险排序，每个 PoC 只回答一个问题；
+  - PoC 的顺序不等于部署顺序，部署顺序以总览第 6 节为准；
+  - 主线优先，AIP-5 最后；
+  - 分三级：库级、单节点开发链、多节点测试网；
+  - 测量结果回填到 AIP 的成本表，并注明平台。
+- **六个 PoC**：
+  - PoC-1：AIP-3/6 核心（库级），已完成；
+  - PoC-2：开发链上的数据段完整生命周期，下一步；
+  - PoC-3：用 drand 加比特币锚点替换 PoT，先做影子模式，再做替换分支；
+  - PoC-4：AIP-7 抽样；
+  - PoC-5：最小版 Data Domain；
+  - PoC-6：AIP-5 的比特币侧，WE 用模拟。
+  - 顺序：PoC-1 与 PoC-3 影子模式并行 → PoC-2 → PoC-4 与 PoC-5 并行 → PoC-3 正式分支 → PoC-6。
+- **PoC-1 结果**：
+  - Q1–Q6 全部通过；
+  - 记录替换每条 0.31 秒，与绘图相同；数据槽验证 0.86 ms；54.1 万个段的活数据集合证明 640 字节；
+  - 带来的设计修改都已写进 AIP：数据段使用独立的头链；取消强制刷新（原规则成本约为全网近期实际绘图量的 230 倍）；Plotted 只用 Live 之后填充的槽作证据；
+  - PoC 代码还需跟进两处：PoS 种子同时绑定版本号和记录承诺，历史槽数量改为向下取整。
+- **PoC-2**：在单节点开发链上跑通写入 → Pending → Live → 绘图 → 验证 → Plotted → 释放 → 硬过期 → 重填的全过程，并测量区块导入和投票验证的开销。需要用 Mac mini 编译整个节点，第一次接入没有成功，需要更新 Claude 桌面应用或调整文件夹位置后再试。
+- **AIP 只在本仓库的 `aip/` 目录下编辑**，保持单一来源。
