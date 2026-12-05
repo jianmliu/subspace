@@ -1,5 +1,7 @@
 # AIP-6: a recoverability audit faster than waiting for solution hits
 
+**Status: considered, not adopted.** AIP-6 specifies storage tickets (Section 5.4) for the same purpose. Tickets reach the same result, where `Recoverable` waits about as long as replication itself, at about 48 KB of tickets per segment, against 0.8–3.4 MiB of audit proofs here. This analysis is kept as an independent check of that conclusion and of the faking bound.
+
 The per-segment `Recoverable` rule of AIP-6 Section 5.4 waits for solution hits: about 40 expected hits per segment. At AIP-3 capacity (541,000 live segments) that takes more than a year (`../plotted_stats/`). This directory designs and simulates a **recoverability audit**, which counts plotted copies of sampled pieces directly instead of waiting for them to win. Output: `sim_output.txt`.
 
 ## Audit
