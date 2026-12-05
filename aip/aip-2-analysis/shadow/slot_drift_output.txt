@@ -1,0 +1,5 @@
+samples 124, head 10708888
+since block 1: 1.0173 s per slot over 759 days
+recent 42840 blocks: 1.0159 s per slot; 0.1635 blocks per s (6.12 s per block)
+between consecutive recent samples: 1.0065-1.0261 s per slot
+if slots had been wall-clock since block 1, the head would be at slot 65,583,239 instead of 64,471,047: offset 1,112,192 slots (12.9 days)

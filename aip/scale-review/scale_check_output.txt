@@ -1,0 +1,50 @@
+
+== 1. Solutions are a fixed-bandwidth measurement
+solutions per day (blocks + votes): 157,392; data-slot solutions: 72,000
+AIP-6 expected hits per day = 72,000 x f_b x n_b / N
+  N=    541,000 (today's capacity (64 TiB)) blob of    1 segments, f_b=1.0:    0.1331 hits/day, 0.13309 per segment per day (first hit per segment after ~8 days)
+  N=    541,000 (today's capacity (64 TiB)) blob of    1 segments, f_b=0.1:    0.0133 hits/day, 0.01331 per segment per day (first hit per segment after ~75 days)
+  N=    541,000 (today's capacity (64 TiB)) blob of   64 segments, f_b=1.0:    8.5176 hits/day, 0.13309 per segment per day (first hit per segment after ~8 days)
+  N=    541,000 (today's capacity (64 TiB)) blob of   64 segments, f_b=0.1:    0.8518 hits/day, 0.01331 per segment per day (first hit per segment after ~75 days)
+  N=    541,000 (today's capacity (64 TiB)) blob of 4096 segments, f_b=1.0:  545.1238 hits/day, 0.13309 per segment per day (first hit per segment after ~8 days)
+  N=    541,000 (today's capacity (64 TiB)) blob of 4096 segments, f_b=0.1:   54.5124 hits/day, 0.01331 per segment per day (first hit per segment after ~75 days)
+  N= 54,100,000 (100x capacity) blob of    1 segments, f_b=1.0:    0.0013 hits/day, 0.00133 per segment per day (first hit per segment after ~751 days)
+  N= 54,100,000 (100x capacity) blob of    1 segments, f_b=0.1:    0.0001 hits/day, 0.00013 per segment per day (first hit per segment after ~7,514 days)
+  N= 54,100,000 (100x capacity) blob of   64 segments, f_b=1.0:    0.0852 hits/day, 0.00133 per segment per day (first hit per segment after ~751 days)
+  N= 54,100,000 (100x capacity) blob of   64 segments, f_b=0.1:    0.0085 hits/day, 0.00013 per segment per day (first hit per segment after ~7,514 days)
+  N= 54,100,000 (100x capacity) blob of 4096 segments, f_b=1.0:    5.4512 hits/day, 0.00133 per segment per day (first hit per segment after ~751 days)
+  N= 54,100,000 (100x capacity) blob of 4096 segments, f_b=0.1:    0.5451 hits/day, 0.00013 per segment per day (first hit per segment after ~7,514 days)
+AIP-1 V(p): votes per day of a farmer with a given share of space
+  share 5.0e-05: 7.150 votes/day
+  share 5.0e-07: 0.071 votes/day
+
+== 2. AIP-2 fork weight u128::MAX / solution_range against u128
+  today, 6.9e9 pieces (~6.4 PiB): solution_range = 2^29.7, weight per block = 2^98.3, u128 overflows after 891,147,056 blocks = 169.5 years
+  100x, 6.9e11 pieces: solution_range = 2^23.1, weight per block = 2^104.9, u128 overflows after 8,911,470 blocks = 1.7 years
+  2025 peak, 562.5 PiB: solution_range = 2^23.3, weight per block = 2^104.7, u128 overflows after 10,180,663 blocks = 1.9 years
+
+== 3. AIP-6 record commitments enter block history
+block history growth today: 0.50 GiB/day (377 GiB in 25 months)
+    0.1 TiB/day:         846 segments/day,   0.00 GiB/day of commitments ( 0.01x today's history growth),    0 KiB per block
+     10 TiB/day:      84,563 segments/day,   0.48 GiB/day of commitments ( 0.98x today's history growth),   35 KiB per block
+    130 TiB/day:   1,099,314 segments/day,   6.29 GiB/day of commitments (12.68x today's history growth),  458 KiB per block
+
+== 4. AIP-3 / AIP-6 capacity and per-era work
+      today: space 6.4 PiB -> capacity 66 TiB of source data, 554,189 live segments; hard expiry at 10%/era = 55,419 segments per era
+       100x: space 640 PiB -> capacity 6,554 TiB of source data, 55,418,933 live segments; hard expiry at 10%/era = 5,541,893 segments per era
+  2025 peak: space 562.5 PiB -> capacity 5,760 TiB of source data, 48,708,046 live segments; hard expiry at 10%/era = 4,870,805 segments per era
+
+== 5. AIP-7 sampling load
+    1,000 sampling nodes:     49.8 MB served per 124 MiB segment ( 0.38x the source data)
+   10,000 sampling nodes:    498.0 MB served per 124 MiB segment ( 3.83x the source data)
+  100,000 sampling nodes:   4980.0 MB served per 124 MiB segment (38.30x the source data)
+  per node at 0.05 TiB/day:    0.02 GiB/day of samples
+  per node at 5 TiB/day:    1.96 GiB/day of samples
+  per node at 64 TiB/day:   25.10 GiB/day of samples
+
+== 6. AIP-5 ciphertexts in AIP-3 data segments
+  n=3, paths=1: 23.6 GiB per stake; 64 TiB holds 2,772 stakes; one stake uses 0.18-0.38 days of today's quota; 400 stakes use 71-154 days
+  n=3, paths=2: 47.3 GiB per stake; 64 TiB holds 1,386 stakes; one stake uses 0.36-0.77 days of today's quota; 400 stakes use 142-308 days
+
+== 7. AIP-4 domain state for record commitments
+  48 bytes per record: 52 MB of domain state per TiB of objects
