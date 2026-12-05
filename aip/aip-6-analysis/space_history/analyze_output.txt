@@ -1,0 +1,18 @@
+samples 536, errors 0, 2024-11-08 .. 2026-12-05
+e(rho=25) = 5.412e+07 encodings per TiB of source data
+peak 562.5 PiB at block 1340000 (2025-02-09)
+  25% of peak first reached 2024-11-21
+  50% of peak first reached 2024-11-25
+  90% of peak first reached 2025-01-22
+latest 5.1 PiB (2026-12-05)
+AIP-3 capacity: 52 TiB now, 5.63 PiB at peak
+
+fastest net growth (a lower bound on plotting: replots not counted)
+window  sectors/day  data-slot TiB/day (W)  AIP-6 Q = 2*beta*W TiB/day  from .. to
+   7 d    2.956e+07                 273.1                       273.1  2024-11-17 .. 2024-11-25
+  30 d    1.378e+07                 127.3                       127.3  2024-11-09 .. 2024-12-10
+  90 d    6.708e+06                  62.0                        62.0  2024-11-11 .. 2025-02-09
+
+today's realized rate (analysis/plot_throughput/): 6,000-14,000 sectors/day
+    6000 sectors/day -> W 0.055 TiB/day, Q 0.055 TiB/day
+   14000 sectors/day -> W 0.129 TiB/day, Q 0.129 TiB/day

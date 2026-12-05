@@ -70,17 +70,18 @@ Availability rests on three things:
 
 - **Replica count.** At least `r` replicas, with proposed `r = 3`. Each sits on a storage operator with a distinct independence profile.
 - **Assignment** is by bond weight, using a random beacon, among operators whose free bond suffices. Assignment by count would reward registering many small operators.
-- **Caps follow current bonds:**
+- **Caps follow current per-replica bonds:**
 
   ```text
-  cap(object)  = Σ over its replicas of the bond reserved for it  /  margin        (margin ≥ 1, proposed 2)
+  cap(object)  = r · min over its replicas i of bond_reserved(object, i)  /  margin    (margin ≥ 1, proposed 2)
   value_at_risk(object) ≤ cap(object)
+  bond_reserved(object, i) ≥ value_at_risk(object) · margin / r    for every replica i ∈ {1 … r}
   Σ over all objects of reserved bond ≤ Σ of all storage-operator bonds
   ```
 
-  A unit of bond backs one object only.
+  A unit of bond backs one object only. Bounding `cap(object)` by `r · min_i` rather than the sum across replicas prevents balanced-lopsided splits where `r − 1` near-minimum-bond operators hold replicas alongside one large-bond operator and destroy the object at trivial slash cost when the large operator fails.
 - **Value at risk in another asset.** Value declared in, for example, BTC is converted to AI3 by a governance-set parameter updated periodically. Consensus uses no price oracle.
-- **Recomputation.** When bonds change or the parameter is updated, caps are recomputed. An object above its cap must be re-replicated with more bond, or, if it is value-bearing, migrate to PoAS (Section 8).
+- **Recomputation.** When an operator's bond changes, only its assigned objects are checked immediately; updates to the global conversion parameter are swept lazily across objects over a bounded cursor window of `K_recomp` blocks so no single domain block exceeds weight limits. An object above its cap must be re-replicated with more bond, or, if it is value-bearing, migrate to PoAS (Section 8).
 - **BTC bonds (AIP-5).** A native BTC stake registered under AIP-5 counts as reserved bond once AIP-5's conditions hold. An object whose value at risk is declared in BTC and backed by BTC stake needs no conversion.
 - **Example, not a limit.** At 2026-12-05 values, all domain operator stake on mainnet would back about $104,000 in total, and 1 BTC would need 43% of it. Caps grow with bonds and the AI3 price.
 
@@ -96,10 +97,10 @@ Availability rests on three things:
 - **Protocol:** retrieval challenges follow `aigg:storage:kzg-we-challenge:v1`.
   - A challenger encrypts a short key to fresh evaluation points of one record commitment.
   - The replica answers by revealing the key, which is checked with one hash.
-  - Pairings are evaluated on chain only in disputes.
+  - Pairings are evaluated on chain only in disputes, via precompile / host functions registered in both the domain executor and the consensus fraud-proof verifier (`sp-domains-fraud-proof`) so disputed domain state transitions remain verifiable on the consensus chain.
 - **Schedule.**
   - Every replica of every `Live` object is challenged at least once per period `P_c` (proposed: one era) by protocol challenges chosen with a random beacon.
-  - Anyone holding the data may also challenge, paying a deposit returned on a valid challenge.
+  - Anyone holding the data may also challenge, paying a refundable dispute deposit plus a small non-refundable challenge fee `f_c` credited to the challenged operator when it answers correctly (both returned with a slash share if the replica fails), preventing griefing floods against honest operators.
 - **Failure.** A failed or unanswered challenge slashes the replica's reserved bond by a fraction `s`, pays the challenger, and starts repair. A replica that fails repeatedly is dropped, and its full reservation is slashed.
 
 ### 5a. Publish challenges (read guarantee)
@@ -115,7 +116,7 @@ A retrieval challenge proves that a replica holds a record, not that it delivers
 
 ### 6. Repair and exit
 
-- **Repair** starts at the first missing replica. A replacement is assigned as in Section 3, fetches from survivors, and submits a receipt and a passed challenge.
+- **Repair** starts at the first missing replica. A replacement is assigned as in Section 3, fetches from survivors (using publish challenges under Section 5a against any survivor that refuses to serve), and submits a receipt and a passed challenge.
 - **Repair-time bound.** It is set by the operator's bandwidth for its whole holding, not by one object: an operator holding 100 TiB at 1 Gbit/s needs about 10 days.
 - **Exit.** An operator may exit only after replacements hold all its objects. Its bond stays locked until then, plus a challenge period.
 - **Why independence matters.** With independent failures at 20% a year and one-day repair, three replicas lose an object with probability about 3.6 × 10^-6 over ten years. A 1% yearly chance of correlated loss raises that to 9.5%, whatever `r` (`analysis/data_domain/`). Independence profiles are therefore enforced at assignment, and misdeclared profiles are slashable when proven.
@@ -128,7 +129,7 @@ A retrieval challenge proves that a replica holds a record, not that it delivers
 
 ### 8. Integration with PoAS
 
-- **Blob availability, interim stage.** For a blob destined for AIP-3 data segments, the Data Domain holds the blob as a Sealed object. Once it is `Live` with `r` replicas, the domain sends a consensus-bound attestation naming the data segments. AIP-3's `Pending → Live` transition accepts this attestation until a sampling-based verifier replaces it, without changing the segment format.
+- **Blob availability, interim stage.** For a blob destined for AIP-3 data segments, the Data Domain holds the blob as a Sealed object. While an application value cap does not apply, each attesting replica MUST reserve a protocol availability bond `b_avail` per attested segment until `Plotted` (or `Dropped` / `Demoted`), so attesting to withheld blobs carries a concrete slashable stake. Once it is `Live` with `r` replicas, the domain sends a consensus-bound attestation naming the data segments. AIP-3's `Pending → Live` transition accepts this attestation until a sampling-based verifier replaces it, without changing the segment format.
 - **Migration (Route C).** An object whose value at risk exceeds its cap, or that its source marks as entering use, migrates.
   - Its records are ingested as AIP-3 data segments; the record format is the same, so no re-encoding of commitments is needed.
   - Once the segments are `Plotted` (solutions on their pieces), the Data Domain replicas may be released.
@@ -139,11 +140,13 @@ A retrieval challenge proves that a replica holds a record, not that it delivers
 | Parameter | Proposed | Note |
 |---|---|---|
 | `r` | 3 | distinct independence profiles |
-| `margin` | 2 | value at risk at most half the reserved bond |
+| `margin` | 2 | per-replica reservation at least `(margin / r) × value_at_risk` |
 | `P_c` (challenge period) | one era (2,016 blocks) | |
 | `s` (slash fraction per failed challenge) | 10% of the reservation | full reservation on repeated failure; also for unanswered publish challenges |
+| `f_c` (permissionless challenge fee) | governance-set | paid to the challenged replica if it answers; refunded with slash share if it fails |
 | `T_pub` (publish deadline) | 100 blocks | |
 | `d_pub` (publish challenge deposit) | the block-space cost of one piece | |
+| `b_avail` (stage-1 availability bond per segment) | governance-set | reserved by each attesting replica until `Plotted` |
 | Minimum operator bond | governance-set | |
 | Exit lock | until replacements hold all objects, plus `P_c` | |
 
@@ -156,12 +159,12 @@ A retrieval challenge proves that a replica holds a record, not that it delivers
 
 ## Backward compatibility
 
-- **No consensus hard fork is needed to operate the domain.** It is registered through the existing domains framework.
+- **No consensus hard fork is needed to operate the domain,** beyond registering the pairing host functions in `sp-domains-fraud-proof` (a consensus client and runtime upgrade) if on-chain pairing disputes are enabled rather than pure hash-based challenges. The domain itself is registered through the existing domains framework.
 - **Hard-fork dependencies:** the consensus-bound attestation used by AIP-3's `Pending → Live`, and release messages from consensus-chain sources, belong to AIP-3 and AIP-6.
 
 ## Security considerations
 
-- **Value beyond stake.** Prevented by caps (Section 3). The remaining risk is the conversion parameter lagging a fall in the AI3 price, so the margin should cover the price volatility expected between updates.
+- **Value beyond stake.** Prevented by per-replica caps (Section 3). The remaining risk is the conversion parameter lagging a fall in the AI3 price, so the margin should cover the price volatility expected between updates.
 - **Correlated loss.** Mitigated by independence profiles. Profiles are self-declared, and only provable misdeclaration is slashable, so a single owner hiding behind several profiles remains a risk.
 - **Withholding while answering challenges.** An operator may answer retrieval challenges but refuse reads. Publish challenges (Section 5a) make that refusal costly: the operator must publish the piece on chain or be slashed. What remains open is latency: how fast an object of many GiB can be read under these mechanisms.
 - **Bribery to delete.** Deleting costs the replicas' reservations if detected. The recovery bounty of the Durable gate analysis (Section 8.6) can make deletion bribes worthless: a paid deleter does better to keep a copy and wait for the bounty.
@@ -178,12 +181,12 @@ A retrieval challenge proves that a replica holds a record, not that it delivers
 
 ## Reference implementation (plan)
 
-1. **Data Domain runtime pallets:**
+1. **Data Domain runtime pallets and host functions:**
    - object registry and CRUD;
    - leases;
    - storage-operator registry with bonds and independence profiles;
-   - assignment and caps;
-   - challenges (per the challenge specification);
+   - assignment and per-replica caps with cursor-amortized recomputation;
+   - challenges (per the challenge specification) and pairing host functions in the domain executor and `sp-domains-fraud-proof`;
    - repair and exit;
    - settlement.
 2. **Storage operator software:** ingestion, receipts, serving reads, answering challenges, repair.
@@ -216,13 +219,13 @@ A retrieval challenge proves that a replica holds a record, not that it delivers
 - **接口**：按 `(命名空间, key)` 定位对象。对象分两类：Mutable，所有者可以更新或删除；Sealed，不可修改，只能按创建时约定的条件释放（语义与 AIP-3 相同），他人依赖的数据必须用 Sealed。
 - **可用性**：
   - 至少 3 个副本，放在彼此独立的运营者上（托管商、法域、实际控制人都不同），按质押加权分配；
-  - 每个 era 至少对每个副本做一次 KZG-WE 取回挑战，失败即罚没并开始修复；
-  - 运营者退出前，必须等接替者拿到数据。
-- **上限跟随质押**：对象能承担的价值 ≤ 为它保留的可罚没质押 ÷ 余量（建议 2）；同一份质押只担保一个对象；其他资产（如 BTC）通过治理定期设定的系数换算成 AI3，共识里不使用价格预言机。超出上限的对象，要么增加质押，要么迁入 PoAS。以 2026-12-05 的数值为例，全部质押约可担保 10.4 万美元；上限会随质押和价格增长。
+  - 每个 era 至少对每个副本做一次 KZG-WE 取回挑战（无需许可的外部挑战需附小额不可退挑战费以防刷量骚扰，争议时的配对运算通过注册在 domain 执行器与 `sp-domains-fraud-proof` 中的宿主函数完成），失败即罚没并开始修复；
+  - 运营者退出前，必须等接替者拿到数据（修复期间若幸存副本拒绝提供数据，可对其发起“公布或罚没”挑战）。
+- **单副本均衡上限跟随质押**：对象能承担的价值 ≤ `r × min_i bond_reserved(object, i) ÷ margin`（建议 `margin = 2`，即每个副本至少保留 `value_at_risk × margin / r` 的可罚没质押），防止大质押节点与极小质押节点混配造成低成本串谋毁灭；同一份质押只担保一个对象；其他资产（如 BTC）通过治理定期设定的系数换算成 AI3，全局系数更新按游标分批重算，共识里不使用价格预言机。超出上限的对象，要么增加质押，要么迁入 PoAS。以 2026-12-05 的数值为例，全部质押约可担保 10.4 万美元；上限会随质押和价格增长。
 - **与 PoAS 的衔接**：
-  - 作为 blob 可用性的一期确认，AIP-3 数据段据此从 Pending 进入 Live；
+  - 作为 blob 可用性的一期确认（参与背书的每个副本须按段冻结固定可用性质押 `b_avail` 直至 `Plotted`），AIP-3 数据段据此从 Pending 进入 Live；
   - 作为 Route C 的入口，对象需要时迁入数据段，记录格式相同，不必重新计算承诺；达到 Plotted 后才进入承担价值的阶段。
 - **BTC 质押**：用 WE 罚没的原生 BTC 质押单独写成 AIP-5；按 AIP-5 计入的 BTC 质押视同保留质押，以 BTC 计价的对象由 BTC 质押担保时不需要换算。
-- **兼容性**：运营这个 domain 不需要共识硬分叉；与共识相关的确认消息和释放消息属于 AIP-3 和 AIP-6。
+- **兼容性**：运营这个 domain 本身通过既有 domains 框架注册（启用链上配对争议需在共识端 `sp-domains-fraud-proof` 注册配对宿主函数）；与共识相关的确认消息和释放消息属于 AIP-3 和 AIP-6。
 - **读取保证**：新增“公布或罚没”挑战。读者被拒绝读取时可以发起挑战，运营者必须在期限内把 piece 公布到 domain 区块里，否则按失败挑战罚没；公布的区块空间由读者押金支付，所以拒绝读取的运营者得不到任何好处。日常读取仍在链下进行，由读者付费。
 - **待定**：大对象的读取延迟上限；如何证明运营者真的彼此独立；提名人的质押是否可罚没；换算系数的更新周期和余量；协议挑战的资金和调度；恢复赏金的参数。

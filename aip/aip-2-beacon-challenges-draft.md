@@ -65,7 +65,6 @@ Nodes follow Bitcoin headers (about 4 MB a year), from their own header sync or 
 ```text
 MTP(h)    = median of the timestamps of Bitcoin blocks h−10 .. h
 anchor(r) = the lowest height h with MTP(h) > T(r) − Δ                    (Δ = 4 h)
-            if timestamp(anchor(r)) > T(r) + W, or no such block exists:  anchor(r) = ⊥   (W = 2 h)
 ```
 
 Properties:
@@ -74,41 +73,42 @@ Properties:
   - The rule uses only Bitcoin header data and `r`, so no Autonomys producer can steer it.
   - Bitcoin's MTP never decreases. So once a crossing block exists, later blocks cannot change the answer.
   - The alternative "highest h with MTP(h) ≤ T − Δ" is rejected: blocks mined after `r` change it in 0.76% of rounds at `Δ` = 2 h (simulated).
+  - An automatic Bitcoin-outage fallback to `⊥` (such as "if `timestamp(anchor(r)) > T(r) + W` or no such block exists") is also rejected: Bitcoin consensus permits a block mined after `T(r) + W` to carry any timestamp above `MTP(parent)`, including `≤ T(r) + W`, so live nodes and later syncing nodes could derive different challenges; and letting producers elect `⊥` directly would let colluding beacon signers omit anchors on a private fork.
 - **Behaviour at `Δ` = 4 h** (Poisson simulation of Bitcoin blocks):
   - Colluding beacon operators see challenges at most about 3.95 h ahead (median 3.05 h).
   - The anchor is typically 18 blocks deep when used (1st percentile: 7 blocks).
-  - A round must wait for its anchor in about `3 × 10^-6` of cases (analytic; none in 300,000 simulated rounds).
-- **Bitcoin outage:** the fallback `⊥` applies, and challenges use the beacon alone.
+  - A round must wait for its anchor in about `3.1 × 10^-6` of cases (analytic; none in 300,000 simulated rounds). When that happens, block production and validation wait for the crossing Bitcoin header, as they do for a delayed drand entry.
 
 ### 4. Global challenge
 
 ```text
-global_challenge(s) = blake3("autonomys-beacon-challenge-v1" ‖ σ_{r(s)} ‖ bitcoin_block_hash(anchor(r(s))) or 32 zero bytes if ⊥ ‖ s)
+global_challenge(s) = blake3("autonomys-beacon-challenge-v1" ‖ σ_{r(s)} ‖ bitcoin_block_hash(anchor(r(s))) ‖ s)
 ```
 
 This replaces the PoT-derived global challenge. Everything downstream is unchanged: the sector slot challenge (sector ID XOR global challenge), the s-bucket audit, the solution, and its verification.
 
-### 5. Blocks
+### 5. Blocks and fork weight
 
-- **Header contents:** the pre-digest carries the drand round `r(s)` and its signature `σ` (48 bytes), and the Bitcoin anchor height (or none). The PoT fields `proof_of_time` and `future_proof_of_time`, the PoT justifications, and `PotParametersChange` are removed.
+- **Header contents:** the pre-digest carries the drand round `r(s)` and its signature `σ` (48 bytes), and the Bitcoin anchor height `anchor(r(s))`. The PoT fields `proof_of_time` and `future_proof_of_time`, the PoT justifications, and `PotParametersChange` are removed.
 - **Validity:**
   - the beacon entry is valid;
   - the anchor is the one given by Section 3, for the node's Bitcoin header chain;
   - the solution is valid for `global_challenge(s)`;
   - all existing checks still apply.
-- **When an input is missing:** a node that lacks the beacon entry or the Bitcoin headers delays validation. It does not reject the block.
+- **When an input is missing:** a node that lacks the beacon entry or the Bitcoin headers delays validation in a bounded holding queue keyed by slot. It does not reject the block.
+- **Fork weight:** each block adds weight proportional to implied space, `u128::MAX / u128::from(solution_range)`, replacing `SolutionRange::MAX − solution_range` (nearly a block count). Without PoT, a small real-time fork eases its `solution_range` by up to `4×` per era until its block rate matches the honest chain and can still post valid Bitcoin timestamps; block-count weight would then fail to distinguish it for fresh nodes and light clients.
 - **Verification cost:** one BLS signature check per block, a few milliseconds natively.
 
 ### 6. Bitcoin timestamps
 
 - **Commitment:** once per era, the hash of the era's last block at confirmation depth 100 (the archiving point) is committed to Bitcoin.
-  - Format: an `OP_RETURN` output of 72 bytes: magic `AIP2`, genesis hash prefix (4 bytes), block number (8 bytes), block hash (32 bytes), and the hash of the era's segment header (24-byte prefix).
+  - Format: an `OP_RETURN` output of 72 bytes: magic `AIP2`, genesis hash prefix (4 bytes), block number (8 bytes), block hash (32 bytes), and the hash of the latest archived segment header at that block (24-byte prefix).
 - **Relayers:** anyone may post. A relayer then submits an unsigned extrinsic with the Bitcoin header chain and Merkle proof. The runtime records the timestamp and pays a fixed reward from the treasury: one per era, to the first valid proof.
 - **Timeliness:** era `e` is *timely* if its commitment appears in a Bitcoin block `b` with `MTP(b) ≤ T(end of era e) + S`. The proposed `S` is 6 h.
 - **Use:**
-  - Fresh nodes and light clients accept a history only if every era since their trusted checkpoint is timely. Among such histories, fork choice is unchanged.
+  - Fresh nodes and light clients accept a history only if every era since their trusted checkpoint is timely. Among such histories, they select the heaviest chain by `1 / solution_range` fork weight (Section 5).
   - Verifiers that prove statements about history apply the same check. One example is witness-encryption conditions, which motivate this AIP.
-  - Synced nodes are unaffected.
+  - Synced nodes are unaffected within the 100-block archiving window.
 - **Effect:** a history built after the fact cannot be timely. So a forger must build its fork in real time, and must therefore hold its storage while each challenge is published.
 
 ### 7. Removed
@@ -122,13 +122,13 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 
 | Parameter | Value | Note |
 |---|---|---|
-| Beacon | drand quicknet | chain hash and public key in the chain spec |
+| Beacon | drand quicknet | chain hash and public key in the chain spec; governance-rotatable in emergencies |
 | Slot duration | 1 s | three slots per beacon round |
 | `MAX_DRIFT` | 2 s | future-block tolerance |
 | `Δ` | 4 h | anchor lag; bounds colluding lookahead |
-| `W` | 2 h | Bitcoin-outage fallback |
 | `S` | 6 h | timestamp timeliness slack |
 | Timestamp period | one era (2,016 blocks) | about 8 Bitcoin transactions a day |
+| Fork weight | `u128::MAX / u128::from(solution_range)` | proportional to implied space |
 
 ## Rationale
 
@@ -167,11 +167,12 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
   - Foreknowledge is bounded by the anchor to about four hours. This bounds the duration of the advantage, not its cost: a majority for a few hours costs one window of plotting.
   - At today's size, that is about 9,600–20,000 high-end GPU-hours for the whole network. That compares with about 7,200 TB of disks to hold the space honestly; at today's size honest storage is itself inexpensive.
   - These figures scale with the network.
-- **Offline forgery of history.** It is defeated by timeliness (Section 6): an after-the-fact fork cannot be timely. A real-time minority fork may be timestamped, but it remains a minority.
-- **Bitcoin miners.** A majority of miners can shift timestamps, and therefore MTP, within Bitcoin's rules. That moves anchors by a few blocks. Steering challenges would need both beacon collusion and mining power.
+- **Offline forgery of history.** It is defeated by timeliness (Section 6) together with difficulty-proportional fork weight (Section 5): an after-the-fact fork cannot be timely, and a real-time minority fork that eases its `solution_range` accumulates proportionately less fork weight than the honest chain.
+- **Three-slot round sharing.** Three consecutive 1 s slots share one drand signature `σ_r`. When `σ_r` arrives, farmers learn whether they win any of those three slots at once, giving up to 2 s of intra-round lookahead and a 3 s cadence in solution traffic; across rounds challenges remain unpredictable.
+- **Bitcoin miners and shallow anchors.** A majority of miners can shift timestamps, and therefore MTP, within Bitcoin's rules, moving anchors by a few blocks. Steering challenges would need both beacon collusion and mining power. In rare slow-block tails where fewer than seven blocks were mined in `Δ`, the crossing anchor sits near the Bitcoin tip and can flip under a 1-block Bitcoin stale race, orphaning the affected Autonomys slots.
 - **Liveness.**
-  - **drand outage:** block production halts, as in Filecoin. A governance-triggered emergency fallback is an open question below.
-  - **Bitcoin outage:** the beacon-only fallback applies after `W`.
+  - **drand outage:** block production halts, as in Filecoin. Governance can rotate the beacon key or trigger an emergency fallback via runtime upgrade if quicknet is retired.
+  - **Bitcoin stall:** if fewer than about six Bitcoin blocks are mined over four hours (`3.1 × 10^-6` analytic probability), rounds wait for the crossing Bitcoin header rather than falling back to `⊥`, preserving determinism across live and historical verifiers.
   - **Relayer outage:** eras go untimestamped, which weakens fresh-node and verifier protection for those eras but does not stop the chain.
 - **Clock attacks.** Nodes with skewed clocks may reject or delay valid blocks; the standard NTP-based mitigations of slot-clock chains apply.
 - **Unchanged:** the 100-block archiving-point rejection and the archiver's refusal to reorganize past archived blocks. We recommend, independently of this AIP, applying the archiving-point check to every block origin, not only `NetworkBroadcast`.
@@ -188,23 +189,22 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 
 ## Reference implementation (plan)
 
-1. Prototype in a fork of `autonomys/subspace`:
+1. Prototype in a fork of `autonomys/subspace` (shipped as a standalone consensus hard fork before data-segment changes):
    - beacon client and gossip;
-   - challenge derivation in `subspace-verification`;
+   - challenge derivation and `1 / solution_range` fork weight in `subspace-verification`;
    - pre-digest changes in `sp-consensus-subspace`;
-   - slot worker on wall-clock slots;
+   - slot worker on wall-clock slots and bounded deferred-validation queue in `sc-consensus-subspace`;
    - Bitcoin header follower and anchor rule;
    - timestamp pallet and relayer.
-2. Local testnet: liveness under drand delays, a Bitcoin stall (`W` fallback), and clock skew.
+2. Local testnet: liveness under drand delays, slow Bitcoin intervals, shallow Bitcoin reorgs, and clock skew; era difficulty transition across the hard-fork block.
 3. Public testnet, then an audit, then mainnet activation.
 
 ## Open questions
 
-1. **drand outage policy:** halt, as Filecoin does, or a governance-triggered fallback? Any automatic fallback to chain-internal entropy reopens grinding.
+1. **drand outage policy:** halt until recovery or governance key rotation, as Filecoin does, or specify a pre-armed emergency fallback? Any automatic fallback to chain-internal entropy reopens grinding.
 2. **Slack `S` and timestamp period:** short enough to deny a forger a head start, long enough to survive Bitcoin congestion.
 3. **Relayer rewards** and their funding.
-4. **Fork weight:** keep `MAX − solution_range`, nearly a block count, or weight by `1 / solution_range`? It matters for light clients and fresh nodes, not for synced nodes within the 100-block window.
-5. **Parameter validation** on real Bitcoin data: block interval variance and timestamp skew, instead of the Poisson model.
+4. **Parameter validation** on real Bitcoin data: historical block-interval tails, orphan rates at the crossing block, and timestamp skew, instead of the Poisson model.
 
 ## References
 
@@ -221,14 +221,15 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 **AIP-2：用信标挑战、比特币锚点和比特币时间戳替换 PoT（草案）**
 
 - **改什么**：
-  - 每个 slot 的全局挑战改由 drand quicknet 信标产生（每 3 秒一个 BLS 门限签名），并混入一个比特币区块哈希。这个区块由基于比特币 MTP 的确定性规则选出：`MTP(h) > T − Δ` 的最低高度，`Δ = 4` 小时。
+  - 每个 slot 的全局挑战改由 drand quicknet 信标产生（每 3 秒一个 BLS 门限签名），并混入一个比特币区块哈希。这个区块由基于比特币 MTP 的确定性规则选出：`MTP(h) > T − Δ` 的最低高度，`Δ = 4` 小时（不设基于超时或时间戳的自动 `⊥` 回退，以防比特币允许回填旧时间戳导致实时节点与历史同步节点分歧）。
   - slot 按墙钟时间划分（仍为 1 秒，每 3 个 slot 共用一轮信标）。
-  - 每个 era 把一个区块哈希写入比特币（OP_RETURN），作为时间戳。
-  - 删除计时者、PoT 检查点和 gossip、熵注入。绘图、PoAS 审计、难度和奖励都不变，现有绘图继续有效。
+  - 分叉选择权重由近乎区块计数的 `MAX − solution_range` 改为按隐含空间加权 `u128::MAX / solution_range`，防止低空间实时分叉在降难度后凭相同出块速率混淆轻客户端与新节点。
+  - 每个 era 把归档确认点区块哈希及最新归档段头哈希前缀写入比特币（OP_RETURN），作为时间戳。
+  - 删除计时者、PoT 检查点和 gossip、熵注入。绘图、PoAS 审计、难度调整和奖励都不变，现有绘图继续有效；可作为独立共识硬分叉先行上线。
 - **为什么**：AES PoT 只能靠重算来验证，轻客户端和 SNARK 都无法验证；它依赖 AES 硬件对等，运维也复杂。类群 VDF 需要 3,200–4,096 位判别式和 ASIC 计时者，SNARK 成本约 3.0e11 gas/era（外推）。drand 一个 era 的验证实测只需 9.8e8 gas。
 - **三个机制各管什么**：
   - drand：挑战在所有分叉上相同，无法被磨；
   - 比特币锚点：drand 门限即使合谋，最多提前约 4 小时知道挑战，避免“绘一次、只留中奖部分”；
-  - 比特币时间戳：只承认按时写入比特币的历史，伪造的分叉必须实时构建，因而必须持有存储，恢复了 PoT 原本提供的这层保护。思路来自 Babylon，但不依赖签名法定人数，而是做及时性检查。
-- **信任**：只信任 drand 门限（不合谋、持续出值）和比特币，加上节点时钟大致同步。不引入质押。
-- **待定**：drand 停摆时的策略；时间戳宽限期 S 和写入频率；中继者奖励；分叉权重是否按难度加权；用真实比特币数据校验参数。
+  - 比特币时间戳：只承认按时写入比特币的历史，伪造的分叉必须实时构建，因而必须持有存储，恢复了 PoT 原本提供的这层保护。思路来自 Babylon，但不依赖签名法定人数，而是做及时性检查并配合空间加权分叉选择。
+- **信任**：只信任 drand 门限（不合谋、持续出值，紧急情况下可由治理轮换公钥）和比特币，加上节点时钟大致同步。不引入质押。
+- **待定**：drand 长期停摆时的治理恢复细则；时间戳宽限期 S 和写入频率；中继者奖励；用真实比特币历史慢块与孤块数据校验参数。
