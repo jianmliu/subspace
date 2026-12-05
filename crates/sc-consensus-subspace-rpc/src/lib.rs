@@ -221,8 +221,8 @@ pub trait SubspaceRpcApi {
     /// PoC-2: the data segment at `live_index` of a live-set version and its proof, i.e. a
     /// data-slot witness without the version, at `at` (default: the best block). The runtime
     /// reads one path of the version's tree (AIP-3 Section 4a); prefer
-    /// `subspace_liveSetMemberships` for many slots.
-    #[method(name = "subspace_liveSetMembership")]
+    /// `subspace_liveSetMemberships` for many slots. Unsafe, like the batch call.
+    #[method(name = "subspace_liveSetMembership", with_extensions)]
     fn live_set_membership(
         &self,
         version: u32,
@@ -233,14 +233,25 @@ pub trait SubspaceRpcApi {
     /// PoC-2: memberships for many indexes of one version in one runtime call, at most
     /// `MAX_LIVE_SET_MEMBERSHIPS_PER_REQUEST`, in request order (`None` for an index out of
     /// range). `None` if the version is unknown; an error if its tree is no longer kept (only
-    /// the active version, the one before it and newer ones are).
-    #[method(name = "subspace_liveSetMemberships")]
+    /// the active version, the one before it and newer ones are). Unsafe: up to 1,024 tree paths
+    /// per call.
+    #[method(name = "subspace_liveSetMemberships", with_extensions)]
     fn live_set_memberships(
         &self,
         version: u32,
         live_indexes: Vec<u64>,
         at: Option<BlockHash>,
     ) -> Result<Option<Vec<Option<LiveSetMembership>>>, Error>;
+
+    /// PoC-2: root and length of a live-set version, at `at` (default: the best block). Kept on
+    /// chain for every version, including those whose tree is pruned, so a farmer can check a
+    /// list it kept for an old version. `None` if the version is unknown.
+    #[method(name = "subspace_liveSetVersionInfo")]
+    fn live_set_version_info(
+        &self,
+        version: u32,
+        at: Option<BlockHash>,
+    ) -> Result<Option<subspace_rpc_primitives::LiveSetVersionInfo>, Error>;
 
     /// PoC-2: commitment and status of a data segment, at `at` (default: the best block)
     #[method(name = "subspace_dataSegment")]
@@ -968,16 +979,23 @@ where
                 runtime_api.history_slots(at)?,
                 active_live_set_version,
                 active_live_set_info,
+                runtime_api.data_segment_count(at)?,
             )
         };
-        let (max_pieces_in_sector, history_slots, active_live_set_version, active_live_set_info) =
-            info.map_err(runtime_api_error)?;
+        let (
+            max_pieces_in_sector,
+            history_slots,
+            active_live_set_version,
+            active_live_set_info,
+            data_segment_count,
+        ) = info.map_err(runtime_api_error)?;
         Ok(DataSlotsInfo {
             max_pieces_in_sector,
             history_slots,
             active_live_set_version,
             active_live_set_len: active_live_set_info.map(|(_root, len)| len),
             active_live_set_root: active_live_set_info.map(|(root, _len)| root),
+            data_segment_count,
             at: BlockHash::try_from(at.as_ref())
                 .map_err(|_| Error::StringError("Unsupported block hash size".to_string()))?,
         })
@@ -995,21 +1013,24 @@ where
 
     fn live_set_membership(
         &self,
+        ext: &Extensions,
         version: u32,
         live_index: u64,
         at: Option<BlockHash>,
     ) -> Result<Option<LiveSetMembership>, Error> {
         Ok(self
-            .live_set_memberships(version, vec![live_index], at)?
+            .live_set_memberships(ext, version, vec![live_index], at)?
             .and_then(|mut memberships| memberships.pop().flatten()))
     }
 
     fn live_set_memberships(
         &self,
+        ext: &Extensions,
         version: u32,
         live_indexes: Vec<u64>,
         at: Option<BlockHash>,
     ) -> Result<Option<Vec<Option<LiveSetMembership>>>, Error> {
+        check_if_safe(ext)?;
         if live_indexes.len() > MAX_LIVE_SET_MEMBERSHIPS_PER_REQUEST {
             return Err(Error::StringError(format!(
                 "Too many live-set indexes: {} > {MAX_LIVE_SET_MEMBERSHIPS_PER_REQUEST}",
@@ -1044,6 +1065,20 @@ where
                 })
                 .collect(),
         ))
+    }
+
+    fn live_set_version_info(
+        &self,
+        version: u32,
+        at: Option<BlockHash>,
+    ) -> Result<Option<subspace_rpc_primitives::LiveSetVersionInfo>, Error> {
+        let at = self.data_slots_block(at)?;
+        Ok(self
+            .client
+            .runtime_api()
+            .live_set_version_info(at, version)
+            .map_err(runtime_api_error)?
+            .map(|(root, len)| subspace_rpc_primitives::LiveSetVersionInfo { version, root, len }))
     }
 
     fn data_segment(

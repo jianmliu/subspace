@@ -16014,6 +16014,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "subspace-poc2-tools"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "frame-system",
+ "hex",
+ "jsonrpsee",
+ "pallet-domains",
+ "pallet-messenger",
+ "pallet-subspace",
+ "pallet-sudo",
+ "pallet-transaction-payment",
+ "parity-scale-codec",
+ "serde_json",
+ "sp-consensus-subspace",
+ "sp-core",
+ "sp-crypto-hashing 0.1.0 (git+https://github.com/autonomys/polkadot-sdk?rev=c2ece7ab11f8245193c3fe4c398e192e096e5394)",
+ "sp-io",
+ "sp-keyring",
+ "sp-runtime",
+ "subspace-core-primitives",
+ "subspace-data-segments",
+ "subspace-erasure-coding",
+ "subspace-kzg",
+ "subspace-proof-of-space",
+ "subspace-runtime",
+ "subspace-runtime-primitives",
+ "subspace-verification",
+ "tokio",
+]
+
+[[package]]
 name = "subspace-process"
 version = "0.0.1"
 dependencies = [

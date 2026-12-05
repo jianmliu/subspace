@@ -180,8 +180,24 @@ pub struct DataSlotsInfo {
     pub active_live_set_len: Option<u64>,
     /// Root of the active version's live list, to check a list fetched or a tree built locally
     pub active_live_set_root: Option<Blake3Hash>,
+    /// Number of data segments ever registered: every entry of any live list is below it. Bound a
+    /// list by it before building a tree (a tree's size follows its largest index).
+    pub data_segment_count: u64,
     /// Block these values were read at
     pub at: BlockHash,
+}
+
+/// PoC-2: root and length of a live-set version, kept on chain for every version (also for
+/// versions whose tree items are pruned), to check a list kept or fetched for that version.
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSetVersionInfo {
+    /// Live-set version
+    pub version: u32,
+    /// Commitment of the version's live set
+    pub root: Blake3Hash,
+    /// Number of live segments in the version
+    pub len: u64,
 }
 
 /// PoC-2: a data segment's place in a live list, with its Merkle proof: everything a data-slot
@@ -225,6 +241,7 @@ mod poc2_tests {
             active_live_set_version: Some(3),
             active_live_set_len: Some(9),
             active_live_set_root: Some(Blake3Hash::default()),
+            data_segment_count: 12,
             at: [7; 32],
         };
         assert_eq!(

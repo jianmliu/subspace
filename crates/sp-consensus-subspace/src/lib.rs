@@ -714,6 +714,10 @@ sp_api::decl_runtime_apis! {
             live_indexes: Vec<u64>,
         ) -> Option<Vec<Option<(DataSegmentIndex, subspace_core_primitives::solutions::LiveSetProof)>>>;
 
+        /// PoC-2: number of data segments ever registered; every data segment index, so every
+        /// entry of any live list, is below it.
+        fn data_segment_count() -> u64;
+
         /// PoC-2: root and length of a live-set version's list, without decoding the list.
         fn live_set_version_info(
             version: u32,

@@ -518,6 +518,8 @@ pub mod pallet {
         InvalidRecordCommitments,
         /// PoC-2: some segment has no record commitments
         BlobIncomplete,
+        /// PoC-2: the queue of live-set changes is full; retry once `on_initialize` drained it
+        LiveSetChangesFull,
         /// PoC-2: the blob's predicate is not `OnRelease` by its owner
         NotOwnerReleasable,
         /// PoC-2: the blob's predicate already fired
@@ -720,14 +722,17 @@ pub mod pallet {
     pub(super) type LiveTreePruneCursor<T> = StorageValue<_, u32, ValueQuery>;
 
     /// PoC-2: queued changes to the live set, `(segment, counts)`, applied in order under a
-    /// per-block budget of leaf updates (AIP-3 Section 4a).
+    /// per-block budget of leaf updates (AIP-3 Section 4a). At most
+    /// [`crate::live_sum_tree::MAX_QUEUED_LIVE_SET_CHANGES`]; same encoding as a `Vec`.
     #[pallet::storage]
-    pub(super) type LiveSetChanges<T> = StorageValue<_, Vec<(DataSegmentIndex, bool)>, ValueQuery>;
-
-    /// PoC-2: segments added to the working tree since the latest version, to set their
-    /// `first_live_version` when it is sealed.
-    #[pallet::storage]
-    pub(super) type LiveSetAdded<T> = StorageValue<_, Vec<DataSegmentIndex>, ValueQuery>;
+    pub(super) type LiveSetChanges<T> = StorageValue<
+        _,
+        BoundedVec<
+            (DataSegmentIndex, bool),
+            ConstU32<{ crate::live_sum_tree::MAX_QUEUED_LIVE_SET_CHANGES }>,
+        >,
+        ValueQuery,
+    >;
 
     /// PoC-2: latest live-set version (not necessarily active yet).
     #[pallet::storage]
@@ -786,12 +791,23 @@ pub mod pallet {
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
         fn on_initialize(block_number: BlockNumberFor<T>) -> Weight {
-            Self::do_initialize(block_number);
+            // PoC-2: the weight of PoC-2's work, counted from what it did; the rest of the
+            // pallet's per-block work is charged nothing, as before PoC-2
+            let mut weight = Self::do_initialize(block_number);
             // PoC-2: apply queued live-set changes under B_live (AIP-3 Section 4a)
-            Self::process_live_set_changes(crate::live_sum_tree::LIVE_SET_LEAF_UPDATES_PER_BLOCK);
+            weight.saturating_accrue(Self::process_live_set_changes(
+                crate::live_sum_tree::LIVE_SET_LEAF_UPDATES_PER_BLOCK,
+                crate::live_sum_tree::LIVE_SET_CHANGES_PER_BLOCK,
+            ));
             // PoC-2: delete tree items of versions no longer kept
-            Self::prune_live_set_trees(crate::live_sum_tree::LIVE_SET_ITEM_DELETIONS_PER_BLOCK);
-            Weight::zero()
+            weight.saturating_accrue(Self::prune_live_set_trees_weighed(
+                crate::live_sum_tree::LIVE_SET_ITEM_DELETIONS_PER_BLOCK,
+            ));
+            // PoC-2: this block's own data-slot hit, counted in `on_finalize`
+            if let Some(witness) = PendingBlockDataSlotHit::<T>::get() {
+                weight.saturating_accrue(Self::data_slot_hit_weight(&witness));
+            }
+            weight
         }
 
         fn on_finalize(block_number: BlockNumberFor<T>) {
@@ -950,13 +966,14 @@ pub mod pallet {
             Self::do_set_data_segment_status(index, DataSegmentStatus::Live)
         }
 
-        /// PoC-2: create the next live-set version from the data segments that count.
+        /// PoC-2: create the next live-set version from the data segments that count. Declares
+        /// its worst case and refunds down to the work it did.
         #[pallet::call_index(9)]
-        #[pallet::weight(Weight::from_parts(50_000_000, 0).saturating_add(T::DbWeight::get().reads_writes(1_000, 4)))]
-        pub fn advance_live_set_version(origin: OriginFor<T>) -> DispatchResult {
+        #[pallet::weight(crate::data_segments::advance_live_set_version_weight_bound::<T>())]
+        pub fn advance_live_set_version(origin: OriginFor<T>) -> DispatchResultWithPostInfo {
             ensure_root(origin)?;
-            Self::do_advance_live_set_version()?;
-            Ok(())
+            let (_version, weight) = Self::do_advance_live_set_version()?;
+            Ok(Some(weight).into())
         }
 
         /// PoC-2: move a data segment's status forward by hand (`Dropped`, `Plotted`, `Demoted`,
@@ -1203,7 +1220,8 @@ impl<T: Config> Pallet<T> {
         EraStartSlot::<T>::put(current_slot);
     }
 
-    fn do_initialize(block_number: BlockNumberFor<T>) {
+    /// Returns the weight of PoC-2's work in it (expiry); the rest is charged nothing, as before.
+    fn do_initialize(block_number: BlockNumberFor<T>) -> Weight {
         let pre_digest = frame_system::Pallet::<T>::digest()
             .logs
             .iter()
@@ -1277,7 +1295,11 @@ impl<T: Config> Pallet<T> {
             Some(witness) => PendingBlockDataSlotHit::<T>::put(witness.clone()),
             None => PendingBlockDataSlotHit::<T>::kill(),
         }
-        Self::process_data_segment_expiry(block_number, Self::should_era_change(block_number));
+        let poc2_weight =
+            Self::process_data_segment_expiry(block_number, Self::should_era_change(block_number))
+                // `PendingDataSlotHits` and `PendingBlockDataSlotHit` here, and both taken in
+                // `on_finalize`
+                .saturating_add(T::DbWeight::get().reads_writes(2, 4));
 
         // If solution range was updated in previous block, set it as current.
         if let sp_consensus_subspace::SolutionRanges {
@@ -1423,6 +1445,8 @@ impl<T: Config> Pallet<T> {
                 PotEntropy::<T>::put(entropy);
             }
         }
+
+        poc2_weight
     }
 
     fn do_finalize(_block_number: BlockNumberFor<T>) {
@@ -1559,6 +1583,11 @@ impl<T: Config> Pallet<T> {
             PendingDataSlotHits::<T>::mutate(|hits| {
                 hits.insert(key, witness.clone());
             });
+            // Counting it in `on_finalize` is charged now, to the block
+            frame_system::Pallet::<T>::register_extra_weight_unchecked(
+                Self::data_slot_hit_weight(witness),
+                frame_support::dispatch::DispatchClass::Mandatory,
+            );
         }
 
         Self::deposit_event(Event::FarmerVote {

@@ -6,19 +6,25 @@ use async_lock::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use async_trait::async_trait;
 use futures::channel::{mpsc, oneshot};
 use futures::{SinkExt, StreamExt};
+use parity_scale_codec::Decode;
 use std::collections::HashSet;
 use std::future::Future;
 use std::sync::Arc;
 use subspace_core_primitives::PublicKey;
-use subspace_core_primitives::pieces::{Piece, PieceOffset};
+use subspace_core_primitives::pieces::{Piece, PieceOffset, RecordCommitment};
+use subspace_core_primitives::pos::PosSeed;
 use subspace_core_primitives::sectors::{SectorId, SectorIndex};
 use subspace_core_primitives::segments::HistorySize;
 use subspace_erasure_coding::ErasureCoding;
-use subspace_farmer_components::reading::ReadSectorRecordChunksMode;
-use subspace_farmer_components::sector::{SectorMetadataChecksummed, sector_size};
+use subspace_farmer_components::data_slots::{is_data_slot, record_pos_seed};
+use subspace_farmer_components::reading::{ReadSectorRecordChunksMode, ReadingError};
+use subspace_farmer_components::sector::{
+    SectorContentsMap, SectorMetadataChecksummed, sector_record_chunks_size,
+    sector_record_metadata_size, sector_size,
+};
 use subspace_farmer_components::{ReadAt, ReadAtAsync, ReadAtSync, reading};
 use subspace_proof_of_space::Table;
-use tracing::{error, warn};
+use tracing::{debug, error, warn};
 
 #[derive(Debug)]
 struct ReadPieceRequest {
@@ -61,6 +67,7 @@ impl DiskPieceReader {
         read_sector_record_chunks_mode: ReadSectorRecordChunksMode,
         cutover: Option<HistorySize>,
         global_mutex: Arc<AsyncMutex<()>>,
+        history_slots: u16,
     ) -> (Self, impl Future<Output = ()>)
     where
         PosTable: Table,
@@ -79,6 +86,7 @@ impl DiskPieceReader {
                 read_sector_record_chunks_mode,
                 cutover,
                 global_mutex,
+                history_slots,
             )
             .await
         };
@@ -123,6 +131,7 @@ async fn read_pieces<PosTable, S>(
     mode: ReadSectorRecordChunksMode,
     cutover: Option<HistorySize>,
     global_mutex: Arc<AsyncMutex<()>>,
+    history_slots: u16,
 ) where
     PosTable: Table,
     S: ReadAtSync,
@@ -217,6 +226,7 @@ async fn read_pieces<PosTable, S>(
             &erasure_coding,
             mode,
             table_generator,
+            history_slots,
         )
         .await;
 
@@ -225,6 +235,7 @@ async fn read_pieces<PosTable, S>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn read_piece<PosTable, S, A>(
     public_key: &PublicKey,
     piece_offset: PieceOffset,
@@ -233,6 +244,7 @@ async fn read_piece<PosTable, S, A>(
     erasure_coding: &ErasureCoding,
     mode: ReadSectorRecordChunksMode,
     table_generator: &mut PosTable::Generator,
+    history_slots: u16,
 ) -> Option<Piece>
 where
     PosTable: Table,
@@ -247,7 +259,9 @@ where
         sector_metadata.history_size,
     );
 
-    let piece = match reading::read_piece::<PosTable, _, _>(
+    // PoC-2: the seed follows from the offset against `H` and, for data slots, the stored version
+    // and commitment
+    let piece = match reading::read_piece_with_history_slots::<PosTable, _, _>(
         piece_offset,
         &sector_id,
         sector_metadata,
@@ -255,24 +269,79 @@ where
         erasure_coding,
         mode,
         table_generator,
+        history_slots,
     )
     .await
     {
         Ok(piece) => piece,
+        // PoC-2: an empty data slot holds no piece, nothing went wrong
+        Err(ReadingError::EmptyDataSlot { .. }) => {
+            debug!(%sector_index, %piece_offset, "Data slot is empty, no piece to read");
+            return None;
+        }
         Err(error) => {
             // The evaluation seed regenerates the exact proof-of-space table for this read, making
             // a failure locally reproducible.
-            let evaluation_seed = sector_id.derive_evaluation_seed(piece_offset);
-            error!(
-                %sector_index,
-                %piece_offset,
-                evaluation_seed = %hex::encode(*evaluation_seed),
-                %error,
-                "Failed to read piece from sector"
-            );
+            if is_data_slot(piece_offset, history_slots) {
+                let data_slot_seed = data_slot_pos_seed(
+                    &sector_id,
+                    piece_offset,
+                    sector_metadata,
+                    sector,
+                    history_slots,
+                )
+                .await;
+                error!(
+                    %sector_index,
+                    %piece_offset,
+                    data_slot_seed = ?data_slot_seed.map(|seed| hex::encode(*seed)),
+                    %error,
+                    "Failed to read piece from data slot"
+                );
+            } else {
+                let evaluation_seed = sector_id.derive_evaluation_seed(piece_offset);
+                error!(
+                    %sector_index,
+                    %piece_offset,
+                    evaluation_seed = %hex::encode(*evaluation_seed),
+                    %error,
+                    "Failed to read piece from sector"
+                );
+            }
             return None;
         }
     };
 
     Some(piece)
+}
+
+/// PoC-2: the seed a data slot was encoded with, from the version and commitment in its record
+/// metadata, for logging. `None` if the metadata cannot be read or the slot is empty.
+async fn data_slot_pos_seed<S, A>(
+    sector_id: &SectorId,
+    piece_offset: PieceOffset,
+    sector_metadata: &SectorMetadataChecksummed,
+    sector: &ReadAt<S, A>,
+    history_slots: u16,
+) -> Option<PosSeed>
+where
+    S: ReadAtSync,
+    A: ReadAtAsync,
+{
+    let pieces_in_sector = sector_metadata.pieces_in_sector;
+    // Record metadata is SCALE-encoded `commitment ‖ witness ‖ piece checksum ‖ version (u32 LE)`,
+    // one fixed-size entry per offset after the contents map and the record chunks
+    let entry_size = sector_record_metadata_size(pieces_in_sector) / usize::from(pieces_in_sector);
+    let offset = SectorContentsMap::encoded_size(pieces_in_sector)
+        + sector_record_chunks_size(pieces_in_sector)
+        + usize::from(piece_offset) * entry_size;
+    let offset = offset as u64;
+    let mut entry = vec![0; entry_size];
+    match sector {
+        ReadAt::Sync(sector) => sector.read_at(&mut entry, offset).ok()?,
+        ReadAt::Async(sector) => entry = sector.read_at(entry, offset).await.ok()?,
+    }
+    let commitment = RecordCommitment::decode(&mut entry.as_slice()).ok()?;
+    let version = u32::from_le_bytes(entry[entry_size - size_of::<u32>()..].try_into().ok()?);
+    record_pos_seed(sector_id, piece_offset, history_slots, version, &commitment)
 }

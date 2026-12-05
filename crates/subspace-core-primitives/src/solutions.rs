@@ -254,8 +254,11 @@ pub trait SolutionPotVerifier {
 }
 
 /// PoC-2: most sibling nodes in a live-set proof: four per band, at most
-/// [`crate::data_slots::MAX_LIVE_SET_BANDS`] bands.
-pub const MAX_LIVE_SET_PROOF_DEPTH: usize = 64;
+/// [`crate::data_slots::MAX_LIVE_SET_BANDS`] bands (60). Equal to the most that
+/// [`crate::data_slots::verify_live_set_membership`] accepts, so decoding rejects exactly the
+/// proofs that could never verify by their depth.
+pub const MAX_LIVE_SET_PROOF_DEPTH: usize =
+    crate::data_slots::MAX_LIVE_SET_BANDS * crate::data_slots::LIVE_SET_LEVELS_PER_BAND;
 
 /// PoC-2: proof that a data segment is the `i`-th live segment of a live-set version (AIP-3
 /// Sections 4a and 7): the leaf word holding the segment's bit, and the sibling of every node on

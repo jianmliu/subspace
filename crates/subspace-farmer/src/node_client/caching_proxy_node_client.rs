@@ -12,12 +12,14 @@ use futures::{FutureExt, Stream, StreamExt, select};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use subspace_core_primitives::BlockHash;
 use subspace_core_primitives::pieces::{Piece, PieceIndex};
-use subspace_core_primitives::segments::{SegmentHeader, SegmentIndex};
+use subspace_core_primitives::segments::{DataSegmentIndex, SegmentHeader, SegmentIndex};
 use subspace_process::AsyncJoinOnDrop;
 use subspace_rpc_primitives::{
-    FarmerAppInfo, MAX_SEGMENT_HEADERS_PER_REQUEST, RewardSignatureResponse, RewardSigningInfo,
-    SlotInfo, SolutionResponse,
+    DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership, LiveSetVersionInfo,
+    MAX_SEGMENT_HEADERS_PER_REQUEST, RewardSignatureResponse, RewardSigningInfo, SlotInfo,
+    SolutionResponse,
 };
 use tokio::sync::watch;
 use tokio_stream::wrappers::WatchStream;
@@ -445,6 +447,47 @@ where
     ) -> anyhow::Result<()> {
         // Not supported
         Ok(())
+    }
+
+    // PoC-2: data-slot reads are passed through; `DataSlots` caches what never changes (a
+    // version's live list) and refreshes the rest
+    async fn data_slots_info(&self, at: Option<BlockHash>) -> anyhow::Result<DataSlotsInfo> {
+        self.inner.data_slots_info(at).await
+    }
+
+    async fn live_set(
+        &self,
+        version: u32,
+        at: Option<BlockHash>,
+    ) -> anyhow::Result<Option<Vec<DataSegmentIndex>>> {
+        self.inner.live_set(version, at).await
+    }
+
+    async fn live_set_version_info(
+        &self,
+        version: u32,
+        at: Option<BlockHash>,
+    ) -> anyhow::Result<Option<LiveSetVersionInfo>> {
+        self.inner.live_set_version_info(version, at).await
+    }
+
+    async fn live_set_memberships(
+        &self,
+        version: u32,
+        live_indexes: Vec<u64>,
+        at: Option<BlockHash>,
+    ) -> anyhow::Result<Option<Vec<Option<LiveSetMembership>>>> {
+        self.inner
+            .live_set_memberships(version, live_indexes, at)
+            .await
+    }
+
+    async fn data_segment(
+        &self,
+        index: DataSegmentIndex,
+        at: Option<BlockHash>,
+    ) -> anyhow::Result<Option<DataSegmentState>> {
+        self.inner.data_segment(index, at).await
     }
 }
 

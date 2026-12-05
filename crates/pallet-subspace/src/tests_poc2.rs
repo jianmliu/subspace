@@ -3,7 +3,8 @@
 use crate::data_segments::{BlobId, DATA_SEGMENT_SOURCE_BYTES, RetentionPredicate};
 use crate::mock::{
     RuntimeEvent, RuntimeOrigin, Subspace, System, Test, allow_all_pot_extension,
-    create_archived_segment, create_data_slot_signed_vote, new_test_ext, progress_to_block,
+    create_archived_segment, create_data_slot_signed_vote, go_to_block, new_test_ext,
+    progress_to_block,
 };
 use crate::{
     Blobs, CheckVoteError, CurrentLiveSetVersion, DataSegments, Error, Event, LiveSetVersions,
@@ -942,6 +943,53 @@ fn plotted_counting_from_data_slot_solutions() {
         assert_eq!(status(0), DataSegmentStatus::Live);
         // Plotted still counts, and soft-expires on release like Live
         assert_eq!(pallet::CountingDataSegments::<Test>::get(), 2);
+    });
+}
+
+/// PoC-2 work is weighed from what it did: `on_initialize` charges the queued live-set changes it
+/// applies, a data-slot hit is charged by the blob it may move to `Plotted`, and
+/// `advance_live_set_version` refunds down to its work.
+#[test]
+fn poc2_work_is_weighed() {
+    use frame_support::dispatch::GetDispatchInfo;
+    new_test_ext(allow_all_pot_extension()).execute_with(|| {
+        let keypair = Keypair::generate();
+        progress_to_block(&keypair, 2, 1);
+        let blob = live_blob(1, [5; 32], RetentionPredicate::Never, 4);
+        assert_eq!(pallet::LiveSetChanges::<Test>::get().len(), 4);
+        let busy = go_to_block(&keypair, 3, 3, 1);
+        assert!(pallet::LiveSetChanges::<Test>::get().is_empty());
+        let idle = go_to_block(&keypair, 4, 4, 1);
+        assert!(idle.ref_time() > 0 && busy.ref_time() > idle.ref_time(), "{busy:?} {idle:?}");
+
+        // Sealing: declared worst case, refunded to the work done
+        let call = crate::Call::<Test>::advance_live_set_version {};
+        let declared = call.get_dispatch_info().call_weight;
+        let post = Subspace::advance_live_set_version(RuntimeOrigin::root()).unwrap();
+        let actual = post.actual_weight.unwrap();
+        assert!(actual.ref_time() > 0 && actual.all_lte(declared), "{actual:?} {declared:?}");
+        assert_eq!(DataSegments::<Test>::get(blob[0]).unwrap().first_live_version, Some(1));
+
+        // A hit on a listed blob that may still become `Plotted` costs a pass over its segments;
+        // a witness that is no hit costs only the lookups
+        let witness = |version, data_segment| DataSlotWitness {
+            version,
+            live_set_len: 4,
+            live_set_proof: LiveSetProof::default(),
+            data_segment,
+        };
+        let hit = Subspace::data_slot_hit_weight(&witness(1, blob[0]));
+        let miss = Subspace::data_slot_hit_weight(&witness(0, blob[0]));
+        assert!(hit.ref_time() > miss.ref_time() && miss.ref_time() > 0);
+        for segment in &blob {
+            assert_ok!(Subspace::force_data_segment_status(
+                RuntimeOrigin::root(),
+                *segment,
+                DataSegmentStatus::Plotted
+            ));
+        }
+        let plotted = Subspace::data_slot_hit_weight(&witness(1, blob[0]));
+        assert!(plotted.ref_time() < hit.ref_time());
     });
 }
 

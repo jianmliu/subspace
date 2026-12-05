@@ -23,6 +23,7 @@ use subspace_farmer::cluster::controller::ClusterNodeClient;
 use subspace_farmer::cluster::farmer::farmer_service;
 use subspace_farmer::cluster::nats_client::NatsClient;
 use subspace_farmer::cluster::plotter::ClusterPlotter;
+use subspace_farmer::data_slots::DataSlots;
 use subspace_farmer::farm::Farm;
 use subspace_farmer::node_client::NodeClient;
 use subspace_farmer::node_client::caching_proxy_node_client::CachingProxyNodeClient;
@@ -211,6 +212,12 @@ where
         .await
         .map_err(|error| anyhow!("Failed to get farmer app info: {error}"))?;
 
+    // PoC-2: `H` and data-slot witnesses through the controller; no pieces directory in cluster
+    // mode, so no refills here
+    let data_slots = DataSlots::new(Arc::new(node_client.clone()), None, Duration::MAX)
+        .await
+        .map_err(|error| anyhow!("Failed to initialize data slots (PoC-2): {error}"))?;
+
     let kzg = Kzg::new();
     let erasure_coding = ErasureCoding::new(
         NonZeroUsize::new(Record::NUM_S_BUCKETS.next_power_of_two().ilog2() as usize)
@@ -264,6 +271,7 @@ where
                     let erasure_coding = erasure_coding.clone();
                     let plotter = Arc::clone(&plotter);
                     let global_mutex = Arc::clone(&global_mutex);
+                    let data_slots = Arc::clone(&data_slots);
 
                     async move {
                     let farm_fut = SingleDiskFarm::new::<_, PosTable>(
@@ -289,6 +297,7 @@ where
                                 .unwrap_or(ReadSectorRecordChunksMode::ConcurrentChunks),
                             registry: Some(registry),
                             create,
+                            data_slots: Some(data_slots),
                         },
                         farm_index,
                     );
