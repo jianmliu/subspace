@@ -28,7 +28,7 @@ The proofs of concept (PoCs) **validate the designs and produce measurements for
 |---|---|---|---|---|---|
 | **PoC-1** | Are the cores of AIP-3 and AIP-6 sound? Data segments from commitments alone, the `φ` split, data-slot verification, record replacement, and live-set costs | `subspace-core-primitives`, `subspace-archiving`, `subspace-verification`, `subspace-farmer-components`; new crate `subspace-data-segments` | L0 | 3–4 person-weeks | **done** (Section 4) |
 | **PoC-2** | Does the full data segment lifecycle run on chain? Blob write, `Pending`, `Live` (by sudo in place of attestation), farmers plotting data slots, block verification, `Plotted` counting, owner release, hard expiry, refill | `pallet-subspace`, `sc-consensus-subspace` (liveness in block import), farmer | L1 | 6–8 person-weeks | next |
-| **PoC-3** | Can drand challenges with Bitcoin anchors replace proof of time (AIP-2)? | `sc-proof-of-time`, `subspace-proof-of-time`, `sp-consensus-subspace`, `pallet-subspace` | first a shadow mode: nodes keep proof of time and compute beacon challenges in parallel, comparing timing and availability (2–3 person-weeks); then a fork that replaces it (8–12 person-weeks) | see left | **shadow mode done** (`aip-2-analysis/shadow/`): real-data results confirm `Δ` = 4 h and `S`, and led to anchor confirmations `k` = 3 and slots anchored at activation (AIP-2 Sections 1–3, 6); the fork is still planned |
+| **PoC-3** | Can drand challenges with Bitcoin anchors replace proof of time (AIP-2)? | `sc-proof-of-time`, `subspace-proof-of-time`, `sp-consensus-subspace`, `pallet-subspace` | first a shadow mode: nodes keep proof of time and compute beacon challenges in parallel, comparing timing and availability (2–3 person-weeks); then a fork that replaces it (8–12 person-weeks) | see left | **shadow mode done** (`aip-2-analysis/shadow/`): real-data results confirm `Δ` = 4 h and `S`, and led to anchor confirmations `k` = 3 and slots anchored at activation (AIP-2 Sections 1–3, 6); fork started: **`pallet-bitcoin-timestamps` done** (Section 7), tested on real Bitcoin headers and Merkle proofs |
 | **PoC-4** | AIP-7 sampling: the 16-cell group sample protocol, row custody by stratum with samples routed to custodians, publishing and looking up FK20 proof sets, and the pending-validity window | `subspace-networking`, fork choice | L2 | 4–6 person-weeks | planned |
 | **PoC-5** | A minimal AIP-4 Data Domain: object registry, leases, retrieval challenges, publish challenges | a standalone pallet first, without the domains framework | L1 | 6–8 person-weeks | planned |
 | **PoC-6** | The Bitcoin side of AIP-5: stake output, slashing transaction, child-pays-for-parent, the Bitcoin-only statement (already measured) | Bitcoin signet and scripts; witness encryption mocked by an escrowed key | L0/L1 | 3–4 person-weeks | planned |
@@ -178,7 +178,37 @@ Today's index space (5,300 leaves) costs 1.1% of normal dispatch at 512 updates.
 - **Limits:** this check sampled one block in 250, with no votes. Below about 6,000 sectors a day at today's space, a window reads 0. On chain every block and vote counts, for a standard error of about 5% at today's rate.
 - **Left to PoC-2:** an exact check, on a development chain where plotting is known, of farmer lag and of sectors plotted with an older `history_size`.
 
-## 7. When the AIPs go to the forum
+## 7. PoC-3 fork: Bitcoin timestamps (`pallet-bitcoin-timestamps`)
+
+The runtime side of AIP-2 Section 6, wired into `subspace-runtime` at pallet index 15.
+
+- **Header relay.** Starting from a trusted checkpoint of at least 11 headers, anyone relays Bitcoin headers in an unsigned extrinsic. Each header is checked as a Bitcoin node checks it:
+  - the link to its parent and its proof of work;
+  - the retarget every 2,016 blocks, recomputed exactly as Bitcoin Core does, including the 4× clamp;
+  - a timestamp above the median time past and at most 2 h ahead of the chain's clock;
+  - version 4 or more on mainnet.
+  
+  The canonical chain is the one with the most work, and reorganizations rewrite it back to the common ancestor.
+- **Era ends.** `frame_system` keeps only 250 block hashes, but a commitment arrives hours after its era. So the pallet records each era's last block (number, hash, time) and the latest archived segment header hash at the start of the next block. `pallet-subspace` now keeps that segment header hash.
+- **Timestamps.** Anyone submits, unsigned, a Bitcoin transaction with the 72-byte commitment, its Merkle branch, and a Bitcoin block on the canonical chain with at least 6 confirmations.
+  - The runtime checks the genesis prefix, the era's recorded end, and the segment header prefix.
+  - It records whether the era is timely: the block's median time past is at most the era's end plus `S` = 6 h.
+  - A proof in a lower Bitcoin block replaces a recorded one.
+  - Transactions may carry witnesses. The txid is computed without them.
+  - A transaction that is 64 bytes without witnesses is refused, because it could be an inner Merkle node.
+- **Tested on real mainnet data** (`crates/pallet-bitcoin-timestamps/testdata/`, fetched by `fetch.py` from mempool.space and checked against the block hashes it reports):
+  - 2,067 headers, heights 975,734 to 977,800. The checkpoint ends at the retarget height 975,744. The relay crosses the retarget at 977,760, where the bits change from `0x17021673` to `0x1701f0a3`, and recomputes them exactly.
+  - Tampered headers are rejected: old bits at the retarget, a changed nonce, gaps, out-of-order headers, and timestamps too far ahead.
+  - Merkle branches of four real transactions of block 977,780 (4,872 transactions) reach its Merkle root: the coinbase, a segwit transaction, an `OP_RETURN` transaction, and the last one. Through the pallet they pass every inclusion check and stop only at the missing AIP-2 commitment. A wrong index, a changed sibling, or a truncated transaction is refused.
+  - No AIP-2 commitment is on mainnet yet, so the commitment path runs on regtest chains mined in the tests. Those tests cover recording, timely and untimely eras, replacement by a lower block, wrong genesis, era, hash and segment header, too few confirmations, a commitment on a branch that lost a reorganization, and the 64-byte case.
+- **Not done:**
+  - The relayer reward: an account named in an unsigned call can be front-run.
+  - The relayer itself.
+  - Header pruning: about 150 bytes per header, 8 MB a year.
+  - Benchmarked weights.
+  - Revisiting a timestamp whose Bitcoin block is later reorganized away.
+
+## 8. When the AIPs go to the forum
 
 After PoC-1 (done) and PoC-2 have produced data. The AIP drafts are edited in this repository's `aip/` directory only, so that there is one source.
 
@@ -198,7 +228,7 @@ After PoC-1 (done) and PoC-2 have produced data. The AIP drafts are edited in th
 - **六个 PoC**：
   - PoC-1：AIP-3/6 核心（库级），已完成；
   - PoC-2：开发链上的数据段完整生命周期，下一步；
-  - PoC-3：用 drand 加比特币锚点替换 PoT，先做影子模式，再做替换分支；**影子模式已完成**：真实数据验证了 Δ = 4 h 和 S 的取值，并据此在 AIP-2 中加入锚点确认数 k = 3、slot 从激活时刻起算；
+  - PoC-3：用 drand 加比特币锚点替换 PoT，先做影子模式，再做替换分支；**影子模式已完成**：真实数据验证了 Δ = 4 h 和 S 的取值，并据此在 AIP-2 中加入锚点确认数 k = 3、slot 从激活时刻起算；替换分支已开始：**`pallet-bitcoin-timestamps` 已完成**（运行时内的比特币区块头中继与时间戳提交），用跨难度调整边界的真实区块头和真实 Merkle 证明测试；
   - PoC-4：AIP-7 抽样；
   - PoC-5：最小版 Data Domain；
   - PoC-6：AIP-5 的比特币侧，WE 用模拟。
