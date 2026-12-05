@@ -9,6 +9,7 @@ AIP-2 replaces proof of time with drand quicknet challenges, Bitcoin anchors, an
 | `drand_live.py`, `drand_live_report.py` | drand availability, relay latency, relay agreement, and the margin AIP-2's slot mapping leaves before a slot needs its round | 4 relays polled every 0.25 s for 60 minutes (`data/drand_live.jsonl`) |
 | `btc_headers.py`, `anchor_replay.py` | the anchor rule `anchor(r) = lowest h with MTP(h) > T(r) − Δ`, replayed for every drand round: anchor depth, colluding lookahead, rounds that would wait | 8,745 real Bitcoin headers, heights 970,171–978,915, 60.2 days (`data/btc_headers_60d.json`, from mempool.space) |
 | `timestamp_timeliness.py` | whether each era's Bitcoin timestamp can be included in time: Bitcoin blocks that arrive after posting and still satisfy `MTP ≤ T + S` | same headers |
+| `btc_reorg_rates.md` | how often Bitcoin reorganizes by depth, to set `k`: stale-block rates since 2012, documented depth-2 reorganizations, deep forks with special causes, and the probability that an anchor used at `k` confirmations is replaced | bitcoin-data/stale-blocks (to height 977,329), papers, incident reports |
 | `pot_slot_drift.py`, `slot_drift_report.py` | how today's PoT slots relate to wall-clock time, and the offset AIP-2's wall-clock slots would introduce | 124 mainnet samples of the slot (Subspace pre-digest) and `Timestamp.Now`, blocks 1 to 10,708,888 (`data/pot_slots.json`) |
 
 ```bash
