@@ -7,6 +7,7 @@
 //! [`audited`](crate::auditing)/[`proven`](crate::proving) using other modules of this crate.
 
 use crate::FarmerProtocolInfo;
+use crate::data_slots::{DataPieceSource, DataSlotsOptions, record_metadata_pos_seed};
 use crate::sector::{
     EncodedChunksUsed, RawSector, RecordMetadata, SectorContentsMap, SectorMetadata,
     SectorMetadataChecksummed, sector_record_chunks_size, sector_record_metadata_size, sector_size,
@@ -27,7 +28,7 @@ use std::time::Duration;
 use subspace_core_primitives::hashes::{Blake3Hash, blake3_hash, blake3_hash_parallel};
 use subspace_core_primitives::pieces::{Piece, PieceIndex, PieceOffset, Record};
 use subspace_core_primitives::pos::PosSeed;
-use subspace_core_primitives::sectors::{SBucket, SectorId, SectorIndex};
+use subspace_core_primitives::sectors::{EMPTY_DATA_SLOT_VERSION, SBucket, SectorId, SectorIndex};
 use subspace_core_primitives::segments::HistorySize;
 use subspace_core_primitives::{PublicKey, ScalarBytes};
 use subspace_data_retrieval::piece_getter::PieceGetter;
@@ -48,7 +49,10 @@ pub struct PlottedSector {
     pub sector_index: SectorIndex,
     /// Sector metadata
     pub sector_metadata: SectorMetadataChecksummed,
-    /// Indexes of pieces that were plotted
+    /// Indexes of pieces that were plotted.
+    ///
+    /// PoC-2: history slots only, indexed by offset (`piece_indexes.len() == min(H,
+    /// pieces_in_sector)`); data slots hold no history piece.
     pub piece_indexes: Vec<PieceIndex>,
 }
 
@@ -137,6 +141,31 @@ where
     RE: RecordsEncoder,
     PG: PieceGetter + Send + Sync,
 {
+    // PoC-2: no data slots (`H = M`), as today
+    let history_slots = options.farmer_protocol_info.max_pieces_in_sector;
+    plot_sector_with_data_slots(
+        options,
+        DataSlotsOptions {
+            history_slots,
+            version: EMPTY_DATA_SLOT_VERSION,
+            data_piece_source: &(),
+        },
+    )
+    .await
+}
+
+/// PoC-2 (AIP-3 Section 5): [`plot_sector`] with the `φ` split. History slots (offsets below
+/// `data_slots.history_slots`) are drawn over `H`; data slots are filled from
+/// `data_slots.data_piece_source` at `data_slots.version`, or left empty (AIP-6 Section 5.6).
+pub async fn plot_sector_with_data_slots<RE, PG, DS>(
+    options: PlotSectorOptions<'_, RE, PG>,
+    data_slots: DataSlotsOptions<'_, DS>,
+) -> Result<PlottedSector, PlottingError>
+where
+    RE: RecordsEncoder,
+    PG: PieceGetter + Send + Sync,
+    DS: DataPieceSource,
+{
     let PlotSectorOptions {
         public_key,
         sector_index,
@@ -157,15 +186,18 @@ where
         None => None,
     };
 
-    let download_sector_fut = download_sector(DownloadSectorOptions {
-        public_key,
-        sector_index,
-        piece_getter,
-        farmer_protocol_info,
-        kzg,
-        erasure_coding,
-        pieces_in_sector,
-    });
+    let download_sector_fut = download_sector_with_data_slots(
+        DownloadSectorOptions {
+            public_key,
+            sector_index,
+            piece_getter,
+            farmer_protocol_info,
+            kzg,
+            erasure_coding,
+            pieces_in_sector,
+        },
+        data_slots,
+    );
 
     let _encoding_permit = match encoding_semaphore {
         Some(encoding_semaphore) => Some(encoding_semaphore.acquire().await),
@@ -197,6 +229,8 @@ pub struct DownloadedSector {
     piece_indices: Vec<PieceIndex>,
     raw_sector: RawSector,
     history_size: HistorySize,
+    // PoC-2: `H`; records at offsets from `H` up are data slots
+    history_slots: u16,
 }
 
 /// Options for sector downloading
@@ -228,6 +262,39 @@ pub async fn download_sector<PG>(
 where
     PG: PieceGetter + Send + Sync,
 {
+    // PoC-2: no data slots (`H = M`), as today
+    let history_slots = options.farmer_protocol_info.max_pieces_in_sector;
+    download_sector_with_data_slots(
+        options,
+        DataSlotsOptions {
+            history_slots,
+            version: EMPTY_DATA_SLOT_VERSION,
+            data_piece_source: &(),
+        },
+    )
+    .await
+}
+
+/// PoC-2 (AIP-3 Section 5): [`download_sector`] with the `φ` split.
+///
+/// History pieces fill offsets below `H` and are drawn with `derive_piece_index` over `H`, so the
+/// recent-history share stays within history slots. Each data slot gets the piece
+/// `data_slots.data_piece_source` returns for it at `data_slots.version`, with that version in its
+/// record metadata; without a piece (or at `EMPTY_DATA_SLOT_VERSION`) it is left empty: a zero
+/// record with version `EMPTY_DATA_SLOT_VERSION` (AIP-6 Section 5.6).
+pub async fn download_sector_with_data_slots<PG, DS>(
+    options: DownloadSectorOptions<'_, PG>,
+    data_slots: DataSlotsOptions<'_, DS>,
+) -> Result<DownloadedSector, PlottingError>
+where
+    PG: PieceGetter + Send + Sync,
+    DS: DataPieceSource,
+{
+    let DataSlotsOptions {
+        history_slots,
+        version,
+        data_piece_source,
+    } = data_slots;
     let DownloadSectorOptions {
         public_key,
         sector_index,
@@ -244,13 +311,14 @@ where
         farmer_protocol_info.history_size,
     );
 
+    // PoC-2: history pieces over the history slots only (AIP-3 Section 5)
     let piece_indices = (PieceOffset::ZERO..)
-        .take(pieces_in_sector.into())
+        .take(pieces_in_sector.min(history_slots).into())
         .map(|piece_offset| {
             sector_id.derive_piece_index(
                 piece_offset,
                 farmer_protocol_info.history_size,
-                farmer_protocol_info.max_pieces_in_sector,
+                history_slots,
                 farmer_protocol_info.recent_segments,
                 farmer_protocol_info.recent_history_fraction,
             )
@@ -305,6 +373,55 @@ where
         )
         .await?;
 
+        // Releases the borrows of history records
+        drop(pieces_to_download);
+
+        // PoC-2: data slots, at the current version or empty (AIP-6 Section 5.6)
+        let first_data_slot = piece_indices.len();
+        let data_pieces = futures::future::join_all(
+            (PieceOffset::ZERO..)
+                .take(pieces_in_sector.into())
+                .skip(first_data_slot)
+                .map(|piece_offset| async move {
+                    if version == EMPTY_DATA_SLOT_VERSION {
+                        None
+                    } else {
+                        data_piece_source
+                            .data_piece(&sector_id, piece_offset, version)
+                            .await
+                    }
+                }),
+        )
+        .await;
+        for ((record, metadata), maybe_piece) in raw_sector
+            .records
+            .iter_mut()
+            .zip(&mut raw_sector.metadata)
+            .skip(first_data_slot)
+            .zip(data_pieces)
+        {
+            match maybe_piece {
+                Some(piece) => {
+                    record
+                        .as_flattened_mut()
+                        .copy_from_slice(piece.record().as_flattened());
+                    *metadata = RecordMetadata {
+                        commitment: *piece.commitment(),
+                        witness: *piece.witness(),
+                        piece_checksum: blake3_hash(piece.as_ref()),
+                        version,
+                    };
+                }
+                None => {
+                    record.as_flattened_mut().fill(0);
+                    *metadata = RecordMetadata {
+                        version: EMPTY_DATA_SLOT_VERSION,
+                        ..RecordMetadata::default()
+                    };
+                }
+            }
+        }
+
         raw_sector
     };
 
@@ -313,6 +430,7 @@ where
         piece_indices,
         raw_sector,
         history_size: farmer_protocol_info.history_size,
+        history_slots,
     })
 }
 
@@ -325,6 +443,33 @@ pub trait RecordsEncoder {
         records: &mut [Record],
         abort_early: &AtomicBool,
     ) -> anyhow::Result<SectorContentsMap>;
+
+    /// PoC-2: encode records with one proof-of-space seed per record (AIP-3 Section 6). `None`
+    /// marks an empty data slot: its zero record is left unencoded (no chunk used), so the
+    /// s-bucket layout is unchanged (AIP-6 Section 5.6).
+    ///
+    /// The default implementation supports only today's per-offset seeds and fails otherwise, so
+    /// an encoder without data-slot support (e.g. the GPU one) cannot plot data slots wrongly.
+    fn encode_records_with_seeds(
+        &mut self,
+        sector_id: &SectorId,
+        records: &mut [Record],
+        pos_seeds: &[Option<PosSeed>],
+        abort_early: &AtomicBool,
+    ) -> anyhow::Result<SectorContentsMap> {
+        let per_offset = pos_seeds.len() == records.len()
+            && (PieceOffset::ZERO..)
+                .zip(pos_seeds)
+                .all(|(piece_offset, pos_seed)| {
+                    *pos_seed == Some(sector_id.derive_evaluation_seed(piece_offset))
+                });
+        if !per_offset {
+            return Err(anyhow::anyhow!(
+                "This records encoder does not support data slots (PoC-2)"
+            ));
+        }
+        self.encode_records(sector_id, records, abort_early)
+    }
 }
 
 /// CPU implementation of [`RecordsEncoder`]
@@ -348,6 +493,29 @@ where
         records: &mut [Record],
         abort_early: &AtomicBool,
     ) -> anyhow::Result<SectorContentsMap> {
+        let pos_seeds = (PieceOffset::ZERO..)
+            .take(records.len())
+            .map(|piece_offset| Some(sector_id.derive_evaluation_seed(piece_offset)))
+            .collect::<Vec<_>>();
+        self.encode_records_with_seeds(sector_id, records, &pos_seeds, abort_early)
+    }
+
+    // PoC-2: per-record seeds; `None` (empty data slot) is not encoded
+    fn encode_records_with_seeds(
+        &mut self,
+        _sector_id: &SectorId,
+        records: &mut [Record],
+        pos_seeds: &[Option<PosSeed>],
+        abort_early: &AtomicBool,
+    ) -> anyhow::Result<SectorContentsMap> {
+        if pos_seeds.len() != records.len() {
+            return Err(anyhow::anyhow!(
+                "{} seeds for {} records",
+                pos_seeds.len(),
+                records.len()
+            ));
+        }
+
         if self.erasure_coding.max_shards() < Record::NUM_S_BUCKETS {
             return Err(anyhow::anyhow!(
                 "Invalid erasure coding instance: {} shards needed, {} supported",
@@ -372,7 +540,8 @@ where
             let erasure_coding = self.erasure_coding;
 
             let iter = Mutex::new(
-                (PieceOffset::ZERO..)
+                pos_seeds
+                    .iter()
                     .zip(records.iter_mut())
                     .zip(sector_contents_map.iter_record_bitfields_mut()),
             );
@@ -388,15 +557,20 @@ where
 
                             // This instead of `while` above because otherwise mutex will be held
                             // for the duration of the loop and will limit concurrency to 1 record
-                            let Some(((piece_offset, record), encoded_chunks_used)) =
+                            let Some(((pos_seed, record), encoded_chunks_used)) =
                                 iter.lock().next()
                             else {
                                 return;
                             };
-                            let pos_seed = sector_id.derive_evaluation_seed(piece_offset);
+                            // PoC-2: an empty data slot stays a zero record with no encoded
+                            // chunk (AIP-6 Section 5.6)
+                            let Some(pos_seed) = pos_seed else {
+                                record.as_flattened_mut().fill(0);
+                                continue;
+                            };
 
                             record_encoding::<PosTable>(
-                                &pos_seed,
+                                pos_seed,
                                 record,
                                 encoded_chunks_used,
                                 table_generator,
@@ -479,6 +653,7 @@ where
         piece_indices,
         mut raw_sector,
         history_size,
+        history_slots,
     } = downloaded_sector;
     let EncodeSectorOptions {
         sector_index,
@@ -490,9 +665,25 @@ where
         "Raw sector can only be created in this crate and it is always done correctly; qed",
     );
 
-    let sector_contents_map = records_encoder
-        .encode_records(&sector_id, &mut raw_sector.records, abort_early)
-        .map_err(|error| PlottingError::RecordsEncoderError { error })?;
+    // PoC-2: without data slots, encode as today; otherwise each record's seed follows from its
+    // slot and metadata (AIP-3 Section 6)
+    let sector_contents_map = if usize::from(history_slots) >= raw_sector.records.len() {
+        records_encoder.encode_records(&sector_id, &mut raw_sector.records, abort_early)
+    } else {
+        let pos_seeds = (PieceOffset::ZERO..)
+            .zip(&raw_sector.metadata)
+            .map(|(piece_offset, record_metadata)| {
+                record_metadata_pos_seed(&sector_id, piece_offset, history_slots, record_metadata)
+            })
+            .collect::<Vec<_>>();
+        records_encoder.encode_records_with_seeds(
+            &sector_id,
+            &mut raw_sector.records,
+            &pos_seeds,
+            abort_early,
+        )
+    }
+    .map_err(|error| PlottingError::RecordsEncoderError { error })?;
 
     let sector_metadata = SectorMetadataChecksummed::from(SectorMetadata {
         sector_index,
