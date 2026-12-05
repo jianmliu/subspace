@@ -1,6 +1,6 @@
 # AIP-1 revision notes: response to feedback (draft for the forum thread)
 
-**Status:** draft reply for [AIP-1: Proposal to Distribute Voting Rewards based on Staking](https://forum.autonomys.xyz/t/aip-1-proposal-to-distribute-voting-rewards-based-on-staking/5005), to be posted by the author · **Date:** 2026-12-05 · **Analysis:** [`analysis/aip1_sim/`](./aip-1-sim/)
+**Status:** draft reply for [AIP-1: Proposal to Distribute Voting Rewards based on Staking](https://forum.autonomys.xyz/t/aip-1-proposal-to-distribute-voting-rewards-based-on-staking/5005), to be posted by the author · **Date:** 2026-12-05 · **Analysis:** [`aip-1-sim/`](./aip-1-sim/)
 
 Everything between the two rules below is meant to be pasted as one forum post. Forum handles are written as plain names; add @-mentions when posting if wanted. A Chinese summary for a separate post follows it.
 
@@ -22,7 +22,7 @@ In an earlier reply I called this a "hybrid system of both PoW and PoS". That wo
 
 ### 2. Where the extra rewards come from
 
-AIP-1 creates no new issuance, needs no treasury transfer, and does not reduce block rewards. It **redistributes the existing vote reward pool among the voters of the same block**: stakers' extra income is paid by unstaked voters in the same blocks.
+AIP-1 creates no new issuance, needs no treasury transfer, and does not reduce block rewards. It **redistributes the existing vote reward pool among the voters of the same era**: stakers' extra income is paid by unstaked voters in the same era.
 
 The pool is large. From a sample of 2,000 mainnet blocks (every 50th block over one week, 10,599,673 to 10,699,623):
 
@@ -41,18 +41,19 @@ The analysis found two problems in the PoC, and I want to state them plainly:
 
 ### 4. The v0.2 rule
 
-Each block's vote pool is split in two parts:
+Each era's vote reward pool (after the existing 10% `ProposerTaxOnVotes`, which stays unchanged per vote) is split in two parts across all `n_E` votes included in the era:
 
 ```text
-reward of a vote by address a = pool × ( α / n  +  (1 − α) × w(a) / Σ w )
-w(a) = 0                          if stake(a) < MIN_VOTING_BALANCE
-w(a) = min( stake(a) / V(a), k )  otherwise
+reward of a vote with plot key p = pool_E × ( α / n_E  +  (1 − α) × w(p) / Σ_E w )
+w(p) = 0                             if stake(a(p)) < MIN_VOTING_BALANCE
+w(p) = min( stake(a(p)) / V(p), k )  otherwise
 ```
 
-where `n` is the number of votes in the block, `V(a)` is the number of votes address `a` received over the last `N` blocks (an on-chain estimate of the storage behind `a`), and `k` is the maximum stake per vote that counts. If no voter in the block has weight, the whole pool is split equally.
+where `a(p)` is the staking account registered for plot public key `p`, `V(p) = max(EMA_N(votes of p), V_min)` is an exponential moving average of the consensus votes earned by plots bound to `a(p)` over a multi-week window `N` (an on-chain estimate of the storage behind `a(p)`, with a small floor `V_min` for cold start), and `k` is the maximum stake per vote that counts. If no voter in the era has weight (`Σ_E w = 0`), the whole pool is split equally.
 
-- **Base share `α`.** Every vote keeps at least `α / n` of the pool, so unstaked farmers keep most of their income, and nothing goes unpaid. **`α = 1` reproduces today's rewards exactly**; that is governance's off switch.
-- **Stake per vote, capped.** Because the weight is stake *per vote*, two farmers who stake the same amount per terabyte get the same weight per vote, whatever their size. Splitting stake across many addresses gains nothing, since each address's density follows its own votes, and pooling stake gains nothing beyond the cap `k`.
+- **Base share `α`.** Every vote keeps at least `α / n_E` of the pool, so unstaked farmers keep most of their income, and nothing goes unpaid. **`α = 1` reproduces today's rewards exactly**; that is governance's off switch.
+- **Era-level pooling prevents vote censorship.** Normalising `Σ w` within a single block would give a staked block proposer a reason to drop rival staked votes whenever the block also held two or more unstaked votes (at `α = 0.8`, keeping their `(1 − α)` share beats the 10% proposer tax). Settling over the era of 2,016 blocks removes that conflict: including any valid vote always pays the proposer its full 10% tax without diluting its own votes in that block.
+- **Stake per vote, keyed to plots and smoothed.** Because the weight is stake *per vote*, two farmers who stake the same amount per terabyte get the same weight per vote, whatever their size. Binding `V` to registered plot public keys prevents routing extra votes from the same plot to an unstaked `reward_address` to keep `V` artificially low, and smoothing over a multi-week EMA prevents integer discreteness (`V ≥ 1` on a lucky vote) from overcharging small solo farmers. Splitting stake across addresses gains nothing, and pooling stake gains nothing beyond the cap `k`.
 
 ### 5. Economic analysis (preliminary)
 
@@ -68,18 +69,18 @@ Simulated on the sampled blocks, with space shares estimated from each reward ad
 
 - With `α = 0.8`, unstaked farmers keep at least about 80% of today's vote income, at most 6–12% of the pool moves, and concentration stays at the level of the space distribution.
 - The stakers' extra return is a transfer, and it falls as the staked share of space rises (at `α = 0.8`: 162%/yr when stakers hold 7% of the space, 27% at 42%, 8% at 71%). Participation should settle where this return meets the cost of holding AI3.
-- The sample also shows how concentrated payouts already are: 65 reward addresses in a week, the largest receiving 43% of solutions and the top ten 88%. A reward address can be a pool, and small farmers are under-sampled in one week; both are limitations of this first analysis.
+- The sample also shows how concentrated payouts already are: 65 reward addresses in a week, the largest receiving 43% of solutions and the top ten 88%. A reward address can be a pool, and small farmers are under-sampled in one week; both are limitations of this first analysis. The first script (`sim.py`) models expected vote rates `E[V]` and block-by-block pooling, which closely approximates era-level pooling in steady state.
 
-Next, before any vote: a longer sample, parameter sweeps for `α`, `k`, `N` and `MIN`, and behavioural scenarios in which farmers choose whether to stake.
+Next, before any vote: a longer sample, parameter sweeps for `α`, `k`, `N`, `V_min` and `MIN`, discrete EMA simulations for small farmers, and behavioural scenarios in which farmers choose whether to stake.
 
 ### 6. Flash staking and timing games
 
 "One block feels extremely short" is right. v0.2 adds:
 
 1. **Activation delay.** New stake counts toward `w` only after it has been held for `D` blocks (proposed: one era, 2,016 blocks, about 3.4 hours). Lowering stake takes effect immediately and funds are released at once, so "unstaking SHALL be allowed at any time" with "no penalties" still holds.
-2. **Vesting of vote rewards.** Vote rewards vest over `W` blocks (proposed: 100, the archiving depth) before they become spendable.
+2. **Vesting of vote rewards.** Vote rewards vest over `W` blocks (proposed: 100, the archiving depth) after era settlement before they become spendable.
 
-Vesting also gives a fair answer to equivocation. Subspace removed plot-identity bans in [PR #3072](https://github.com/autonomys/subspace/pull/3072) because they punished honest but careless farmers far more than attackers ([forum thread](https://forum.autonomys.xyz/t/farmer-equivocation-is-problematic/3063)); delayed rewards were proposed there but never built. With vesting, evidence of equivocation (two different blocks or votes from the same solution) forfeits only the **unvested reward of that solution**: never the stake, never the plot.
+Vesting also gives a fair answer to equivocation. Subspace removed plot-identity bans in [PR #3072](https://github.com/autonomys/subspace/pull/3072) because they punished honest but careless farmers far more than attackers ([forum thread](https://forum.autonomys.xyz/t/farmer-equivocation-is-problematic/3063)); delayed rewards were proposed there but never built. With vesting, evidence of equivocation (two different blocks or votes from the same solution) forfeits only the **unvested voter reward of that solution** (leaving the block proposer's 10% tax untouched): never the stake, never the plot.
 
 ### 7. Decentralisation and the "free and fair" ethos
 
@@ -90,21 +91,22 @@ Vesting also gives a fair answer to equivocation. Subspace removed plot-identity
 ### 8. Testing and audit
 
 - The PoC adds unit tests to `pallet-voting-stake`, `pallet-rewards` and `pallet-subspace`; it is not audit-ready.
-- Next: implement v0.2; add property tests (rewards sum to the pool, `α = 1` reproduces today's rewards exactly, nothing goes unpaid when no voter has stake, weight never exceeds `k`); run on a testnet; then request an audit. AIP-1 requires a runtime upgrade.
+- Next: implement v0.2; add property tests (rewards sum to the pool, `α = 1` reproduces today's rewards exactly, nothing goes unpaid when no voter has stake, weight never exceeds `k`, including a vote never lowers the proposer's reward); run on a testnet; then request an audit. AIP-1 requires a runtime upgrade.
 
 ### 9. Changes in v0.2, summarised
 
 | Item | v0.1 / PoC | v0.2 |
 |---|---|---|
 | Framing | "hybrid PoW and PoS" | stake-weighted division of storage-earned vote rewards; consensus unchanged |
-| Unstaked voters | receive nothing when anyone in the block stakes | keep the base share `α / n` |
+| Pooling scope | per block (gives staked proposers an incentive to censor rival staked votes) | per era of 2,016 blocks (including a vote always pays full proposer tax) |
+| Unstaked voters | receive nothing when anyone in the block stakes | keep the base share `α / n_E` |
 | No voter staked | nothing paid | equal split, as today |
-| Weight | `min(stake, MAX)` (PoC: no cap) | `min(stake / V(a), k)`, stake per vote |
+| Weight | `min(stake, MAX)` (PoC: no cap) | `min(stake / V(p), k)`, stake per vote keyed to plot public key via multi-week EMA |
 | Off switch | stated as `MIN = MAX = 0` (does not work) | `α = 1` |
 | Stake activation | 1 block recommended | after `D` blocks (one era proposed) |
 | Unstaking | any time, no penalty | unchanged |
-| Rewards | paid at once | vest over `W` blocks; equivocation forfeits that solution's unvested reward |
-| Funding | not stated | no new issuance; redistribution within each block's vote pool |
+| Rewards | paid at once | vest over `W` blocks; equivocation forfeits that solution's unvested voter reward |
+| Funding | not stated | no new issuance; redistribution within each era's vote pool |
 | Economics | open | preliminary analysis on mainnet data (section 5); fuller analysis before any vote |
 
 Feedback on `α`, `k`, `N`, `D` and `W` is especially welcome.
@@ -115,13 +117,16 @@ Feedback on `α`, `k`, `N`, `D` and `W` is especially welcome.
 
 **AIP-1 v0.2：对反馈的回应，附主网数据的经济分析**
 
-1. **定位**：AIP-1 只改变每个区块的共识投票奖励如何分配，不改变共识安全、出块奖励和谁能挖矿。质押只决定份额，不罚没，可随时取回。之前“PoW + PoS 混合”的说法不准确。这里的“投票”是共识投票，与治理投票无关。
-2. **奖励从哪来**：不增发、不动国库、不减少出块奖励，在同一区块的投票者之间重新分配：质押者多拿的部分来自同块未质押的投票者。主网抽样 2,000 个区块（一周内每 50 块取 1 块）：每票 0.3815 AI3，平均每块 9.93 票，**投票者拿到 farmer 奖励的 82%**。
+1. **定位**：AIP-1 只改变共识投票奖励如何分配，不改变共识安全、出块奖励和谁能挖矿。质押只决定份额，不罚没，可随时取回。之前“PoW + PoS 混合”的说法不准确。这里的“投票”是共识投票，与治理投票无关。
+2. **奖励从哪来**：不增发、不动国库、不减少出块奖励，在同一 era（2,016 个区块）的投票者之间重新分配：质押者多拿的部分来自同 era 未质押的投票者。主网抽样 2,000 个区块（一周内每 50 块取 1 块）：每票 0.3815 AI3，平均每块 9.93 票，**投票者拿到 farmer 奖励的 82%**。
 3. **对 PoC 的两点更正**：
    - 只要同块有人质押，未质押的投票者就一分拿不到；如果整块没人质押，投票奖励和出块者抽成都不发放。所以我之前说“min_stake = max_stake = 0 等同于现状”是错的，那样会完全不发投票奖励。
    - 权重按绝对质押额计算，等于按每 TB 偏向大户：30% 地址质押一年收入时，大质押者每 TB 收入可达小质押者的 59 倍。coca 的质疑对 PoC 是成立的。
-4. **v0.2 规则**：每票奖励 = 奖励池 × (α / n + (1 − α) × w / Σw)；w = min(质押 / 近 N 块所得票数, k)，即“每票质押额”并设上限。基础份额 α 保证未质押者的大部分收入，α = 1 时完全等同于现状（治理开关）；按“每票质押”计权，同样每 TB 质押的大小 farmer 每 TB 收入相同，拆分或集中质押都没有好处。
-5. **初步经济分析**：α = 0.8 时，未质押者保留约 80% 以上的投票收入，奖励池只移动 6–12%，没有未发放的奖励，收入集中度不高于空间分布。质押者的额外收益是转移支付，随质押空间占比上升而下降（质押者占 7% 空间时约 162%/年，42% 时 27%，71% 时 8%）。样本也显示发放已经高度集中：一周内只有 65 个奖励地址，最大者占 43%，前十占 88%（地址可能是矿池，小 farmer 在一周样本中代表不足）。投票前还将做更长样本、参数扫描和行为情景分析。
-6. **闪电质押**：新质押持有 D 个区块后才计入权重（建议一个 era）；减少质押立即生效、资金立即释放。投票奖励锁定 W 个区块（建议 100）后发放；锁定期内出现同一解重复签名的证据，只没收该解未发放的奖励，不动质押、不动绘图。
+4. **v0.2 规则**：按每个 era 汇总结算，每票奖励 = era 奖励池 × (α / n_E + (1 − α) × w / Σ_E w)；w = min(质押 / V(p), k)，其中 V(p) 是绑定该质押账户的绘图公钥在多周窗口 N 上的得票指数移动均值（设冷启动下限 V_min）。
+   - 基础份额 α 保证未质押者的大部分收入，α = 1 时完全等同于现状（治理开关）；
+   - 按 era 而非单块分池，消除了持有质押票的出块者审查丢弃他人质押票的动机（打包任何有效投票都稳拿 10% 抽成，不稀释本块收益）；
+   - 按绑定绘图公钥的“平滑每票质押”计权，既防止把多余选票分流到未质押地址刷高密度，又避免小矿工因离散中票（V ≥ 1）被高估空间，大小 farmer 每 TB 质押相同时每 TB 收入一致。
+5. **初步经济分析**：α = 0.8 时，未质押者保留约 80% 以上的投票收入，奖励池只移动 6–12%，没有未发放的奖励，收入集中度不高于空间分布。质押者的额外收益是转移支付，随质押空间占比上升而下降（质押者占 7% 空间时约 162%/年，42% 时 27%，71% 时 8%）。样本也显示发放已经高度集中：一周内只有 65 个奖励地址，最大者占 43%，前十占 88%（地址可能是矿池，小 farmer 在一周样本中代表不足）。投票前还将做更长样本、离散 EMA 模拟、参数扫描和行为情景分析。
+6. **闪电质押**：新质押持有 D 个区块后才计入权重（建议一个 era）；减少质押立即生效、资金立即释放。投票奖励在结算后锁定 W 个区块（建议 100）发放；锁定期内出现同一解重复签名的证据，只没收该解未发放的投票者奖励（不影响出块者 10% 抽成），不动质押、不动绘图。
 7. **去中心化**：可选、有上限、可由治理以 α = 1 关闭。
 8. **测试与审计**：PoC 附有单元测试，尚未达到审计标准；下一步实现 v0.2、加属性测试、上测试网、申请审计。需要 runtime 升级。

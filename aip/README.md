@@ -10,7 +10,7 @@ Start with the [series overview](./aip-series-overview.md): the main line (AIP-2
 | 2 | [Beacon challenges: replacing proof of time with drand and Bitcoin timestamps](./aip-2-beacon-challenges-draft.md) | — | [`aip-2-analysis`](./aip-2-analysis/) |
 | 3 | [Retention predicates: deletion conditions fixed at write time](./aip-3-retention-predicates-draft.md) | — | |
 | 4 | [Data Domain: stake-secured off-chain storage with CRUD](./aip-4-data-domain-draft.md) | — | |
-| 5 | [Native BTC stake for Data Domain operators, slashed by witness encryption](./aip-5-btc-stake-we-slashing-draft.md) | 3, 4, verifiable WE; 2 only for the Autonomys slashing path | |
+| 5 | [Native BTC stake for Data Domain operators, slashed by witness encryption](./aip-5-btc-stake-we-slashing-draft.md) | 3, 4, 6 (`Plotted`), verifiable WE; 2 only for the Autonomys slashing path (bounded MVP: 4 + Bitcoin path + `Burn`) | |
 | 6 | [Blob ingestion and data availability for data segments](./aip-6-blob-ingestion-availability-draft.md) | 3 (stage 1 also 4) | |
 | 7 | [Data availability sampling for data segments](./aip-7-data-availability-sampling-draft.md) | 6 | |
 

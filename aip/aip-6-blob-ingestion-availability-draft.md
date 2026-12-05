@@ -36,7 +36,7 @@ Plotters never wait for unavailable pieces: a data slot whose piece cannot be fe
 ### 1. Blobs and bundles
 
 - **Blob.** A byte string written under one AIP-3 predicate instance `(predicate, object, owner_refund)`.
-- **Records.** The blob is split into source records of 1,015,808 bytes, the record payload of a Subspace piece, and the last is zero-padded.
+- **Records and canonical scalar chunks.** Arbitrary bytes are packed into 31-byte (`RawRecord::SIZE = 1,015,808` bytes = `32,768 × 31` bytes) chunks so every 32-byte chunk is a canonical BLS12-381 `Fr` scalar with a zero top byte, matching `subspace-archiving` (`RawRecord`). A writer submitting pre-formatted 32-byte scalar chunks directly MUST use canonical `Fr` elements (`< r`); non-canonical chunks cannot correspond to valid polynomial evaluations and make the blob unprovable. The last record is zero-padded.
 - **Segments.** Records fill data segments of 128 source records (124 MiB) each. The last segment is padded with zero records. AIP-3 forbids mixing predicate instances in a segment, so a blob occupies whole segments.
 - **Bundles.** Small writes waste most of a segment. Writers that share a predicate instance, for example through an aggregator that holds `OnRelease` rights, MAY combine their writes into one blob. Data below a few MiB without a natural predicate belongs in block history (`Never`) or in the Data Domain (AIP-4), not in data segments.
 - **Size limits.** A blob holds 1 to `B_max` segments. Larger objects are written as several blobs with the same predicate instance.
@@ -61,16 +61,16 @@ At the next archiving point after `close_blob`, the archiver builds one data seg
 
 - it extends the 128 source record commitments to 256 with `extend_commitments`, as for history segments;
 - it computes the segment commitment over the 256 record commitments, as for history segments;
-- it emits `SegmentHeader::V1 { kind: Data { retention, object, owner_refund }, … }` (AIP-3, Section 1), with status `Pending`.
+- it assigns the next contiguous `data_index` in the data-segment sequence (AIP-3, Section 1) and emits `SegmentHeader::V1 { kind: Data { retention, object, owner_refund }, data_index, … }`, with status `Pending`.
 
 No node needs the blob's bytes to archive it. Archiving is deterministic, and every node derives the same headers.
 
 ### 4. Publication
 
-- **The writer publishes the pieces.** After `close_blob`, the writer computes the 128 parity records by erasure coding across records, as the archiver does for history segments. It builds the 256 pieces of each segment (record, record commitment, record witness) and publishes them to the DSN under the data segment's piece indices.
+- **The writer publishes the pieces.** After `close_blob`, the writer computes the 128 parity records by erasure coding across records, as the archiver does for history segments. It builds the 256 pieces of each segment (record, record commitment, record witness) and publishes them to the DSN under the data segment's piece indices in the high-bit (`bit 63 = 1`) data `PieceIndex` namespace `(1 << 63) | (data_index * 256 + position)` (AIP-3, Section 1).
 - **Sample proofs (stage 2).** For a blob opened with `availability_stage = 2`, the writer also computes and publishes a proof set per record for sampling, as specified in AIP-7: FK20 multi-proofs of 16-cell groups, 192 KiB per record, kept only while the blob is `Pending`.
 - **Checking pieces.** Any node can check a piece against the segment header, as for history pieces today. Parity records that are inconsistent with the extended commitments fail this check.
-- **DSN caching.** Piece caches treat `Pending` and `Live` data pieces like history pieces. Caches drop pieces of hard-expired segments (AIP-3, Section 4).
+- **DSN caching.** Piece caches partition capacity between history pieces and data pieces (`Pending` bounded by `Q · T_live`, plus `Live`). Caches drop pieces of `Dropped`, `Demoted`, and hard-expired segments (AIP-3, Section 4).
 
 ### 5. Availability
 
@@ -95,8 +95,8 @@ Status is tracked per blob. Every segment of a blob shares its status. Predicate
 - `open_blob` with `availability_stage = 1` names a Data Domain object. The writer creates it in the Data Domain as a Sealed object with the same record commitments, so no re-encoding is needed (AIP-4, Section 8).
 - When the object is `Live` in the Data Domain, with `r` replicas each holding it and each having passed a retrieval challenge, the Data Domain sends a consensus-bound attestation naming the blob and the root of its record commitments.
 - The attestation is accepted once the domain's execution receipt is final on the consensus chain. The blob becomes `Live`.
-- **What it rests on.** Operators who attest to data they do not hold fail retrieval challenges and are slashed under AIP-4, or under AIP-5 for BTC stake. Withholding from the DSN while holding the data is caught by 5.4 and 5.5.
-- **The Data Domain's caps do not apply** to the attestation, because a blob's value at risk is the network's capacity, not an application's value. The writer pays the Data Domain lease until `Plotted`, after which the Data Domain object MAY be released.
+- **What it rests on.** Each attesting replica reserves the per-segment availability bond `b_avail` of AIP-4 Section 8 until `Plotted` (or `Dropped` / `Demoted`). Operators who attest to data they do not hold fail retrieval challenges and have that bond slashed under AIP-4 (or under AIP-5 for BTC stake). Withholding from the DSN while holding the data is caught by 5.4 and 5.5, which likewise slashes `b_avail`.
+- **Application value caps do not apply** to the attestation, because a blob's risk before `Plotted` is bounded per segment by `b_avail`, not by an application's value at risk. The writer pays the Data Domain lease until `Plotted`, after which the Data Domain object MAY be released.
 
 #### 5.3 Stage 2: sampling (AIP-7)
 
@@ -118,28 +118,28 @@ Status is tracked per blob. Every segment of a blob shares its status. Predicate
   | 100,000 | 46.1 | 0.72 |
   | 541,000 (64 TiB, AIP-3 capacity at `φ` = 0.5) | 8.5 | 0.13 |
 
-- **Ramp-up.** New data reaches average replication only as farmers refresh their data slots, within `L` versions (AIP-3, Section 5). The chain therefore compares hits against the replication expected for the blob's age.
+- **Ramp-up.** New data reaches average replication only as farmers refresh their data slots, within `L` versions (AIP-3, Section 5). The chain therefore compares hits against the cumulative expected data-slot hits `μ_hits` accrued over the eras since the blob became `Live`.
 - **Rule.** A blob is `Plotted` when both hold:
-  - the lower confidence bound (`1 − ε_P`) of its relative replication is at least `ρ_P`;
+  - the lower confidence bound (`1 − ε_P`) of its relative replication is at least `ρ_P`, evaluated in the `no_std` runtime by an exact integer/fixed-point Poisson-binomial bound (no floating-point arithmetic);
   - every segment of the blob has at least `h_seg` hits.
 
 #### 5.5 Deadline and demotion
 
 - **The deadline adapts to the evidence available.** Demotion requires evidence of under-replication, not merely missing evidence of replication:
   - At `T_min` after `Live`, and at every era thereafter, the chain tests the blob.
-  - If the **upper** confidence bound (`1 − ε_D`) of its relative replication is below `ρ_D`, or that of any one segment is, the blob is `Demoted`.
+  - If the **upper** confidence bound (`1 − ε_D`, computed by the same deterministic integer bound) of its relative replication is below `ρ_D`, or that of any one segment is, the blob is `Demoted`.
   - Otherwise it stays `Live` until it is `Plotted` or the next test.
 - **Why the upper bound.** Small blobs in a large live set collect evidence slowly: a 1-segment blob at 541,000 live segments sees 0.13 hits a day. Demoting on missing evidence would penalise honest writers of small blobs. Demoting only on positive evidence of under-replication does not.
 - **Segment-level test.** Withholding part of a segment, for example 129 of its 256 pieces so that it cannot be reconstructed, roughly halves its hit rate. The per-segment test catches this once a segment's expected hits reach about 20.
 - **Effects of demotion:**
   - the blob's segments leave the live set at the next version, counted against AIP-3's hard-expiry rate limit `x`;
   - the storage escrow is forfeited to the farmers' reward pool, and the replication charge is kept;
-  - in stage 1, the Data Domain records a failed availability duty against the attesting operators, which AIP-4 treats as a failed challenge.
+  - in stage 1, the Data Domain records a failed availability duty against the attesting operators, slashing their `b_avail` reservation as a failed challenge under AIP-4.
 
 #### 5.6 Plotting timeouts
 
 - **Bounded fetches.** A farmer filling a data slot fetches the piece from the DSN, reconstructing it from the segment if needed, for at most `T_fetch`.
-- **Empty slots.** If the fetch fails, the slot stays **empty**: no record is written, and the slot cannot win until the farmer refreshes it at a later version. The slot is not refilled from another segment, because a choice of replacement would let farmers grind which data they replicate.
+- **Empty slots.** If the fetch fails, the slot stays **empty**: to preserve the fixed per-offset layout of `SectorContentsMap` (`Record::NUM_S_BUCKETS` s-buckets across all `pieces_in_sector` offsets so later record replacement and s-bucket chunk offsets never shift), the farmer skips Table encoding for that offset, writes zero-filled dummy chunks, and records a sentinel version `v = EMPTY` (`u32::MAX`) in `RecordMetadata`. Solutions from `EMPTY` offsets are never generated (and are invalid on chain), so the slot cannot win until the farmer refreshes it at a later version. The slot is not refilled from another segment, because a choice of replacement would let farmers grind which data they replicate.
 - **Bounded loss.** A farmer loses only the empty slots' share of the sector's value, and only until the next refresh.
 
 ### 6. Quota and congestion price
@@ -254,18 +254,18 @@ A blob pays, at `open_blob`:
 
 - **定位**：AIP-3 定义了数据段，但没有规定数据怎么写进来、网络怎么确认它可用。AIP-6 补上这两件事。依赖 AIP-3；一期还依赖 AIP-4；二期见 AIP-7。不依赖 AIP-2 和 AIP-5。
 - **写入**：
-  - blob 是一段带保留谓词的字节，切成 1,015,808 字节的记录，每 128 条组成一个数据段，一个 blob 占用整数个数据段；
+  - blob 是一段带保留谓词的字节，按 `RawRecord` 规则每 31 字节装入一个规范 BLS12-381 `Fr` 标量 chunk（切成 1,015,808 字节的源记录），每 128 条组成一个数据段，一个 blob 占用整数个数据段；
   - 区块里只放源记录的 KZG 承诺（每段 6 KB，占数据量的 0.0047%），字节本身不上链；
-  - 归档器只用承诺就能扩展出校验承诺、生成段头；
-  - 写入者自己做纠删编码，把 256 个 piece 发布到 DSN；
+  - 归档器只用承诺就能扩展出校验承诺、按独立的 `data_index` 生成段头；
+  - 写入者自己做纠删编码，把 256 个 piece 发布到高位命名空间（`bit 63 = 1`）的 DSN 索引下（二期另附每条记录 192 KiB 的 16 格陪集 FK20 证明集，仅在 `Pending` 期间保留）；
   - 小数据应当打包成同一谓词的 bundle，或者放进区块历史或 Data Domain。
 - **可用性**（检测扣留与证明可恢复分开）：
-  - `Pending → Live` 负责检测扣留，验证方式可以替换：一期由 Data Domain 运营者证明；二期是在原生二维编码上抽样，已单独写成 AIP-7；
-  - `Live → Plotted` 负责证明可恢复：统计各 blob 的 piece 被 solution 命中的次数，相对复制度的置信下界达标、并且每个段都被命中过，才算 Plotted；承担价值的数据必须等到 Plotted；
-  - 降级只看证据：只有在置信上界显示复制度明显不足（ε = 10^-6）时才降级，所以诚实的小 blob 不会因为网络规模大、证据积累慢而被罚；被降级的 blob 移出活数据集合，存储押金被没收；
-  - 绘图者取不到 piece 时，等待不超过 10 分钟，该槽位就留空到下次刷新，不允许拿别的数据替代，以免 farmer 挑选复制哪些数据。
+  - `Pending → Live` 负责检测扣留，验证方式可以替换：一期由 Data Domain 运营者证明（参与背书的每个副本按段冻结固定可用性质押 `b_avail` 直至 `Plotted`）；二期是在原生二维编码上抽样，已单独写成 AIP-7；
+  - `Live → Plotted` 负责证明可恢复：在 `no_std` 运行时中用确定性整数置信界统计各 blob 的 piece 被 solution 命中的次数，相对复制度的置信下界达标、并且每个段都被命中过，才算 Plotted；承担价值的数据必须等到 Plotted；
+  - 降级只看证据：只有在置信上界显示复制度明显不足（ε = 10^-6）时才降级，所以诚实的小 blob 不会因为网络规模大、证据积累慢而被罚；被降级的 blob 移出活数据集合，存储押金被没收（一期同步罚没背书副本的 `b_avail`）；
+  - 绘图者取不到 piece 时，等待不超过 10 分钟；超时则跳过编码、写入全零占位 chunk 并在 `RecordMetadata` 标记哨兵版本 `v = EMPTY`（保持 `SectorContentsMap` 桶偏移布局不变），该槽位在下次刷新前无法中奖，也不允许拿别的数据替代，以免 farmer 挑选复制哪些数据。
 - **配额与拥堵价格**：
   - 写入要靠重绘，复制度 25 时 1 TiB 约需 5,400 万次编码，相当于现在全网 4–9 天的绘图量；
   - 每个 era 有写入配额 Q（建议每天 0.1 TiB，目标用量为一半，约占现在实际绘图量的 20–45%），复制费 E 再乘以按 EIP-1559 方式调整的系数 μ。
-- **费用**：存储押金 P（Dropped 时全额退还，Demoted 时没收）、复制费 μ·E、承诺占用的区块空间，一期另加 Data Domain 租约。
-- **待定**：抽样网络；Plotted 和降级的统计参数；段内部分扣留；Q 和 μ 的校准；取回激励；小数据打包。
+- **费用**：存储押金 P（Dropped 时全额退还，Demoted 时没收）、复制费 μ·E、承诺占用的区块空间，一期另加 Data Domain 租约；读取由读者在链下按 piece 付费。
+- **待定**：Plotted 和降级的统计参数；段内部分扣留；Q 和 μ 的校准；链下读取服务协议；小数据打包。
