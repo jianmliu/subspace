@@ -147,10 +147,14 @@ pub fn check_live_list_bounds(
 }
 
 /// Hard ceiling on the number of data segments on chain (`DataSlotsInfo::data_segment_count`)
-/// the farmer accepts from the node, far above any real chain: a larger count is a bad reply and
-/// is rejected, so that one reply cannot lift the bounds of [`check_live_list_bounds`] and of kept
-/// files
-pub const MAX_DATA_SEGMENT_COUNT: u64 = 1 << 40;
+/// the farmer accepts from the node: a larger count is a bad reply and is rejected, so that one
+/// reply cannot lift the bounds of [`check_live_list_bounds`] and of kept files.
+///
+/// It also bounds what a lying node can make the farmer allocate: a live-set tree has one 32-byte
+/// word per 256 indices up to the largest index, so `2^30` caps it at `2^22` words, 128 MiB. The
+/// 100x projection of the index space is about 86 million segments (about `2^27`), well below.
+/// (`2^40`, the earlier ceiling, allowed 128 GiB.)
+pub const MAX_DATA_SEGMENT_COUNT: u64 = 1 << 30;
 
 /// `data_segment_count` as reported by the node, if at most [`MAX_DATA_SEGMENT_COUNT`]
 pub fn checked_data_segment_count(data_segment_count: u64) -> anyhow::Result<u64> {
