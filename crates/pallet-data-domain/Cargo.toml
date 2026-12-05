@@ -1,0 +1,42 @@
+[package]
+name = "pallet-data-domain"
+version = "0.1.0"
+authors = ["Jianming Liu"]
+edition.workspace = true
+license = "0BSD"
+description = "PoC-5 for AIP-4: Data Domain control plane (storage operators, objects, assignment, caps, leases)"
+publish = false
+include = [
+    "/src",
+    "/Cargo.toml",
+]
+
+[dependencies]
+blake3.workspace = true
+frame-support.workspace = true
+frame-system.workspace = true
+parity-scale-codec = { workspace = true, features = ["derive", "max-encoded-len"] }
+scale-info = { workspace = true, features = ["derive"] }
+sp-core.workspace = true
+sp-runtime.workspace = true
+
+[dev-dependencies]
+pallet-balances = { workspace = true, features = ["std"] }
+sp-data-domain.path = "../sp-data-domain"
+sp-io = { workspace = true, features = ["std"] }
+subspace-runtime-primitives = { workspace = true, features = ["std"] }
+
+[features]
+default = ["std"]
+std = [
+    "blake3/std",
+    "frame-support/std",
+    "frame-system/std",
+    "parity-scale-codec/std",
+    "scale-info/std",
+    "sp-core/std",
+    "sp-runtime/std",
+]
+
+[lints]
+workspace = true

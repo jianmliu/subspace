@@ -9143,6 +9143,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "pallet-data-domain"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "frame-support",
+ "frame-system",
+ "pallet-balances",
+ "parity-scale-codec",
+ "scale-info",
+ "sp-core",
+ "sp-data-domain",
+ "sp-io",
+ "sp-runtime",
+ "subspace-runtime-primitives",
+]
+
+[[package]]
 name = "pallet-democracy"
 version = "50.0.0"
 source = "git+https://github.com/autonomys/polkadot-sdk?rev=c2ece7ab11f8245193c3fe4c398e192e096e5394#c2ece7ab11f8245193c3fe4c398e192e096e5394"
@@ -15626,6 +15643,21 @@ dependencies = [
  "serde-big-array",
  "static_assertions",
  "uint",
+]
+
+[[package]]
+name = "subspace-das"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "blst",
+ "kzg",
+ "rust-kzg-blst",
+ "subspace-core-primitives",
+ "subspace-data-segments",
+ "subspace-erasure-coding",
+ "subspace-kzg",
+ "subspace-verification",
 ]
 
 [[package]]

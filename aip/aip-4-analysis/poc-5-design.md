@@ -4,7 +4,7 @@
 |---|---|
 | **Covers** | [AIP-4](../aip-4-data-domain-draft.md): object registry and CRUD, replica assignment and caps, leases, retrieval challenges, publish challenges, repair and exit |
 | **Plan** | [implementation plan](../implementation-plan.md), PoC-5: "a standalone pallet first, without the domains framework", level L1, 6–8 person-weeks |
-| **Status** | Design, 2026-12-05. Step 1's cryptography built and measured (Section 10a) |
+| **Status** | Design, 2026-12-05. Step 1's cryptography and step 2's control plane built (Section 10a) |
 | **Code base** | this repository at `b5d40918c` |
 
 This document turns AIP-4 into a code-level plan for PoC-5. It fixes what the PoC answers and leaves out, the crates and their interfaces, the on-chain state machine, the operator and client software, the measurements, and the tests. It also lists the questions the PoC settles for AIP-4 and for the retrieval challenge scheme `aigg:storage:kzg-we-challenge:v1` (Section 9).
@@ -229,6 +229,8 @@ For the retrieval challenge scheme: its open issues 1 (`GT` serialization), 2 (r
 ## 10a. Step 1 results
 
 The cryptography of step 1 is in [`crates/sp-data-domain`](../../crates/sp-data-domain), with results in [`challenge_costs/`](./challenge_costs/). On one core: encapsulation 1.9 ms per constraint; the replica's opening at a fresh point 291 ms (a full 2^15-point MSM, which FHS24's 1 ms decapsulation figure excludes); answer check 0.2 µs; D1 0.85 ms; D2 1.3 ms per constraint; publish check 10.3 ms. Consequences, adopted in AIP-4 Section 5: `ℓ` = 1 by default, and protocol challenges by volume (one per GiB held per replica per era) rather than per object, since a replica's cost per challenge is fixed and one core answers about 42,000 per era. Still to do in step 1: `no_std` for the runtime, and test vectors.
+
+**Step 2, the control plane, is in [`crates/pallet-data-domain`](../../crates/pallet-data-domain)** (L0, mock runtime; not yet in the test runtime). Storage operators with bonds and independence profiles; objects with the commitments' Merkle root (equal to `sp-data-domain`'s); Mutable and Sealed kinds; assignment by free bond through a Fenwick tree in storage, never pairing a beneficial owner or a provider; per-replica reservations with `cap ≥ value_at_risk`; free-bond-only withdrawal; lazy lease settlement and refunds; Mutable updates that move the handle when the new version goes `Live`; cancellation after the ingestion window; exit and withdrawal. 13 tests cover the lifecycle, lease arithmetic, independence over 60 assignments with shared owners and providers, insufficient independent bond, sampling exactly proportional to free bond, and scale: `create` took 51 µs with 10 operators and no objects and 67 µs with 2,000 operators and 20,000 objects (native, test externalities), the difference being the tree's `log n`. Bonds and leases are held in the pallet's account rather than as balance holds, for simplicity. Objects go `Live` on receipts alone until step 3 adds ingestion challenges.
 
 ## 10. Work breakdown
 
