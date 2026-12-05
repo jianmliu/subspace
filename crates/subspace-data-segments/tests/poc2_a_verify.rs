@@ -426,3 +426,21 @@ fn data_slot_witness_empty_slot() {
         .unwrap();
     assert_eq!(target.live_index, 0);
 }
+
+/// PoC-2 A6: the node's RPC builds live-set proofs with `data_slots::live_set_proof`; they equal
+/// the farmer-side `LiveSet::proof`.
+#[test]
+fn live_set_proofs_agree_with_core_primitives() {
+    use subspace_core_primitives::data_slots::live_set_proof;
+    for len in 0..20u64 {
+        let live = LiveSet::new(1, (0..len).map(|i| DataSegmentIndex(i * 5 + 1)).collect());
+        assert_eq!(live.root(), live_set_root(&live.segments));
+        for index in 0..len {
+            assert_eq!(
+                Some(live.proof(index)),
+                live_set_proof(&live.segments, index)
+            );
+        }
+        assert_eq!(live_set_proof(&live.segments, len), None);
+    }
+}

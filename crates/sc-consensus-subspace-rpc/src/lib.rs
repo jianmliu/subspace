@@ -37,18 +37,22 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use subspace_archiving::archiver::NewArchivedSegment;
+use subspace_core_primitives::data_slots::live_set_proof;
 use subspace_core_primitives::hashes::Blake3Hash;
 use subspace_core_primitives::objects::GlobalObjectMapping;
 use subspace_core_primitives::pieces::{Piece, PieceIndex};
-use subspace_core_primitives::segments::{HistorySize, SegmentHeader, SegmentIndex};
-use subspace_core_primitives::solutions::Solution;
+use subspace_core_primitives::segments::{
+    DataSegmentIndex, HistorySize, SegmentHeader, SegmentIndex,
+};
+use subspace_core_primitives::solutions::{LiveSetProof, Solution};
 use subspace_core_primitives::{BlockHash, PublicKey, SlotNumber};
 use subspace_erasure_coding::ErasureCoding;
 use subspace_farmer_components::FarmerProtocolInfo;
 use subspace_kzg::Kzg;
 use subspace_networking::libp2p::Multiaddr;
 use subspace_rpc_primitives::{
-    FarmerAppInfo, MAX_SEGMENT_HEADERS_PER_REQUEST, ObjectMappingResponse, RewardSignatureResponse,
+    DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership,
+    MAX_SEGMENT_HEADERS_PER_REQUEST, ObjectMappingResponse, RewardSignatureResponse,
     RewardSigningInfo, SlotInfo, SolutionResponse,
 };
 use tracing::{debug, error, warn};
@@ -83,6 +87,33 @@ pub enum Error {
     /// Call to an unsafe RPC was denied.
     #[error(transparent)]
     UnsafeRpcCalled(#[from] UnsafeRpcError),
+}
+
+/// PoC-2: the data segment at `live_index` of live list `list` of `version`, with its proof.
+fn live_set_membership(
+    version: u32,
+    list: &[DataSegmentIndex],
+    live_index: u64,
+) -> Result<Option<LiveSetMembership>, Error> {
+    let Some(path) = live_set_proof(list, live_index) else {
+        return Ok(None);
+    };
+    let live_set_proof = LiveSetProof::try_from(path)
+        .map_err(|error| Error::StringError(format!("Live-set proof too deep: {error}")))?;
+    Ok(Some(LiveSetMembership {
+        version,
+        live_set_len: list.len() as u64,
+        live_index,
+        data_segment: list[live_index as usize],
+        live_set_proof,
+    }))
+}
+
+/// PoC-2: runtime API failures are logged and reported as an internal error, as
+/// `get_farmer_app_info` does.
+fn runtime_api_error(error: ApiError) -> Error {
+    error!("Failed to get data from runtime API: {}", error);
+    Error::StringError("Internal error".to_string())
 }
 
 impl From<Error> for ErrorObjectOwned {
@@ -172,6 +203,27 @@ pub trait SubspaceRpcApi {
         with_extensions,
     )]
     fn subscribe_filtered_object_mappings(&self, hashes: Vec<Blake3Hash>);
+
+    /// PoC-2: `H`, `M` and the active live-set version with its length, at the best block
+    #[method(name = "subspace_dataSlotsInfo")]
+    fn data_slots_info(&self) -> Result<DataSlotsInfo, Error>;
+
+    /// PoC-2: the live list of a live-set version, at the best block
+    #[method(name = "subspace_liveSet")]
+    fn live_set(&self, version: u32) -> Result<Option<Vec<DataSegmentIndex>>, Error>;
+
+    /// PoC-2: the data segment at `live_index` of a version's live list and its Merkle proof,
+    /// i.e. a data-slot witness without the version, at the best block
+    #[method(name = "subspace_liveSetMembership")]
+    fn live_set_membership(
+        &self,
+        version: u32,
+        live_index: u64,
+    ) -> Result<Option<LiveSetMembership>, Error>;
+
+    /// PoC-2: commitment and status of a data segment, at the best block
+    #[method(name = "subspace_dataSegment")]
+    fn data_segment(&self, index: DataSegmentIndex) -> Result<Option<DataSegmentState>, Error>;
 }
 
 #[derive(Default)]
@@ -337,7 +389,7 @@ where
         + Send
         + Sync
         + 'static,
-    Client::Api: ObjectsApi<Block>,
+    Client::Api: ObjectsApi<Block> + SubspaceApi<Block, PublicKey>,
     SO: SyncOracle + Send + Sync + Clone + 'static,
     AS: AuxStore + Send + Sync + 'static,
 {
@@ -826,6 +878,60 @@ where
         Ok(last_segment_headers)
     }
 
+    fn data_slots_info(&self) -> Result<DataSlotsInfo, Error> {
+        let best_hash = self.client.info().best_hash;
+        let runtime_api = self.client.runtime_api();
+        let info: Result<DataSlotsInfo, ApiError> = try {
+            let active_live_set_version = runtime_api.active_live_set_version(best_hash)?;
+            let active_live_set_len = match active_live_set_version {
+                Some(version) => runtime_api
+                    .live_set(best_hash, version)?
+                    .map(|list| list.len() as u64),
+                None => None,
+            };
+            DataSlotsInfo {
+                max_pieces_in_sector: runtime_api.max_pieces_in_sector(best_hash)?,
+                history_slots: runtime_api.history_slots(best_hash)?,
+                active_live_set_version,
+                active_live_set_len,
+            }
+        };
+        info.map_err(runtime_api_error)
+    }
+
+    fn live_set(&self, version: u32) -> Result<Option<Vec<DataSegmentIndex>>, Error> {
+        let best_hash = self.client.info().best_hash;
+        self.client
+            .runtime_api()
+            .live_set(best_hash, version)
+            .map_err(runtime_api_error)
+    }
+
+    fn live_set_membership(
+        &self,
+        version: u32,
+        live_index: u64,
+    ) -> Result<Option<LiveSetMembership>, Error> {
+        match self.live_set(version)? {
+            Some(list) => live_set_membership(version, &list, live_index),
+            None => Ok(None),
+        }
+    }
+
+    fn data_segment(&self, index: DataSegmentIndex) -> Result<Option<DataSegmentState>, Error> {
+        let best_hash = self.client.info().best_hash;
+        let state = self
+            .client
+            .runtime_api()
+            .data_segment(best_hash, index)
+            .map_err(runtime_api_error)?;
+        Ok(state.map(|(commitment, status)| DataSegmentState {
+            index,
+            commitment,
+            status,
+        }))
+    }
+
     fn subscribe_object_mappings(&self, pending: PendingSubscriptionSink, ext: &Extensions) {
         if check_if_safe(ext).is_err() {
             debug!("Unsafe subscribe_object_mappings ignored");
@@ -928,5 +1034,32 @@ where
                 .pipe_from_stream(mapping_stream, BoundedVecDeque::default())
                 .boxed(),
         );
+    }
+}
+#[cfg(test)]
+mod poc2_tests {
+    use super::live_set_membership;
+    use subspace_core_primitives::data_slots::{live_set_root, verify_live_set_membership};
+    use subspace_core_primitives::segments::DataSegmentIndex;
+
+    #[test]
+    fn live_set_membership_verifies_against_the_root() {
+        let list = (0..5).map(|i| DataSegmentIndex(i * 3)).collect::<Vec<_>>();
+        let root = live_set_root(&list);
+        for live_index in 0..5 {
+            let membership = live_set_membership(7, &list, live_index).unwrap().unwrap();
+            assert_eq!(membership.version, 7);
+            assert_eq!(membership.live_set_len, 5);
+            assert_eq!(membership.data_segment, list[live_index as usize]);
+            assert!(verify_live_set_membership(
+                &root,
+                membership.live_set_len,
+                live_index,
+                membership.data_segment,
+                &membership.live_set_proof,
+            ));
+        }
+        assert!(live_set_membership(7, &list, 5).unwrap().is_none());
+        assert!(live_set_membership(7, &[], 0).unwrap().is_none());
     }
 }

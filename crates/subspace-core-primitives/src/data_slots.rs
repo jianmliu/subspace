@@ -149,6 +149,30 @@ pub fn live_set_root(segments: &[DataSegmentIndex]) -> Blake3Hash {
     )
 }
 
+/// Merkle path of the segment at `index` of an ordered live list, as
+/// [`verify_live_set_membership`] checks it. `None` if `index` is out of range.
+pub fn live_set_proof(segments: &[DataSegmentIndex], index: u64) -> Option<Vec<Blake3Hash>> {
+    let mut i = usize::try_from(index).ok()?;
+    if i >= segments.len() {
+        return None;
+    }
+    let mut level = segments
+        .iter()
+        .copied()
+        .map(live_set_leaf)
+        .collect::<Vec<_>>();
+    let mut path = Vec::new();
+    while level.len() > 1 {
+        path.push(*level.get(i ^ 1).unwrap_or(&level[i]));
+        level = level
+            .chunks(2)
+            .map(|c| live_set_node(&c[0], c.get(1).unwrap_or(&c[0])))
+            .collect();
+        i /= 2;
+    }
+    Some(path)
+}
+
 /// Depth of a live-set tree with `len` leaves.
 pub fn live_set_depth(len: u64) -> usize {
     if len <= 1 {
@@ -203,6 +227,36 @@ mod tests {
             &[]
         ));
         assert!(!verify_live_set_membership(&root, 2, 0, s, &[]));
+    }
+
+    #[test]
+    fn proofs_verify_for_every_index() {
+        for len in 1..=9u64 {
+            let segments = (0..len)
+                .map(|i| DataSegmentIndex(i * 7 + 3))
+                .collect::<Vec<_>>();
+            let root = live_set_root(&segments);
+            for index in 0..len {
+                let proof = live_set_proof(&segments, index).unwrap();
+                assert_eq!(proof.len(), live_set_depth(len));
+                assert!(verify_live_set_membership(
+                    &root,
+                    len,
+                    index,
+                    segments[index as usize],
+                    &proof
+                ));
+                // Another index or segment does not verify
+                assert!(!verify_live_set_membership(
+                    &root,
+                    len,
+                    index + 1,
+                    segments[index as usize],
+                    &proof
+                ));
+            }
+            assert_eq!(live_set_proof(&segments, len), None);
+        }
     }
 
     #[test]
