@@ -119,10 +119,10 @@ AIP-2 sets each block's weight to `u128::MAX / u128::from(solution_range)`. `Blo
 | Space | Capacity (source data) | Live segments | Hard expiry at 10% per era |
 |---|---|---|---|
 | 6.4 PiB (today) | about 64 TiB | 541,000 | 54,000 segments |
-| 562.5 PiB (2025 peak) | about 5,760 TiB | 48.7 million | 4.9 million segments |
-| 640 PiB (100×) | about 6,550 TiB | 55.4 million | 5.5 million segments |
+| 562.5 PiB (2025 peak) | about 5,630 TiB | 47.6 million | 4.8 million segments |
+| 640 PiB (100×) | about 6,400 TiB | 54.1 million | 5.4 million segments |
 
-- Today's row uses the drafts' figures (64 TiB, 541,000 segments). `scale_check.py` computes the rows from space rounded to the values shown, so it prints about 66 TiB and 554,000 for exactly 6.4 PiB; the difference is rounding of today's space.
+- All rows use the drafts' convention: 64 TiB of source data (541,000 segments) per 6.4 PiB of space, scaled with space (`scale_check.py`). The exact figure for 6.4 PiB, counting 1,015,808 source bytes per piece, is 63.5 TiB; the drafts round it.
 - 100× data needs about 100× space, more than the network's peak.
 - Raising `1 − φ` gains at most about 1.8×, and lowering `ρ` lowers the replication that makes the data safe.
 - So 100× data depends on the network's space returning beyond its peak. No protocol change can provide it.
@@ -239,7 +239,7 @@ The cost of the precomputation attacks it discusses grows with the network, whic
    - AIP-1 的 `V(p)`：农民 ×100 后，小农民每天只有约 0.07 票，EMA 窗口和 `V_min` 要随网络规模调整。
    - 修法：在共识之外增加一条低难度、不计分叉权重、可批量提交的存储证明通道，让证据量随数据量增长。
 2. **AIP-2 的分叉权重会溢出 u128（已在 AIP-2 草案中修正为 `(2^96 − 1) / max(solution_range, 1)`）。** 空间到 2025 年峰值或 ×100 时，每块权重约 2^105，从硬分叉起累加约 1.7–1.9 年就溢出。修法：用 256 位累计权重，或先整体缩放再相除。
-3. **AIP-6 的记录承诺进了区块历史（已在 AIP-6 草案中修正：区块只放每段 48 字节的段承诺，记录承诺留在 piece 和 DSN 清单里，Live 前检查一致性，事后可提交欺诈证明）。** 每天写 10 TiB 时，区块历史增长速度翻倍；每天 130 TiB 时约为今天的 13 倍。扇区随之更快过期、被迫重绘，这正是 AIP-3 想避免的。修法：承诺放到数据段链或 DSN，区块里只放每个 blob 的根。
+3. **AIP-6 的记录承诺进了区块历史（已在 AIP-6 草案中修正：区块只放每段 48 字节的段承诺，记录承诺留在 piece 和 DSN 清单里，Live 前检查一致性，事后可提交欺诈证明）。** 每天写 10 TiB 时，区块历史增长速度翻倍；每天 130 TiB 时约为今天的 13.7 倍（新增 12.7 倍）。扇区随之更快过期、被迫重绘，这正是 AIP-3 想避免的。修法：承诺放到数据段链或 DSN，区块里只放每个 blob 的根。
 4. **AIP-3/6 的容量由空间决定。** 数据 ×100 需要约 640 PiB 空间，高于历史峰值。到数千万段时，状态记录、活跃集合的根、硬过期队列（×100 时每 era 约 550 万段）和 Plotted 测试都要写明分摊或增量做法。`μ_hits` 用全局前缀和计算。**运行时工作已修复（AIP-3 第 4a 节、AIP-6 第 5.7 节）**：状态按 blob 存；活集合改为增量更新的计数和树（100 倍时重建一次根约需 55 秒）；变更排队，每块最多 512 次叶子更新；谓词触发按自己的高度记账；按段计数只保留到 Recoverable；升级只测有新票的 blob，降级用阈值优先队列，结果与逐个扫描相同。
 5. **AIP-7 让每个节点抽样每一段。** 每个节点的负担随总写入量增长，服务方带宽随抽样节点数增长：10 万个节点时，每段要服务的数据约是数据本身的 38 倍。**已在 AIP-7 修复（第 3a、5 节）**：按层按行保管（行即 piece，每段是独立的码，没有跨段的列），抽样请求发给行的保管者，每个节点平均提供的量等于自己的抽样量；保管量约为 `r_c × 2.4 × W / n`，随节点增多而下降；全节点仍抽每一段（约为写入量的 0.04%），轻客户端可按比例抽样。
 6. **AIP-4：**

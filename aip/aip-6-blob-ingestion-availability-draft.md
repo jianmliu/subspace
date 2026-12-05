@@ -271,7 +271,7 @@ The tests of 5.4 and 5.5 are stated per era over every `Live` blob. At 100 times
   - The step limit of 12.5% per era lets `Q` grow about 2.3 times a day, so it follows a return of farmers within days, but not a burst of plotting lasting hours.
   - `Q_min` keeps a small write path open when measured plotting collapses.
 - **Congestion multiplier.** The replication charge `E` of AIP-3 is multiplied by a factor `μ`. After each era, `μ` rises by up to 12.5% if more than `Q_e / 2` was admitted, falls by up to 12.5% if less, and never falls below 1, as in EIP-1559.
-- **Capacity bound.** Whatever `Q_e` and `μ` are, writes beyond the free AIP-3 capacity, `(1 − φ) × space / (2ρ)` of source data minus live data, are refused. At today's space that is about 64 TiB; at the peak of 562.5 PiB it would be about 5.6 PiB.
+- **Capacity bound.** Whatever `Q_e` and `μ` are, writes beyond the free AIP-3 capacity, `(1 − φ) × space / (2ρ)` of source data minus live data, are refused. At today's space that is about 64 TiB; at the peak of 562.5 PiB it would be about 5.5 PiB.
 
 ### 7. Fees
 
@@ -430,7 +430,7 @@ A blob pays, at `open_blob`:
   - 全网绘图速率变化超过三个数量级：2024-11 到 2025-02 空间从零涨到 562.5 PiB，最快 30 天每天新增约 1,400 万个扇区（按复制 25 份约够每天 255 TiB 源数据，φ = 0.5 时其中一半落在数据槽）；2026-12 空间只剩 5–7 PiB，每天约 6,000–14,000 个扇区（0.11–0.26 TiB）。固定配额在哪个水平都会出错；
   - 因此配额 Q 按链上实测的绘图速率自动计算：每个 solution 都带有其扇区绘制时的 history_size，统计最近约一周内 history_size 不小于窗口起点历史大小的 solution 个数，按每个 solution 距该段归档的时间加权（直接用占比乘扇区数会因时间平均少算一半，还会漏掉下一段归档前绘制的扇区），得到绘图速率，再按数据槽份额换算成可复制的写入量 Ŵ。用主网每 250 个区块抽一个的历史数据检验过：上线时约每天 1,000–1,800 万个扇区，2026 年底约 5,000–12,000 个，与独立测量一致；
   - Q = 2β·Ŵ（Ŵ 只计数据槽，即乘以 1 − φ；β = 0.5，目标用量 Q/2），每个 era 最多变化 ±12.5%（约每天 2.3 倍），下限 Q_min（每天 0.05 TiB）；按现在的速率 Q 约为每天 0.06–0.13 TiB，按 2024 年底（上线后最快 30 天）的速率约为每天 130 TiB；
-  - 复制费 E 再乘以按 EIP-1559 方式调整的系数 μ；无论 Q 和 μ 是多少，超出 AIP-3 剩余容量的写入都会被拒绝（现在约 64 TiB，按峰值空间约 5.6 PiB）；
+  - 复制费 E 再乘以按 EIP-1559 方式调整的系数 μ；无论 Q 和 μ 是多少，超出 AIP-3 剩余容量的写入都会被拒绝（现在约 64 TiB，按峰值空间约 5.5 PiB）；
   - 抬高实测速率需要真的绘图，压低速率需要放弃新扇区的奖励，所以都难以操纵。
 - **费用**：存储押金 P（Dropped 时全额退还，但因段承诺不一致被丢弃时没收；Demoted 时没收）、复制费 μ·E、段承诺占用的区块空间，一期另加 Data Domain 租约；读取由读者在链下按 piece 付费。
 - **运行时工作（第 5.7 节）**：按段计数只保留到 Recoverable；同一 blob 的各段期望相同、置信界随计数单调，所以“每段都通过”只需看票最少的段，“有段不通过”只需看命中最少的段；没有新票就不可能升级，所以每个 era 只测收到新票的 blob；降级改为按入集版本分组的阈值优先队列，命中时 `O(log)` 更新，era 边界弹出越过阈值的 blob；结果与逐个扫描完全相同，处理按 `B_test` 分摊到 era 开头的若干块。

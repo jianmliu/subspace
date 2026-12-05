@@ -71,7 +71,7 @@ Code: crate `crates/subspace-data-segments` and module `crates/subspace-farmer-c
 
 | What | Result |
 |---|---|
-| Plotting, existing benchmark | 0.264 s per record |
+| Plotting, existing benchmark | 0.264 s per record (0.258 s in an earlier run of the same benchmark, `aip-2-analysis/plotting`) |
 | Reading one piece from a plot, existing benchmark | 1.36 s |
 | Building a data segment from 128 commitments (every node) | 1.4 s per segment |
 | Building it from bytes (writer) | 42 s per segment |

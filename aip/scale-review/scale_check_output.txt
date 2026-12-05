@@ -30,9 +30,9 @@ block history growth today: 0.50 GiB/day (377 GiB in 25 months)
     130 TiB/day:   1,099,314 segments/day,   6.29 GiB/day of commitments (12.68x today's history growth),  458 KiB per block
 
 == 4. AIP-3 / AIP-6 capacity and per-era work
-      today: space 6.4 PiB -> capacity 66 TiB of source data, 554,189 live segments; hard expiry at 10%/era = 55,419 segments per era
-       100x: space 640 PiB -> capacity 6,554 TiB of source data, 55,418,933 live segments; hard expiry at 10%/era = 5,541,893 segments per era
-  2025 peak: space 562.5 PiB -> capacity 5,760 TiB of source data, 48,708,046 live segments; hard expiry at 10%/era = 4,870,805 segments per era
+      today: space 6.4 PiB -> capacity 64 TiB of source data, 541,201 live segments; hard expiry at 10%/era = 54,120 segments per era
+       100x: space 640 PiB -> capacity 6,400 TiB of source data, 54,120,052 live segments; hard expiry at 10%/era = 5,412,005 segments per era
+  2025 peak: space 562.5 PiB -> capacity 5,625 TiB of source data, 47,566,452 live segments; hard expiry at 10%/era = 4,756,645 segments per era
 
 == 5. AIP-7 sampling load
     1,000 sampling nodes:     49.8 MB served per 124 MiB segment ( 0.38x the source data)

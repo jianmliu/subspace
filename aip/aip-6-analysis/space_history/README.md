@@ -42,7 +42,7 @@ Fastest net growth. In these launch months every sector was new, so net growth i
 | first 90 days (2024-11-11 to 2025-02-09) | 6.71 × 10^6 | 62 | 62 |
 | today's realized rate (`analysis/plot_throughput/`) | 6,000–14,000 | 0.055–0.13 | 0.055–0.13 |
 
-AIP-3 data-class capacity, `(1 − φ) × space / (2ρ)` at `φ` = 0.5 and `ρ` = 25: about 52 TiB at 5.1 PiB (64 TiB at the 6.4 PiB used in the drafts), and 5.6 PiB at the peak.
+AIP-3 data-class capacity, `(1 − φ) × space / (2ρ)` at `φ` = 0.5 and `ρ` = 25: about 52 TiB at 5.1 PiB (64 TiB at the 6.4 PiB used in the drafts), and 5.5 PiB at the peak.
 
 ## Limitations
 

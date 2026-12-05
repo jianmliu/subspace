@@ -63,8 +63,12 @@ for tib_day in (0.1, 10, 130):
           f"({gib / today:5.2f}x today's history growth), {segments * COMMITMENTS_PER_SEGMENT / BLOCKS_PER_DAY / 1024:4.0f} KiB per block")
 
 section("4. AIP-3 / AIP-6 capacity and per-era work")
+# Capacity is (1 - phi) x space / (2 x 25): half of each sector's slots, two pieces (source and
+# parity) per source record, replication 25. With 1,015,808 source bytes per ~1 MiB piece, 6.4 PiB
+# gives 63.5 TiB; the drafts round this to 64 TiB (541,000 segments). The rows below use that
+# convention, 64 TiB per 6.4 PiB, and scale it with space, so they match the drafts' figures.
 for label, pib in [("today", 6.4), ("100x", 640), ("2025 peak", 562.5)]:
-    cap_tib = (1 - PHI) * pib * 1024 / (2 * 25)
+    cap_tib = 64 * pib / 6.4
     segments = cap_tib * TIB / (RECORDS_PER_SEGMENT * RAW_RECORD)
     print(f"  {label:>9}: space {pib} PiB -> capacity {cap_tib:,.0f} TiB of source data, "
           f"{segments:,.0f} live segments; hard expiry at 10%/era = {0.1 * segments:,.0f} segments per era")
