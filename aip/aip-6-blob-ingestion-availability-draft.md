@@ -68,6 +68,7 @@ No node needs the blob's bytes to archive it. Archiving is deterministic, and ev
 ### 4. Publication
 
 - **The writer publishes the pieces.** After `close_blob`, the writer computes the 128 parity records by erasure coding across records, as the archiver does for history segments. It builds the 256 pieces of each segment (record, record commitment, record witness) and publishes them to the DSN under the data segment's piece indices.
+- **Sample proofs (stage 2).** For a blob opened with `availability_stage = 2`, the writer also computes and publishes a proof set per record for sampling, as specified in AIP-7: FK20 multi-proofs of 16-cell groups, 192 KiB per record, kept only while the blob is `Pending`.
 - **Checking pieces.** Any node can check a piece against the segment header, as for history pieces today. Parity records that are inconsistent with the extended commitments fail this check.
 - **DSN caching.** Piece caches treat `Pending` and `Live` data pieces like history pieces. Caches drop pieces of hard-expired segments (AIP-3, Section 4).
 
@@ -177,7 +178,7 @@ A blob pays, at `open_blob`:
 
 - **Commitments on chain, bytes off chain.** The archiver needs only commitments to build segment headers, and pieces verify against them. Keeping bytes out of blocks is what lets ingestion scale beyond one node's bandwidth.
 - **Detection and recoverability are different jobs.** Sampling cheaply detects withholding that would make a segment unrecoverable. It cannot ensure that plotters get whole pieces. Solutions can, because only a farmer that holds the piece can win with it. Splitting `Live` from `Plotted` gives each job to the mechanism that can do it.
-- **Indistinguishable sampling was considered and set aside.** Samples (136 bytes) and plotting fetches (1 MiB pieces) differ in size and pattern. Hiding the difference needs either sampling whole pieces (about a quarter of all data, per node) or fetching pieces cell by cell through relays (4.25 times the plotting traffic), on top of an anonymity network. Demotion with fee forfeiture achieves the same deterrence without it.
+- **Indistinguishable sampling was considered and set aside.** Samples (664 bytes in AIP-7) and plotting fetches (1 MiB pieces) differ in size and pattern. Hiding the difference needs either sampling whole pieces (about a quarter of all data, per node) or fetching pieces cell by cell through relays (4.25 times the plotting traffic), on top of an anonymity network. Demotion with fee forfeiture achieves the same deterrence without it.
 - **Staged availability.** Stage 1 depends on stake, against the principle of AIP-2 and AIP-3. But the Data Domain is needed anyway, and stage 1 lets AIP-3 ship before a sampling network exists. The verifier is replaceable without changing the segment format, so AIP-7 can follow independently.
 - **Empty slots, not substitutes.** Allowing a farmer to replace an unavailable piece with another of its choosing would let farmers steer replication. An empty slot costs the farmer a little and the network nothing.
 - **Demote on evidence.** The Durable gate analysis treats `Plotted` as statistical. AIP-6 keeps it that way and makes demotion conservative, so that honest small blobs are never penalised for the network's size.
@@ -208,8 +209,8 @@ A blob pays, at `open_blob`:
 |---|---|
 | Block space | 6 KB of commitments per 124 MiB segment (0.0047%) |
 | Archiver | `extend_commitments` and a segment commitment per data segment, as for history segments |
-| Writer | erasure coding and piece witnesses for its segments; DSN upload of 2 × its data |
-| Sampling (stage 2, AIP-7) | about 10 KiB per segment per sampling node: 82 MiB per TiB of source data |
+| Writer | erasure coding and piece witnesses for its segments; DSN upload of 2 × its data; in stage 2, FK20 sample proofs, 0.57 core-hours per segment (31% of the CPU cost of plotting the data at replication 25), and 19% more upload while `Pending` (AIP-7) |
+| Sampling (stage 2, AIP-7) | about 48.6 KiB per segment per sampling node: about 400 MiB per TiB of source data |
 | Data Domain (stage 1) | `r` replicas until `Plotted`, at operators' prices |
 | Farmers | fetching and encoding pieces for data slots (AIP-3 record replacement); bounded fetch time |
 | Runtime state | per blob: status, hit counters per segment, quota accounting |
@@ -225,7 +226,7 @@ A blob pays, at `open_blob`:
 2. **`subspace-archiving`:** data segments from commitments alone.
 3. **Node:** DSN publication and caching of data pieces.
 4. **Farmer:** fetch timeouts, empty slots, refresh.
-5. **Writer tooling:** erasure coding, piece and witness generation, publication, and Data Domain object creation for stage 1.
+5. **Writer tooling:** erasure coding, piece and witness generation, publication, Data Domain object creation for stage 1, and FK20 sample proofs for stage 2.
 6. **Rollout:** stage 1 on a testnet with synthetic writers, including withholding writers; then an audit; then mainnet. Stage 2 follows with AIP-7.
 
 ## Open questions

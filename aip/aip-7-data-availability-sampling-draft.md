@@ -10,20 +10,21 @@
 | **Requires** | AIP-6 (blob ingestion and availability), which requires AIP-3 |
 | **Replaces** | AIP-6's stage 1 verifier (Data Domain attestation) as the default for `Pending → Live` |
 | **Created** | 2026-12-05 |
-| **Research and data** | WE storage chain research proposal, Section 7.2; `analysis/blob_da/` |
+| **Research and data** | WE storage chain research proposal, Section 7.2; `analysis/blob_da/`, `analysis/das_serving/` |
 
 ## Abstract
 
 AIP-6 confirms blobs in two steps: `Pending → Live` detects withholding, and `Live → Plotted` proves recoverability. It leaves the first step to a replaceable verifier, which in its stage 1 is attestation by stake-secured Data Domain operators. AIP-7 specifies **stage 2**: data availability sampling (DAS) on the two-dimensional erasure code that every Subspace segment already is.
 
-- **Samples.** Each node samples random cells of every pending data segment. Each sample is checked with KZG openings against the segment header.
+- **Samples.** Each node samples random cell groups of every pending data segment. A cell group is a coset of 16 cells in a row. Each sample is checked with a KZG multi-proof against the record commitment, and the record commitment against the segment header.
+- **Proofs from the writer.** The writer computes all coset proofs with FK20 and publishes them with the pieces, as in Ethereum's PeerDAS. Servers only look them up. Computing proofs on demand would cost a 2^15-point MSM per sample, which does not scale with the number of samplers (measured).
 - **Fork choice.** A block that marks a blob `Live` is valid, for a given node, only once that node's own samples of the blob have succeeded. No on-chain attestation is needed, as in Ethereum's Danksharding.
 - **Effect on trust.** After AIP-7, no stake is needed for availability. Availability then rests on storage (through AIP-6's `Plotted`) and on honest samplers, in line with AIP-2 and AIP-3.
 
 ## Motivation
 
 - **Stage 1 depends on stake.** Data Domain attestation bounds ingestion by the operators' bandwidth and makes availability depend on their bonds. AIP-2 and AIP-3 avoid that dependence for consensus.
-- **Sampling scales.** A node's work per segment is fixed, about 10 KiB, whatever the network's total write volume. Ingestion is then limited by plotting (AIP-6, Section 6), not by node bandwidth.
+- **Sampling scales.** A node's work per segment is fixed, about 49 KiB, whatever the network's total write volume. Ingestion is then limited by plotting (AIP-6, Section 6), not by node bandwidth.
 - **The code is already there.** Across records, Subspace's archiver erasure-codes 128 source records to 256 and extends their KZG commitments homomorphically. Within a record, it extends 2^15 chunks to 2^16 positions, at which solutions already open chunks against the record commitment. Sampling needs no new encoding.
 
 ## Specification
@@ -34,29 +35,30 @@ AIP-6 confirms blobs in two steps: `Pending → Live` detects withholding, and `
 - Row `i` is the evaluation of the record polynomial `f_i` on the 2^16 domain. Its commitment `C_i` is the record commitment.
 - Columns are consistent across rows because the parity rows' polynomials are the erasure-coding extension of the source rows' polynomials, and their commitments are the extension of the source commitments.
 - The segment commitment commits to the 256 record commitments, as for history segments.
-- **Recoverability.** A segment can be reconstructed from any 128 of its 256 rows, and a row from any 32,768 of its 65,536 cells. If at least 3/4 of the cells are available, the segment can be reconstructed. An adversary that makes a segment unrecoverable must therefore withhold at least about 1/4 of its cells.
+- **Cell groups.** Row `i`'s 65,536 cells are partitioned into `G = 65,536 / c` cosets of `c` cells: group `g` holds the cells at columns `g + j · G` for `j = 0 … c − 1`, which are the evaluations of `f_i` on the coset `ω^g · ⟨ω^G⟩`. The proposed `c` is 16, so `G` = 4,096.
+- **Recoverability.** A segment can be reconstructed from any 128 of its 256 rows, and a row from any 32,768 of its 65,536 cells, hence from any half of its cell groups. If at least 3/4 of the cell groups are available, the segment can be reconstructed. An adversary that makes a segment unrecoverable must therefore withhold at least about 1/4 of them.
 
 ### 2. Samples
 
-A sample request names `(segment_index, row, column)`. The response is:
+A sample request names `(segment_index, row, group)`. The response is:
 
 | Field | Size |
 |---|---|
-| cell value | 32 B |
-| KZG opening of `C_row` at `ω^column` (the 2^16 domain) | 48 B |
+| the group's `c` cell values | `32 · c` B (512 B for `c` = 16) |
+| KZG multi-proof of `C_row` on the group's coset | 48 B |
 | `C_row` | 48 B |
 | witness of `C_row` against the segment commitment | 48 B |
 | index fields | 8 B |
 
-The total is about 184 bytes, or about 136 bytes without `C_row` when the sampler already holds it. A sampler verifies both openings against the segment header from the chain.
+The total is 664 bytes for `c` = 16. A sampler checks the multi-proof, which needs `[τ^c]_2`; Subspace's embedded parameters hold 65 G2 powers, so `c` ≤ 64. It also checks the record commitment's witness against the segment header from the chain.
 
 ### 3. Sampling
 
 - **Which segments.** Every node that follows the chain with DAS enabled samples every segment of every blob in `Pending` status.
-- **How many cells.** A node draws `k` cells per segment uniformly, from randomness it keeps secret until the samples have been requested. Columns and rows are drawn independently.
+- **How many groups.** A node draws `k` cell groups per segment uniformly, from randomness it keeps secret until the samples have been requested. Rows and groups are drawn independently.
 - **Retries.** Each request is sent to a random peer that advertises the segment (Section 5) and is retried at other peers for up to `T_s`.
 - **Outcome.** A segment is *available to the node* when all `k` samples have verified. A blob is available to the node when all its segments are.
-- **Detection.** For an unrecoverable segment, each sample succeeds with probability at most 3/4. All `k` samples then succeed with probability at most `(3/4)^k`, which is `4.3 × 10^-10` for `k = 75`.
+- **Detection.** For an unrecoverable segment, each sampled group is available with probability at most 3/4. All `k` samples then succeed with probability at most `(3/4)^k`, which is `4.3 × 10^-10` for `k = 75`.
 
 ### 4. Fork choice
 
@@ -70,8 +72,10 @@ The total is about 184 bytes, or about 136 bytes without `C_row` when the sample
 
 ### 5. Serving samples
 
-- **Who serves.** Nodes that hold a segment's pieces serve its samples: the writer, DSN piece caches, and, in stage-1 deployments, Data Domain operators.
-- **Computing a sample.** A server computes the row's extension and the opening on demand from the record. Servers MAY precompute all openings of a record by the method of Feist and Khovratovich (about 3 MiB per record).
+- **The writer computes the proofs.** For a blob opened with `availability_stage = 2`, the writer computes, for every record, the multi-proofs of all `G` cell groups with FK20 (Feist and Khovratovich). It publishes them to the DSN with the pieces, as one **proof set** per record: `G` × 48 bytes, 192 KiB for `c` = 16, or 19% of the record.
+- **Who serves.** Nodes that hold a segment's pieces and proof sets serve its samples: the writer, DSN piece caches, and, in stage-1 deployments, Data Domain operators. A server extends the row by FFT (about 21 ms per record on one core) and looks up the proof. It computes nothing expensive.
+- **Wrong proofs hurt only the writer.** Samplers check every proof. A missing or wrong proof makes the group look unavailable, and the blob then fails sampling and is `Dropped`. Servers MAY compute a missing proof on demand, at the cost of one 2^15-point MSM, about 0.3 s on one core.
+- **Proof sets are temporary.** Caches keep proof sets only while the blob is `Pending`, and MAY drop them once it is `Live` or `Dropped`.
 - **Advertising.** The DSN advertises sample servers per segment, under a key derived from the segment index, as it does for pieces.
 - **Pending pieces are cached.** Piece caches MUST keep the pieces of `Pending` segments until their blobs are `Live` or `Dropped`. AIP-6's quota `Q` bounds the space needed.
 
@@ -84,7 +88,8 @@ The total is about 184 bytes, or about 136 bytes without `C_row` when the sample
 
 | Parameter | Proposed | Note |
 |---|---|---|
-| `k` (samples per segment per node) | 75 | false acceptance `4.3 × 10^-10` per node per segment |
+| `c` (cells per group) | 16 | writer 0.57 core-hours per segment; 664-byte samples; at most 64 with the embedded parameters |
+| `k` (groups sampled per segment per node) | 75 | false acceptance `4.3 × 10^-10` per node per segment |
 | `D_s` (delay before `mark_live`) | 100 blocks | aligned with the archiving depth |
 | `T_s` (per-request retry window) | 30 s | |
 | `T_retry` (pending validity of a `mark_live` block) | 300 blocks | then the block is invalid for the node |
@@ -92,9 +97,11 @@ The total is about 184 bytes, or about 136 bytes without `C_row` when the sample
 
 ## Rationale
 
-- **Sampling only detects.** Sampling shows that a segment is recoverable from the network as a whole. It cannot show that plotters obtain whole pieces, because samples (136 bytes) and piece fetches (1 MiB) can be told apart. AIP-6's `Plotted` and demotion cover that. AIP-7 therefore needs neither anonymity nor indistinguishable requests.
+- **Sampling only detects.** Sampling shows that a segment is recoverable from the network as a whole. It cannot show that plotters obtain whole pieces, because samples (664 bytes) and piece fetches (1 MiB) can be told apart. AIP-6's `Plotted` and demotion cover that. AIP-7 therefore needs neither anonymity nor indistinguishable requests.
 - **Fork choice, not attestation.** An attestation committee would reintroduce stake or a quorum. Making availability a condition of validity for each node is what Danksharding does. It costs each node a fixed amount of sampling.
 - **The native code.** Reusing the archiver's two-dimensional code keeps the data segment format of AIP-3 and AIP-6 unchanged. The stage switch is then a runtime and client upgrade only.
+- **The writer computes the proofs, not the servers.** An opening on demand is a full 2^15-point MSM: 292 ms on one core (measured with Subspace's KZG library). With 1,000 sampling nodes, that is 6.0 core-hours per segment and 106 busy cores at AIP-6's target rate, growing with the number of samplers. FK20 computed once by the writer costs a fixed amount per segment, whatever the number of samplers. It is cheaper above about 95 samplers.
+- **Groups of 16 cells, not single cells.** Single-cell FK20 costs 5.4 core-hours per segment, three times the CPU cost of plotting the data at replication 25, and its proofs are three times the data's size. Groups of 16 cut the writer's cost to 0.57 core-hours per segment (31% of the CPU plotting cost) and the proofs to 19% of the data. Samples grow from 184 to 664 bytes. Groups of 64 would cut the writer's cost by another 30%, but triple the samplers' bandwidth (161 KiB per segment), which weighs on light clients.
 - **Pending validity rather than immediate rejection.** Sampling can fail transiently. A window `T_retry` lets nodes converge without permanently splitting on network noise.
 
 ## Backward compatibility
@@ -113,16 +120,19 @@ The total is about 184 bytes, or about 136 bytes without `C_row` when the sample
   - Block authors that include `mark_live` for such a blob risk orphaned blocks, which deters them.
   - AIP-6's `Plotted` still gates value-bearing data.
 - **Answering samplers, withholding pieces from plotters.** Not detectable by sampling. It is handled by AIP-6's demotion with fee forfeiture.
-- **Denial of service on servers.** Requests are small, and servers MAY rate-limit per peer. Writers have an incentive to serve their own blobs, because an unsampleable blob is `Dropped`.
+- **Denial of service on servers.** Serving is a lookup and an FFT, and servers MAY rate-limit per peer. Writers have an incentive to serve their own blobs, because an unsampleable blob is `Dropped`.
+- **Wrong or missing proofs.** A writer that publishes wrong proofs, or none, only makes its own blob fail sampling. A server cannot forge a proof for a cell it does not hold.
 - **Light clients without DAS.** They rely on the chain's weight for availability, as for any non-sampling client. Value-bearing data still waits for `Plotted`.
 
 ## Costs
 
 | Item | Cost |
 |---|---|
-| Sampling bandwidth per node | about 10 KiB per segment: 82 MiB per TiB of source data; at AIP-6's proposed quota (0.1 TiB a day), about 8 MiB a day |
-| Sample verification | two KZG opening checks per sample: 150 per segment |
-| Serving | an opening per sample, computed on demand from the record (not measured), or about 3 MiB of precomputed openings per record |
+| Writer: proofs | FK20 for 4,096 multi-proofs per record, 8.0 s on one core (2.7 s on four): 0.57 core-hours per segment, 4,829 per TiB of source data (31% of the CPU cost of plotting it at replication 25); 10 cores keep up with AIP-6's target rate (0.05 TiB a day) |
+| Proof sets in caches | 192 KiB per record (19%), only while `Pending` |
+| Sampling bandwidth per node | 75 × 664 B = 48.6 KiB per segment; about 20 MiB a day at AIP-6's target rate |
+| Sample verification | a multi-proof check (1.55 ms on one core) and a record-witness check per sample: about 0.12 s per segment, under a minute a day at the target rate |
+| Serving | an FFT of the row (21 ms per record) and a lookup per sample |
 | Chain | one `mark_live` inherent per blob |
 
 ## Reference implementation (plan)
@@ -130,13 +140,13 @@ The total is about 184 bytes, or about 136 bytes without `C_row` when the sample
 1. **Sample protocol in `subspace-networking`:** request, response, and advertisement under segment keys.
 2. **Sampler:** secret randomness, retries, and an availability cache per blob.
 3. **Fork-choice integration in `sc-consensus-subspace`:** pending validity and the `T_retry` window.
-4. **Server:** on-demand openings, optional precomputation, rate limiting.
+4. **Writer and server:** FK20 multi-proofs and proof-set publication (writer); row extension, proof lookup, and rate limiting (server).
 5. **Runtime:** the `mark_live` inherent and the AIP-6 verifier switch.
-6. **Rollout:** testnet with withholding writers and selective servers; measure serving cost; then an audit; then mainnet alongside stage 1.
+6. **Rollout:** testnet with withholding writers, wrong proofs, and selective servers; then an audit; then mainnet alongside stage 1.
 
 ## Open questions
 
-1. **The cost of serving.** On-demand openings against precomputed ones, and the load on writers and caches at `Q`.
+1. **The cost of serving.** **Answered:** writer-side FK20 with 16-cell groups (`analysis/das_serving/`; measured on CPU). Open: GPU acceleration of FK20, and batched checking for samplers.
 2. **Relay-based privacy:** its cost and whether it is worth adding.
 3. **`T_retry` and fork choice** under adversarial selective serving: simulation.
 4. **Custody of columns**, as in PeerDAS. Whether nodes should also store a subset of columns, so that the network can reconstruct segments without the writer.
@@ -159,16 +169,22 @@ The total is about 184 bytes, or about 136 bytes without `C_row` when the sample
 - **定位**：原来 AIP-6 的二期单独成为提案。AIP-6 把 `Pending → Live` 交给一个可替换的验证方式，一期由 Data Domain 运营者证明。AIP-7 把它换成抽样，从此可用性不再需要质押，只依赖存储（AIP-6 的 Plotted）和诚实的抽样节点。
 - **网格**：
   - 数据段本来就是二维纠删码：256 行（128 条源记录 + 128 条校验记录）× 65,536 列（2^15 个 chunk 扩展到 2^16），每格 32 字节，每行有一个 KZG 承诺；
-  - 至少 3/4 的格子可用就能恢复，所以要让一个段无法恢复，至少得扣留约 1/4。
+  - 每行再按陪集分成 4,096 组，每组 16 格，抽样以组为单位；
+  - 至少 3/4 的组可用就能恢复，所以要让一个段无法恢复，至少得扣留约 1/4。
 - **抽样**：
-  - 每个节点对每个 Pending 段随机抽 75 格，每格附带对行承诺的打开证明、行承诺对段承诺的见证，约 136–184 字节；
+  - 每个节点对每个 Pending 段随机抽 75 组，每组附带对行承诺的多点证明、行承诺对段承诺的见证，共 664 字节；
   - 无法恢复的段骗过一个节点的概率不超过 (3/4)^75 = 4.3 × 10^-10。
 - **分叉选择**：
   - blob 由区块里的 `mark_live` 标为 Live；
   - 节点自己的抽样没通过之前，这个区块处于“有效性待定”，节点不在它之上出块，也不计入它的权重；超过 `T_retry` 仍未通过就视为无效；
   - 不需要链上证明，做法与 Danksharding 相同。
-- **提供样本**：持有 piece 的节点（写入者、DSN 缓存）按需计算打开证明，也可以预先算好（每条记录约 3 MiB）；Pending 段的 piece 必须一直缓存到 Live 或 Dropped。
+- **证明由写入者预先计算**：
+  - 写入者用 FK20 为每条记录算出全部 4,096 个组证明（单核 8.0 秒，每段 0.57 核时，约为按复制度 25 绘图所需 CPU 的 31%），随 piece 一起发布，每条记录 192 KiB，只在 Pending 期间保留；
+  - 提供样本的节点只需对行做一次 FFT 再查表，不做昂贵计算；
+  - 如果改由提供方临时计算，每个样本都要一次 2^15 点的 MSM（单核 292 ms），1,000 个抽样节点在目标写入速率下要占用 106 个核，而且随节点数增长；
+  - 证明写错或缺失，只会让写入者自己的 blob 抽样失败、被丢弃；
+  - Pending 段的 piece 必须一直缓存到 Live 或 Dropped。
 - **隐私可选**：抽样只负责检测；“回应抽样但不给绘图者 piece”的攻击由 AIP-6 的 Plotted 和降级处理，所以不需要匿名。
-- **成本**：每个节点每段约 10 KiB，按 AIP-6 建议的配额约每天 8 MiB。
+- **成本**：每个节点每段约 48.6 KiB，按 AIP-6 的目标写入速率约每天 20 MiB，校验 CPU 每天不到一分钟。
 - **兼容**：数据段格式不变；一期和二期可以并存，由每个 blob 自己选择验证方式。
-- **待定**：提供样本的成本；中继隐私；选择性提供样本时 `T_retry` 的取值；是否像 PeerDAS 那样让节点托管部分列；轻客户端的抽样预算。
+- **待定**：提供样本的成本已回答（写入者用 FK20、16 格一组），剩下 GPU 加速和批量校验；中继隐私；选择性提供样本时 `T_retry` 的取值；是否像 PeerDAS 那样让节点托管部分列；轻客户端的抽样预算。
