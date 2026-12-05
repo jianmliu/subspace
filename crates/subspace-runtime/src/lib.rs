@@ -1570,6 +1570,10 @@ impl_runtime_apis! {
             Subspace::live_set_memberships(version, &live_indexes)
         }
 
+        fn data_segment_count() -> u64 {
+            Subspace::data_segment_count()
+        }
+
         fn live_set_version_info(
             version: u32,
         ) -> Option<(subspace_core_primitives::hashes::Blake3Hash, u64)> {

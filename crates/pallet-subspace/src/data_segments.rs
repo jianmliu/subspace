@@ -239,6 +239,12 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Root and length of a version's live list, without reading the list.
+    /// Number of data segments ever registered: every data segment index is below it, so it
+    /// bounds the indices of any live list (review: callers bound lists before building a tree).
+    pub fn data_segment_count() -> u64 {
+        NextDataSegmentIndex::<T>::get().0
+    }
+
     pub fn live_set_version_info(version: u32) -> Option<(Blake3Hash, u64)> {
         LiveSetVersions::<T>::get(version).map(|info| (info.root, info.len))
     }
