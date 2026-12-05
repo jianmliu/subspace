@@ -29,14 +29,14 @@ All figures use the drafts' own parameters and the mainnet snapshot they quote. 
 | 4 (Data Domain) | — | bounded by stake | conditional | per-object challenges; domain state |
 | 5 (BTC stake) | — | — | **no** | ciphertexts fill the data class |
 | 6 (blob ingestion) | fine (evidence: fixed, Section 3) | **no** | fine | capacity bound (commitments in history and evidence rate: fixed, Sections 3 and 5) |
-| 7 (sampling) | fine | conditional | **no** | every node samples every segment |
+| 7 (sampling) | fine | conditional (custody per node is `r_c × 2.4 × W / n`) | fine (serving: fixed, Section 7) | every node samples every segment: serving fixed with custody; sampling stays 0.04% of writes |
 
 Recommended order of work:
 
 1. ~~Change the AIP-2 fork-weight type (Section 4).~~ Done: AIP-2 now uses `(2^96 − 1) / max(solution_range, 1)`.
 2. ~~Move AIP-6 record commitments out of block history (Section 5).~~ Done: blocks carry segment commitments only, with a consistency check and a fraud proof.
 3. ~~Give AIP-6, and AIP-1's `V(p)`, a measurement channel whose rate grows with the data (Section 3).~~ Done for AIP-6 with storage tickets; AIP-1 keeps votes, with its window scaled to the network (Section 3).
-4. Add sample assignment and column custody to AIP-7 (Section 7).
+4. ~~Add sample assignment and column custody to AIP-7 (Section 7).~~ Done: row custody by stratum, samples routed to custodians, full sampling kept for block authors.
 5. State how AIP-3 and AIP-6 spread their per-era work (Section 6).
 
 ## 3. Solutions are a fixed-bandwidth measurement
@@ -157,7 +157,18 @@ The paged rank-select bitvector grows to about 6.8 MiB per version and live-set 
 - With 100× more nodes, serving one segment's samples costs far more than publishing the segment.
 - Every `mark_live` in a block must also be sampled by every node within `T_retry` (60 blocks), so write bursts become sampling bursts.
 
-**Fix.** Before AIP-7 is final, assign each node a fixed subset of rows and columns, and have nodes custody the columns they sample, as PeerDAS does (AIP-7 Open question 4). Then per-node and per-server costs stay fixed as the network grows.
+**Fix (proposed).** Before AIP-7 is final, assign each node a fixed subset of rows and columns, and have nodes custody the columns they sample, as PeerDAS does (AIP-7 Open question 4).
+
+**Status: fixed in AIP-7 (Sections 3a and 5),** with rows in place of columns:
+
+- **Custody by row and stratum.** Each segment is its own code, so no column crosses segments, and a row is a piece, which the DSN already caches by key. While a segment is `Pending`, each row is held by the `r_c` = 4 nodes closest to a key derived from the row, the segment's stratum and the era. The number of strata `S_e` grows with the number of farmers seen on chain, so every node custodies one to two topics.
+- **Samples go to custodians.** Each node then serves, on average, what it samples, at any number of nodes. Before, the writer and caches served 38 times the source data per segment at 100,000 nodes.
+- **Custody per node falls as nodes join.** It is about `r_c × 2.4 × W / n` received, and as much forwarded. At 5 TiB a day: 1.0 GiB a day per node with 100,000 nodes, 10 GiB with 10,000, and 100 GiB with 1,000. So 100 times the writes needs a larger network too.
+- **Sampling still grows with writes, by design.** Full nodes keep sampling every segment: 0.04% of the write rate, 2.0 GiB a day at 5 TiB a day. Sharing segments among full nodes would turn fork choice into trusting other nodes' reports. Light clients may sample a share `f` and report availability at that confidence.
+- **Bursts.** Sampling starts when a segment becomes `Pending`, and the runtime caps segments made `Pending` per block at `A_blk`, four times the quota's average rate.
+- **Recovery without the writer.** A node treats a blob as available only once it holds its custody rows. Recovery from honest custodians fails only if all four custodians of 129 rows are bad or offline: below `10^-80` with half the nodes bad.
+
+Arithmetic: [`aip-7-analysis/custody`](./aip-7-analysis/custody/).
 
 ## 8. AIP-4: Data Domain
 
@@ -218,7 +229,7 @@ The cost of the precomputation attacks it discusses grows with the network, whic
 2. **AIP-2 的分叉权重会溢出 u128（已在 AIP-2 草案中修正为 `(2^96 − 1) / max(solution_range, 1)`）。** 空间到 2025 年峰值或 ×100 时，每块权重约 2^105，从硬分叉起累加约 1.7–1.9 年就溢出。修法：用 256 位累计权重，或先整体缩放再相除。
 3. **AIP-6 的记录承诺进了区块历史（已在 AIP-6 草案中修正：区块只放每段 48 字节的段承诺，记录承诺留在 piece 和 DSN 清单里，Live 前检查一致性，事后可提交欺诈证明）。** 每天写 10 TiB 时，区块历史增长速度翻倍；每天 130 TiB 时约为今天的 13 倍。扇区随之更快过期、被迫重绘，这正是 AIP-3 想避免的。修法：承诺放到数据段链或 DSN，区块里只放每个 blob 的根。
 4. **AIP-3/6 的容量由空间决定。** 数据 ×100 需要约 640 PiB 空间，高于历史峰值。到数千万段时，状态记录、活跃集合的根、硬过期队列（×100 时每 era 约 550 万段）和 Plotted 测试都要写明分摊或增量做法。`μ_hits` 用全局前缀和计算。
-5. **AIP-7 让每个节点抽样每一段。** 每个节点的负担随总写入量增长，服务方带宽随抽样节点数增长：10 万个节点时，每段要服务的数据约是数据本身的 38 倍。修法：像 PeerDAS 一样固定分配子集，并让节点托管列。
+5. **AIP-7 让每个节点抽样每一段。** 每个节点的负担随总写入量增长，服务方带宽随抽样节点数增长：10 万个节点时，每段要服务的数据约是数据本身的 38 倍。**已在 AIP-7 修复（第 3a、5 节）**：按层按行保管（行即 piece，每段是独立的码，没有跨段的列），抽样请求发给行的保管者，每个节点平均提供的量等于自己的抽样量；保管量约为 `r_c × 2.4 × W / n`，随节点增多而下降；全节点仍抽每一段（约为写入量的 0.04%），轻客户端可按比例抽样。
 6. **AIP-4：**
    - 能承载的价值以质押为上限；
    - 挑战改为按运营者抽查对象；
@@ -230,4 +241,4 @@ The cost of the precomputation attacks it discusses grows with the network, whic
    - era 结算时，α 部分在投票被打包时就可以支付，(1−α) 部分按账户累计、事后领取；
    - PoC 里 u128 乘法在权重超过约 90 AI3 时就饱和，v0.2 要改用定比例乘法。
 
-**建议顺序：** 修 AIP-2 的权重类型（已完成）→ 承诺移出区块历史（已完成）→ 可扩展的证据通道（AIP-6 已完成）→ AIP-7 的抽样分片和列托管 → 写明 AIP-3/6 每个 era 工作的分摊方式。
+**建议顺序：** 修 AIP-2 的权重类型（已完成）→ 承诺移出区块历史（已完成）→ 可扩展的证据通道（AIP-6 已完成）→ AIP-7 的抽样分配和保管（已完成）→ 写明 AIP-3/6 每个 era 工作的分摊方式。

@@ -40,7 +40,7 @@ A service secured by stake may serve the data layer only where its failure is bo
 | 2 | Beacon challenges: replacing proof of time with drand and Bitcoin timestamps | — | removes AES proof of time, which nodes must re-execute and light clients and SNARKs cannot verify; removes the hardware-parity assumption |
 | 3 | Retention predicates: deletion conditions fixed at write time | — | data with an end of life no longer occupies the network's limited capacity forever; capacity is recycled |
 | 6 | Blob ingestion and data availability for data segments | 3 (stage 1 also 4) | data enters without passing through blocks; withheld data is detected and demoted |
-| 7 | Data availability sampling for data segments | 6 | availability without stake, at a fixed cost per node |
+| 7 | Data availability sampling for data segments | 6 | availability without stake, at a fixed cost per segment per node, with custody spread over all nodes |
 | 4 | Data Domain: stake-secured off-chain storage with CRUD | — | fast, cheap storage for large data before it needs PoAS; AIP-6's stage-1 availability |
 
 ### 4.2 The bet on WE
