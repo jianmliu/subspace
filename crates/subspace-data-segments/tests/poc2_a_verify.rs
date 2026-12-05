@@ -335,7 +335,7 @@ fn data_slot_solution_full_verification() {
         Err(Error::NotInLiveSet)
     );
     let mut s = f.solution.clone();
-    s.data_slot.as_mut().unwrap().live_set_proof[0] = Blake3Hash::default();
+    s.data_slot.as_mut().unwrap().live_set_proof.siblings[0].count += 1;
     assert_eq!(
         f.verify_with(&kzg, &s, f.h, Some(ok.clone())),
         Err(Error::NotInLiveSet)
@@ -351,7 +351,7 @@ fn data_slot_solution_full_verification() {
     );
     // A shorter path is rejected too
     let mut s = f.solution.clone();
-    s.data_slot.as_mut().unwrap().live_set_proof.pop();
+    s.data_slot.as_mut().unwrap().live_set_proof.siblings.pop();
     assert_eq!(
         f.verify_with(&kzg, &s, f.h, Some(ok.clone())),
         Err(Error::NotInLiveSet)
@@ -415,6 +415,7 @@ fn data_slot_witness_empty_slot() {
     // The same witness at a real version passes the witness checks
     let witness = DataSlotWitness {
         version: VERSION,
+        live_set_proof: live.proof(0),
         ..witness
     };
     let params = DataSlotPieceCheckParams {

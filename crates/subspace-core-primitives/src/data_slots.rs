@@ -3,9 +3,9 @@
 //! One definition shared by the farmer (through `subspace-data-segments`), the client and the
 //! runtime verifier:
 //! - the target of a data slot, `(live_index, position)` from `(sector, offset, v, |live_v|)`;
-//! - the live-set root `blake3("aip3-live-root" ‖ len ‖ merkle_root)` over leaves
-//!   `blake3("aip3-live-leaf" ‖ data_segment_index)`, odd levels duplicating their last node;
-//! - Merkle membership of a data segment at an index of a live list.
+//! - the live-set commitment: the root of a sum tree over 256-bit words of the live bitvector,
+//!   whose nodes carry the number of live segments below them (AIP-3 Section 4a);
+//! - proof that a data segment is the `i`-th live segment of a version.
 
 #[cfg(not(feature = "std"))]
 extern crate alloc;
@@ -14,6 +14,7 @@ use crate::hashes::{Blake3Hash, blake3_hash, blake3_hash_with_key};
 use crate::pieces::PieceOffset;
 use crate::sectors::{EMPTY_DATA_SLOT_VERSION, SectorId};
 use crate::segments::DataSegmentIndex;
+use crate::solutions::LiveSetProof;
 #[cfg(not(feature = "std"))]
 use alloc::vec;
 #[cfg(not(feature = "std"))]
@@ -106,213 +107,376 @@ pub fn derive_data_slot(
     })
 }
 
-/// Leaf of a live-set tree.
-pub fn live_set_leaf(index: DataSegmentIndex) -> Blake3Hash {
-    let mut b = [0u8; 14 + 8];
-    b[..14].copy_from_slice(b"aip3-live-leaf");
-    b[14..].copy_from_slice(&index.0.to_le_bytes());
-    blake3_hash(&b)
+/// Live segments per leaf of the live-set tree: one 256-bit word of the live bitvector.
+pub const LIVE_SET_LEAF_BITS: u64 = 256;
+/// Entries per stored item of the live-set tree (four tree levels).
+pub const LIVE_SET_GROUP: usize = 16;
+/// Tree levels per stored item.
+pub const LIVE_SET_LEVELS_PER_BAND: usize = 4;
+/// Most bands a live-set tree may have: `16^15` leaves, `2^68` data segments.
+pub const MAX_LIVE_SET_BANDS: usize = 15;
+
+/// A leaf of the live-set tree: bit `i` (byte `i / 8`, bit `i % 8`) is data segment
+/// `leaf × 256 + i`.
+pub type LiveSetWord = [u8; 32];
+
+/// A node of the live-set tree (AIP-3 Section 4a): the hash of its subtree and the number of live
+/// data segments below it. The empty subtree is the all-zero node.
+#[derive(
+    Debug,
+    Default,
+    Copy,
+    Clone,
+    Eq,
+    PartialEq,
+    Encode,
+    Decode,
+    TypeInfo,
+    MaxEncodedLen,
+    DecodeWithMemTracking,
+)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct LiveSetNode {
+    /// Hash of the subtree
+    pub hash: Blake3Hash,
+    /// Live data segments below
+    pub count: u64,
 }
 
-/// Inner node of a live-set tree.
-pub fn live_set_node(a: &Blake3Hash, b: &Blake3Hash) -> Blake3Hash {
-    let mut x = [0u8; 64];
-    x[..32].copy_from_slice(a.as_ref());
-    x[32..].copy_from_slice(b.as_ref());
-    blake3_hash(&x)
-}
+impl LiveSetNode {
+    /// The empty subtree
+    pub const EMPTY: Self = Self {
+        hash: Blake3Hash::new([0; 32]),
+        count: 0,
+    };
 
-/// Live-set root from the list length and the Merkle root.
-pub fn live_set_root_with_len(len: u64, merkle_root: &Blake3Hash) -> Blake3Hash {
-    let mut b = [0u8; 14 + 8 + 32];
-    b[..14].copy_from_slice(b"aip3-live-root");
-    b[14..22].copy_from_slice(&len.to_le_bytes());
-    b[22..].copy_from_slice(merkle_root.as_ref());
-    blake3_hash(&b)
-}
-
-/// Live-set root of an ordered list of live data segments. An empty list has the all-zero Merkle
-/// root.
-pub fn live_set_root(segments: &[DataSegmentIndex]) -> Blake3Hash {
-    let mut level = segments
-        .iter()
-        .copied()
-        .map(live_set_leaf)
-        .collect::<Vec<_>>();
-    while level.len() > 1 {
-        level = level
-            .chunks(2)
-            .map(|c| live_set_node(&c[0], c.get(1).unwrap_or(&c[0])))
-            .collect();
+    /// Whether this is the empty subtree
+    pub fn is_empty(&self) -> bool {
+        *self == Self::EMPTY
     }
-    live_set_root_with_len(
-        segments.len() as u64,
-        &level.first().copied().unwrap_or_default(),
-    )
 }
 
-/// Merkle path of the segment at `index` of an ordered live list, as
+/// Whether bit `bit` of a leaf word is set.
+pub fn live_set_word_bit(word: &LiveSetWord, bit: u64) -> bool {
+    word[(bit / 8) as usize] >> (bit % 8) & 1 == 1
+}
+
+/// Set or clear bit `bit` of a leaf word.
+pub fn set_live_set_word_bit(word: &mut LiveSetWord, bit: u64, live: bool) {
+    let mask = 1u8 << (bit % 8);
+    if live {
+        word[(bit / 8) as usize] |= mask;
+    } else {
+        word[(bit / 8) as usize] &= !mask;
+    }
+}
+
+/// Node of a leaf word: `blake3("aip3-live-word" ‖ word)` and its number of set bits.
+pub fn live_set_word_node(word: &LiveSetWord) -> LiveSetNode {
+    if word == &[0; 32] {
+        return LiveSetNode::EMPTY;
+    }
+    let mut b = [0u8; 14 + 32];
+    b[..14].copy_from_slice(b"aip3-live-word");
+    b[14..].copy_from_slice(word);
+    LiveSetNode {
+        hash: blake3_hash(&b),
+        count: word.iter().map(|byte| u64::from(byte.count_ones())).sum(),
+    }
+}
+
+/// Parent of two nodes: `blake3(left.hash ‖ left.count ‖ right.hash ‖ right.count)`, or the empty
+/// node if both are empty.
+pub fn live_set_parent(left: &LiveSetNode, right: &LiveSetNode) -> LiveSetNode {
+    if left.is_empty() && right.is_empty() {
+        return LiveSetNode::EMPTY;
+    }
+    let mut b = [0u8; 80];
+    b[..32].copy_from_slice(left.hash.as_ref());
+    b[32..40].copy_from_slice(&left.count.to_le_bytes());
+    b[40..72].copy_from_slice(right.hash.as_ref());
+    b[72..].copy_from_slice(&right.count.to_le_bytes());
+    LiveSetNode {
+        hash: blake3_hash(&b),
+        count: left.count.saturating_add(right.count),
+    }
+}
+
+/// The node four levels above 16 consecutive nodes.
+pub fn live_set_reduce(entries: &[LiveSetNode; LIVE_SET_GROUP]) -> LiveSetNode {
+    let mut level = *entries;
+    let mut len = LIVE_SET_GROUP;
+    while len > 1 {
+        for i in 0..len / 2 {
+            level[i] = live_set_parent(&level[2 * i], &level[2 * i + 1]);
+        }
+        len /= 2;
+    }
+    level[0]
+}
+
+/// Siblings of entry `slot` within an item, bottom-up: the four nodes a proof needs to climb from
+/// the entry to the item's reduced node.
+pub fn live_set_item_siblings(
+    entries: &[LiveSetNode; LIVE_SET_GROUP],
+    slot: usize,
+) -> [LiveSetNode; LIVE_SET_LEVELS_PER_BAND] {
+    let mut level = *entries;
+    let mut len = LIVE_SET_GROUP;
+    let mut i = slot;
+    let mut siblings = [LiveSetNode::EMPTY; LIVE_SET_LEVELS_PER_BAND];
+    for sibling in siblings.iter_mut() {
+        *sibling = level[i ^ 1];
+        for j in 0..len / 2 {
+            level[j] = live_set_parent(&level[2 * j], &level[2 * j + 1]);
+        }
+        len /= 2;
+        i /= 2;
+    }
+    siblings
+}
+
+/// Bands of the smallest tree holding `leaves` leaves: `0` for none, else the smallest `h ≥ 1`
+/// with `16^h ≥ leaves`. Roots are always computed at this height, so a tree's root does not
+/// depend on how it was built.
+pub fn live_set_bands(leaves: u64) -> u8 {
+    if leaves == 0 {
+        return 0;
+    }
+    let mut h = 1u8;
+    while (LIVE_SET_GROUP as u64).saturating_pow(u32::from(h)) < leaves {
+        h += 1;
+    }
+    h
+}
+
+/// Commitment to a live-set version: `blake3("aip3-live-root" ‖ bands ‖ count ‖ hash)` of the
+/// tree's root node.
+pub fn live_set_commitment(bands: u8, root: &LiveSetNode) -> Blake3Hash {
+    let mut b = [0u8; 14 + 1 + 8 + 32];
+    b[..14].copy_from_slice(b"aip3-live-root");
+    b[14] = bands;
+    b[15..23].copy_from_slice(&root.count.to_le_bytes());
+    b[23..].copy_from_slice(root.hash.as_ref());
+    blake3_hash(&b)
+}
+
+/// Commitment to the live set made of `segments`, in any order.
+pub fn live_set_root(segments: &[DataSegmentIndex]) -> Blake3Hash {
+    LiveSetTree::new(segments).root()
+}
+
+/// Proof that the `index`-th live segment of `segments` is what it is, as
 /// [`verify_live_set_membership`] checks it. `None` if `index` is out of range.
-pub fn live_set_proof(segments: &[DataSegmentIndex], index: u64) -> Option<Vec<Blake3Hash>> {
+pub fn live_set_proof(segments: &[DataSegmentIndex], index: u64) -> Option<LiveSetProof> {
     LiveSetTree::new(segments).proof(index)
 }
 
-/// PoC-2: every level of a live-set tree, built once to serve many proofs (one sector's data
-/// slots, or a batch RPC), with the same proofs as [`live_set_proof`].
+/// PoC-2: a whole live-set tree in memory, for farmers, the node's RPC and tests. The runtime keeps
+/// the same tree in storage (`pallet-subspace`); both give the same root for the same set.
 #[derive(Debug, Clone)]
 pub struct LiveSetTree {
-    /// Leaves first; the last level holds the Merkle root (or is empty for an empty list)
-    levels: Vec<Vec<Blake3Hash>>,
+    /// Live segments in increasing order: `live_v[i]` is `segments[i]`
+    segments: Vec<DataSegmentIndex>,
+    /// Leaf words; missing trailing words are zero
+    words: Vec<LiveSetWord>,
+    /// Node levels, leaves first, `4 × bands` levels above them; missing nodes are empty
+    levels: Vec<Vec<LiveSetNode>>,
+    bands: u8,
 }
 
 impl LiveSetTree {
-    /// Build the tree of an ordered list of live data segments
+    /// Build the tree of a set of live data segments
     pub fn new(segments: &[DataSegmentIndex]) -> Self {
-        let mut levels = vec![
-            segments
-                .iter()
-                .copied()
-                .map(live_set_leaf)
-                .collect::<Vec<_>>(),
-        ];
-        while let Some(level) = levels.last()
-            && level.len() > 1
-        {
-            let next = level
+        let mut segments = segments.to_vec();
+        segments.sort_unstable();
+        segments.dedup();
+        let leaves = segments
+            .last()
+            .map_or(0, |last| last.0 / LIVE_SET_LEAF_BITS + 1);
+        let mut words = vec![[0u8; 32]; leaves as usize];
+        for segment in &segments {
+            set_live_set_word_bit(
+                &mut words[(segment.0 / LIVE_SET_LEAF_BITS) as usize],
+                segment.0 % LIVE_SET_LEAF_BITS,
+                true,
+            );
+        }
+        let bands = live_set_bands(leaves);
+        let mut levels = vec![words.iter().map(live_set_word_node).collect::<Vec<_>>()];
+        for _ in 0..usize::from(bands) * LIVE_SET_LEVELS_PER_BAND {
+            let below = levels.last().expect("non-empty; qed");
+            let next = below
                 .chunks(2)
-                .map(|c| live_set_node(&c[0], c.get(1).unwrap_or(&c[0])))
+                .map(|c| live_set_parent(&c[0], c.get(1).unwrap_or(&LiveSetNode::EMPTY)))
                 .collect();
             levels.push(next);
         }
-        Self { levels }
+        Self {
+            segments,
+            words,
+            levels,
+            bands,
+        }
     }
 
-    /// Number of leaves
+    /// Number of live segments
     pub fn len(&self) -> u64 {
-        self.levels[0].len() as u64
+        self.segments.len() as u64
     }
 
-    /// Whether the list is empty
+    /// Whether the set is empty
     pub fn is_empty(&self) -> bool {
-        self.levels[0].is_empty()
+        self.segments.is_empty()
     }
 
-    /// Merkle path of the leaf at `index`, or `None` if out of range
-    pub fn proof(&self, index: u64) -> Option<Vec<Blake3Hash>> {
-        let mut i = usize::try_from(index).ok()?;
-        if i >= self.levels[0].len() {
-            return None;
+    /// Live segments in increasing order
+    pub fn segments(&self) -> &[DataSegmentIndex] {
+        &self.segments
+    }
+
+    /// The `index`-th live segment
+    pub fn segment(&self, index: u64) -> Option<DataSegmentIndex> {
+        self.segments.get(usize::try_from(index).ok()?).copied()
+    }
+
+    /// Bands of the tree
+    pub fn bands(&self) -> u8 {
+        self.bands
+    }
+
+    /// Root node of the tree
+    pub fn root_node(&self) -> LiveSetNode {
+        if self.bands == 0 {
+            return LiveSetNode::EMPTY;
         }
-        let mut path = Vec::with_capacity(self.levels.len() - 1);
+        self.levels
+            .last()
+            .and_then(|level| level.first())
+            .copied()
+            .unwrap_or(LiveSetNode::EMPTY)
+    }
+
+    /// Commitment to the set
+    pub fn root(&self) -> Blake3Hash {
+        live_set_commitment(self.bands, &self.root_node())
+    }
+
+    /// Proof of the `index`-th live segment, or `None` if out of range
+    pub fn proof(&self, index: u64) -> Option<LiveSetProof> {
+        let segment = self.segment(index)?;
+        let mut position = (segment.0 / LIVE_SET_LEAF_BITS) as usize;
+        let word = self.words[position];
+        let mut siblings = Vec::with_capacity(self.levels.len() - 1);
         for level in &self.levels[..self.levels.len() - 1] {
-            path.push(*level.get(i ^ 1).unwrap_or(&level[i]));
-            i /= 2;
+            siblings.push(
+                level
+                    .get(position ^ 1)
+                    .copied()
+                    .unwrap_or(LiveSetNode::EMPTY),
+            );
+            position /= 2;
         }
-        Some(path)
+        Some(LiveSetProof { word, siblings })
     }
 }
 
-/// Depth of a live-set tree with `len` leaves.
-pub fn live_set_depth(len: u64) -> usize {
-    if len <= 1 {
-        0
-    } else {
-        (64 - (len - 1).leading_zeros()) as usize
-    }
-}
-
-/// Check that `segment` is at `index` in a live list of length `len` committed by `root`.
+/// Check that the `index`-th live segment of a version with `len` live segments, committed by
+/// `root`, is `segment`.
+///
+/// The proof carries the leaf word holding `segment`'s bit and the sibling of every node on the
+/// path to the root, with their counts. `index` must equal the live segments left of the path plus
+/// the set bits below `segment`'s in its word.
 pub fn verify_live_set_membership(
     root: &Blake3Hash,
     len: u64,
     index: u64,
     segment: DataSegmentIndex,
-    proof: &[Blake3Hash],
+    proof: &LiveSetProof,
 ) -> bool {
-    if index >= len || proof.len() != live_set_depth(len) {
+    let levels = proof.siblings.len();
+    if index >= len
+        || levels == 0
+        || levels % LIVE_SET_LEVELS_PER_BAND != 0
+        || levels > MAX_LIVE_SET_BANDS * LIVE_SET_LEVELS_PER_BAND
+    {
         return false;
     }
-    let mut h = live_set_leaf(segment);
-    let mut i = index;
-    for sibling in proof {
-        h = if i.is_multiple_of(2) {
-            live_set_node(&h, sibling)
-        } else {
-            live_set_node(sibling, &h)
-        };
-        i /= 2;
+    let bands = (levels / LIVE_SET_LEVELS_PER_BAND) as u8;
+    let leaf = segment.0 / LIVE_SET_LEAF_BITS;
+    let bit = segment.0 % LIVE_SET_LEAF_BITS;
+    if leaf >> levels != 0 || !live_set_word_bit(&proof.word, bit) {
+        return false;
     }
-    &live_set_root_with_len(len, &h) == root
+    let mut before = (0..bit)
+        .filter(|b| live_set_word_bit(&proof.word, *b))
+        .count() as u64;
+    let mut node = live_set_word_node(&proof.word);
+    let mut position = leaf;
+    for sibling in &proof.siblings {
+        node = if position.is_multiple_of(2) {
+            live_set_parent(&node, sibling)
+        } else {
+            before = before.saturating_add(sibling.count);
+            live_set_parent(sibling, &node)
+        };
+        position /= 2;
+    }
+    before == index && node.count == len && &live_set_commitment(bands, &node) == root
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// PoC-2: a tree built once serves the same proofs as building it per proof, and they verify
+    /// PoC-2: proofs of every index verify, and tampered ones do not
     #[test]
     fn live_set_tree_proofs_verify() {
-        for len in 0..=17u64 {
-            let list = (0..len).map(|i| DataSegmentIndex(i * 7 + 3)).collect::<Vec<_>>();
+        for (len, stride) in [(0u64, 7u64), (1, 7), (5, 7), (17, 7), (40, 300), (300, 1), (9, 70_000)] {
+            let list = (0..len).map(|i| DataSegmentIndex(i * stride + 3)).collect::<Vec<_>>();
             let tree = LiveSetTree::new(&list);
             let root = live_set_root(&list);
+            assert_eq!(tree.root(), root);
             assert_eq!(tree.len(), len);
             for index in 0..len {
                 let proof = tree.proof(index).unwrap();
-                assert_eq!(proof.len(), live_set_depth(len));
-                assert!(verify_live_set_membership(&root, len, index, list[index as usize], &proof));
+                assert_eq!(
+                    proof.siblings.len(),
+                    usize::from(tree.bands()) * LIVE_SET_LEVELS_PER_BAND
+                );
+                let segment = list[index as usize];
+                assert!(verify_live_set_membership(&root, len, index, segment, &proof));
+                // Another index, segment or length does not verify
+                assert!(!verify_live_set_membership(&root, len, (index + 1) % len.max(2), segment, &proof) || len == 1);
+                assert!(!verify_live_set_membership(&root, len, index, DataSegmentIndex(segment.0 + 1), &proof));
+                assert!(!verify_live_set_membership(&root, len + 1, index, segment, &proof));
+                // A changed count or a dropped level does not verify
+                let mut bad = proof.clone();
+                bad.siblings[0].count += 1;
+                assert!(!verify_live_set_membership(&root, len, index, segment, &bad));
+                let mut short = proof.clone();
+                short.siblings.pop();
+                assert!(!verify_live_set_membership(&root, len, index, segment, &short));
             }
             assert_eq!(tree.proof(len), None);
         }
     }
 
+    /// The root does not depend on order or duplicates, and the empty set has the empty root
     #[test]
-    fn empty_and_single_roots() {
-        assert_eq!(
-            live_set_root(&[]),
-            live_set_root_with_len(0, &Blake3Hash::default())
-        );
+    fn live_set_roots_are_canonical() {
+        let a = [DataSegmentIndex(9), DataSegmentIndex(1), DataSegmentIndex(4_000)];
+        let b = [DataSegmentIndex(4_000), DataSegmentIndex(1), DataSegmentIndex(9), DataSegmentIndex(1)];
+        assert_eq!(live_set_root(&a), live_set_root(&b));
+        assert_eq!(live_set_root(&[]), live_set_commitment(0, &LiveSetNode::EMPTY));
+        assert_ne!(live_set_root(&a[..2]), live_set_root(&a));
         let s = DataSegmentIndex(7);
-        let root = live_set_root(&[s]);
-        assert!(verify_live_set_membership(&root, 1, 0, s, &[]));
-        assert!(!verify_live_set_membership(
-            &root,
-            1,
-            0,
-            DataSegmentIndex(8),
-            &[]
-        ));
-        assert!(!verify_live_set_membership(&root, 2, 0, s, &[]));
-    }
-
-    #[test]
-    fn proofs_verify_for_every_index() {
-        for len in 1..=9u64 {
-            let segments = (0..len)
-                .map(|i| DataSegmentIndex(i * 7 + 3))
-                .collect::<Vec<_>>();
-            let root = live_set_root(&segments);
-            for index in 0..len {
-                let proof = live_set_proof(&segments, index).unwrap();
-                assert_eq!(proof.len(), live_set_depth(len));
-                assert!(verify_live_set_membership(
-                    &root,
-                    len,
-                    index,
-                    segments[index as usize],
-                    &proof
-                ));
-                // Another index or segment does not verify
-                assert!(!verify_live_set_membership(
-                    &root,
-                    len,
-                    index + 1,
-                    segments[index as usize],
-                    &proof
-                ));
-            }
-            assert_eq!(live_set_proof(&segments, len), None);
-        }
+        let tree = LiveSetTree::new(&[s]);
+        let root = tree.root();
+        let proof = tree.proof(0).unwrap();
+        assert!(verify_live_set_membership(&root, 1, 0, s, &proof));
+        assert!(!verify_live_set_membership(&root, 1, 0, DataSegmentIndex(8), &proof));
+        assert!(!verify_live_set_membership(&root, 2, 0, s, &proof));
     }
 
     #[test]

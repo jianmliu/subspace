@@ -13,8 +13,9 @@
 
 use crate::pallet::{
     BlobHits, Blobs, Config, CountingDataSegments, CurrentLiveSetVersion, DataSegments,
-    DataSlotSolutionsPerVersion, Error, Event, HardExpiryQueue, HistorySlots, LiveSetLists,
-    LiveSetVersions, NewlyLive, NextDataSegmentIndex, Pallet, SegmentHits, SoftExpiryAt,
+    DataSlotSolutionsPerVersion, Error, Event, HardExpiryQueue, HistorySlots, LiveSetAdded,
+    LiveSetChanges, LiveSetVersions, LiveWorkingTree, NextDataSegmentIndex, Pallet, SegmentHits,
+    SoftExpiryAt,
 };
 #[cfg(not(feature = "std"))]
 use alloc::{vec, vec::Vec};
@@ -25,7 +26,10 @@ use frame_system::pallet_prelude::BlockNumberFor;
 use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
 use sp_runtime::{SaturatedConversion, Saturating};
-use subspace_core_primitives::data_slots::{DataSegmentStatus, live_set_root};
+use subspace_core_primitives::data_slots::{
+    DataSegmentStatus, LIVE_SET_LEAF_BITS, LiveSetNode, live_set_commitment,
+};
+use subspace_core_primitives::solutions::LiveSetProof;
 use subspace_core_primitives::hashes::Blake3Hash;
 use subspace_core_primitives::pieces::RecordCommitment;
 use subspace_core_primitives::segments::{
@@ -52,10 +56,14 @@ pub struct DataSegmentInfo<BlockNumber> {
 /// A live-set version (AIP-3 Section 4). Every version's root is kept.
 #[derive(Debug, Clone, Eq, PartialEq, Encode, Decode, TypeInfo, MaxEncodedLen)]
 pub struct LiveSetVersionInfo<BlockNumber> {
-    /// Root over the ordered live list
+    /// Commitment to the live set: the root of its sum tree (AIP-3 Section 4a)
     pub root: Blake3Hash,
-    /// Length of the live list
+    /// Number of live segments
     pub len: u64,
+    /// Bands of the version's tree
+    pub tree_bands: u8,
+    /// Root node of the version's tree, from which its items are read
+    pub tree_root: LiveSetNode,
     /// Block at which the version was created; it applies to verification `D_v` blocks later
     pub created_at: BlockNumber,
 }
@@ -147,9 +155,50 @@ impl<T: Config> Pallet<T> {
         DataSegments::<T>::get(index).map(|info| (info.commitment, info.status))
     }
 
-    /// Live list of a version, for farmers (data-slot targets and Merkle proofs).
+    /// Live segments of a version in increasing order, read from its tree: `live_v[i]` is the
+    /// `i`-th. For farmers and tests; it reads the whole tree, so prefer
+    /// [`Self::live_set_membership`].
     pub fn live_set(version: u32) -> Option<Vec<DataSegmentIndex>> {
-        LiveSetLists::<T>::get(version)
+        let info = LiveSetVersions::<T>::get(version)?;
+        Some(crate::live_sum_tree::members::<T>(
+            info.tree_bands,
+            &info.tree_root,
+        ))
+    }
+
+    /// The `index`-th live segment of a version and its proof, reading one path of its tree.
+    pub fn live_set_membership(
+        version: u32,
+        index: u64,
+    ) -> Option<(DataSegmentIndex, LiveSetProof)> {
+        let info = LiveSetVersions::<T>::get(version)?;
+        crate::live_sum_tree::membership::<T>(info.tree_bands, &info.tree_root, index)
+    }
+
+    /// Apply queued live-set changes, up to `max_leaves` distinct leaves (AIP-3 Section 4a).
+    pub(crate) fn process_live_set_changes(max_leaves: u32) {
+        let mut queue = LiveSetChanges::<T>::get();
+        if queue.is_empty() {
+            return;
+        }
+        let mut leaves = sp_std::collections::btree_set::BTreeSet::new();
+        let mut take = 0;
+        for (segment, _) in &queue {
+            let leaf = segment.0 / LIVE_SET_LEAF_BITS;
+            if !leaves.contains(&leaf) {
+                if leaves.len() as u32 >= max_leaves {
+                    break;
+                }
+                leaves.insert(leaf);
+            }
+            take += 1;
+        }
+        let rest = queue.split_off(take);
+        crate::live_sum_tree::apply_segment_changes::<T>(&queue);
+        LiveSetAdded::<T>::mutate(|added| {
+            added.extend(queue.iter().filter(|(_, live)| *live).map(|(segment, _)| *segment))
+        });
+        LiveSetChanges::<T>::put(rest);
     }
 
     /// Root and length of a version's live list, without reading the list.
@@ -204,27 +253,34 @@ impl<T: Config> Pallet<T> {
                 Error::<T>::InvalidDataSegmentStatusTransition
             );
             // Number of data segments that count, for the hard-expiry rate limit
+            // and the live-set change it causes, queued (AIP-3 Section 4a)
             match (
                 info.status.counts_for_solutions(),
                 status.counts_for_solutions(),
             ) {
-                (false, true) => CountingDataSegments::<T>::mutate(|n| *n = n.saturating_add(1)),
-                (true, false) => CountingDataSegments::<T>::mutate(|n| *n = n.saturating_sub(1)),
+                (false, true) => {
+                    CountingDataSegments::<T>::mutate(|n| *n = n.saturating_add(1));
+                    LiveSetChanges::<T>::append((index, true));
+                }
+                (true, false) => {
+                    CountingDataSegments::<T>::mutate(|n| *n = n.saturating_sub(1));
+                    LiveSetChanges::<T>::append((index, false));
+                }
                 _ => {}
             }
             info.status = status;
             info.status_changed_at = frame_system::Pallet::<T>::block_number();
             DispatchResult::Ok(())
         })?;
-        if status == DataSegmentStatus::Live {
-            NewlyLive::<T>::append(index);
-        }
         Self::deposit_event(Event::DataSegmentStatusChanged { index, status });
         Ok(())
     }
 
-    /// Create the next live-set version: the current list without segments that stopped
-    /// counting, then the segments that became `Live` since, in index order.
+    /// Create the next live-set version: seal the working tree (AIP-3 Section 4a).
+    ///
+    /// PoC-2: this root call stands for the era boundary, and first applies every change still
+    /// queued, so that a version reflects all status changes before it. A production runtime seals
+    /// only what `on_initialize` applied under `B_live` and leaves the rest for the next version.
     pub(crate) fn do_advance_live_set_version() -> Result<u32, Error<T>> {
         let current = CurrentLiveSetVersion::<T>::get();
         let version = match current {
@@ -235,35 +291,30 @@ impl<T: Config> Pallet<T> {
                 .filter(|v| *v != subspace_core_primitives::sectors::EMPTY_DATA_SLOT_VERSION)
                 .ok_or(Error::<T>::LiveSetVersionOverflow)?,
         };
-        let mut list = current.and_then(LiveSetLists::<T>::get).unwrap_or_default();
-        list.retain(|index| {
-            DataSegments::<T>::get(index).is_some_and(|info| info.status.counts_for_solutions())
-        });
-        let mut newly_live = NewlyLive::<T>::take();
-        newly_live.sort();
-        newly_live.dedup();
-        for index in newly_live {
-            // It may have stopped counting since it became `Live`
+        Self::process_live_set_changes(u32::MAX);
+        for index in LiveSetAdded::<T>::take() {
+            // It may have stopped counting since it was added
             DataSegments::<T>::mutate(index, |maybe_info| {
                 if let Some(info) = maybe_info
                     && info.status.counts_for_solutions()
                 {
                     info.first_live_version.get_or_insert(version);
-                    list.push(index);
                 }
             });
         }
-        let root = live_set_root(&list);
-        let len = list.len() as u64;
+        let (tree_bands, tree_root) = LiveWorkingTree::<T>::get();
+        let root = live_set_commitment(tree_bands, &tree_root);
+        let len = tree_root.count;
         LiveSetVersions::<T>::insert(
             version,
             LiveSetVersionInfo {
                 root,
                 len,
+                tree_bands,
+                tree_root,
                 created_at: frame_system::Pallet::<T>::block_number(),
             },
         );
-        LiveSetLists::<T>::insert(version, list);
         CurrentLiveSetVersion::<T>::put(version);
         Self::deposit_event(Event::LiveSetVersionCreated { version, root, len });
         Ok(version)

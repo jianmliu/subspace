@@ -3,11 +3,21 @@
 //! Run the measurement with
 //! `SKIP_WASM_BUILD=1 cargo test -p pallet-subspace --release live_sum_tree_cost -- --ignored --nocapture`
 
-use crate::live_sum_tree::{GROUP, LEAF_BITS, Word, apply_updates, bands_for, root, root_of_words, select};
+use crate::live_sum_tree::{
+    LeafChange, UpdateStats, apply_leaf_changes, apply_segment_changes, members, membership,
+};
 use crate::mock::Test;
+use crate::pallet::{LiveTreeLeafItems, LiveTreeNodeItems, LiveWorkingTree};
 use sp_io::TestExternalities;
 use sp_runtime::StateVersion;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
+use subspace_core_primitives::data_slots::{
+    LIVE_SET_LEAF_BITS, LiveSetTree, LiveSetWord, live_set_commitment, verify_live_set_membership,
+};
+use subspace_core_primitives::segments::DataSegmentIndex;
+
+type Word = LiveSetWord;
 
 /// Deterministic xorshift, so runs are comparable.
 struct Rng(u64);
@@ -33,73 +43,76 @@ impl Rng {
     }
 }
 
-fn count_bits(words: &[Word]) -> u64 {
-    words
-        .iter()
-        .flat_map(|w| w.iter())
-        .map(|b| b.count_ones() as u64)
-        .sum()
-}
-
+/// The working tree's commitment, members and proofs agree with the in-memory tree of
+/// `subspace_core_primitives`, through growth, changes and shrinking; sealed trees stay readable.
 #[test]
-fn sum_tree_matches_direct_root_and_select() {
+fn storage_tree_matches_core_tree() {
     let mut rng = Rng(7);
-    for leaves in [1u64, 5, 16, 17, 300, 4_097] {
-        let bands = bands_for(leaves);
-        let mut words: Vec<Word> = (0..leaves).map(|_| rng.word(30)).collect();
+    for space in [1u64, 200, 5_000, 70_000, 2_000_000] {
         TestExternalities::new_empty().execute_with(|| {
-            let updates: Vec<(u64, Word)> =
-                words.iter().enumerate().map(|(i, w)| (i as u64, *w)).collect();
-            apply_updates::<Test>(&updates, bands);
-            assert_eq!(root::<Test>(), root_of_words(&words, bands), "{leaves} leaves");
-            assert_eq!(root::<Test>().count, count_bits(&words));
-
-            // Change some leaves, clear others
-            let mut changes = Vec::new();
-            for _ in 0..(leaves / 3 + 1) {
-                let leaf = rng.next() % leaves;
-                let word = if rng.next() % 4 == 0 { [0; 32] } else { rng.word(60) };
-                words[leaf as usize] = word;
-                changes.push((leaf, word));
-            }
-            apply_updates::<Test>(&changes, bands);
-            assert_eq!(root::<Test>(), root_of_words(&words, bands), "{leaves} leaves after changes");
-
-            // select agrees with a scan of the bitvector
-            let mut positions = Vec::new();
-            for (leaf, word) in words.iter().enumerate() {
-                for (byte_index, byte) in word.iter().enumerate() {
-                    for bit in 0..8 {
-                        if byte >> bit & 1 == 1 {
-                            positions.push(leaf as u64 * LEAF_BITS + byte_index as u64 * 8 + bit);
-                        }
+            let mut live = BTreeSet::new();
+            let mut sealed = Vec::new();
+            for round in 0..6 {
+                let mut changes = Vec::new();
+                for _ in 0..(space.min(400) / 2 + 1) {
+                    let segment = rng.next() % space;
+                    // Late rounds mostly clear, to exercise shrinking
+                    let set = if round >= 4 { rng.next() % 5 == 0 } else { rng.next() % 4 != 0 };
+                    changes.push((DataSegmentIndex(segment), set));
+                    if set {
+                        live.insert(segment);
+                    } else {
+                        live.remove(&segment);
                     }
                 }
-            }
-            for _ in 0..50 {
-                if positions.is_empty() {
-                    break;
+                apply_segment_changes::<Test>(&changes);
+                let list: Vec<DataSegmentIndex> = live.iter().copied().map(DataSegmentIndex).collect();
+                let tree = LiveSetTree::new(&list);
+                let (bands, root) = LiveWorkingTree::<Test>::get();
+                let commitment = live_set_commitment(bands, &root);
+                assert_eq!((bands, root), (tree.bands(), tree.root_node()), "space {space} round {round}");
+                assert_eq!(commitment, tree.root());
+                assert_eq!(members::<Test>(bands, &root), list);
+                for _ in 0..20 {
+                    if list.is_empty() {
+                        break;
+                    }
+                    let index = rng.next() % list.len() as u64;
+                    let (segment, proof) = membership::<Test>(bands, &root, index).unwrap();
+                    assert_eq!(segment, list[index as usize]);
+                    assert_eq!(Some(proof.clone()), tree.proof(index));
+                    assert!(verify_live_set_membership(&commitment, list.len() as u64, index, segment, &proof));
                 }
-                let i = rng.next() % positions.len() as u64;
-                assert_eq!(select::<Test>(i), Some(positions[i as usize]));
+                assert_eq!(membership::<Test>(bands, &root, list.len() as u64), None);
+                sealed.push((bands, root, list));
             }
-            assert_eq!(select::<Test>(positions.len() as u64), None);
+            // Every sealed tree is still readable after later changes
+            for (bands, root, list) in sealed {
+                assert_eq!(members::<Test>(bands, &root), list);
+            }
         });
     }
 }
 
 #[test]
-fn clearing_everything_empties_storage() {
+fn clearing_everything_leaves_the_empty_tree() {
     TestExternalities::new_empty().execute_with(|| {
-        let bands = bands_for(40);
-        let updates: Vec<(u64, Word)> = (0..40).map(|i| (i, [0xff; 32])).collect();
-        apply_updates::<Test>(&updates, bands);
-        let cleared: Vec<(u64, Word)> = (0..40).map(|i| (i, [0; 32])).collect();
-        apply_updates::<Test>(&cleared, bands);
-        assert_eq!(root::<Test>().count, 0);
-        assert_eq!(crate::pallet::LiveTreeLeaves::<Test>::iter().count(), 0);
-        assert_eq!(crate::pallet::LiveTreeNodes::<Test>::iter().count(), 0);
+        let set: Vec<(DataSegmentIndex, bool)> = (0..40).map(|i| (DataSegmentIndex(i * 1_000), true)).collect();
+        apply_segment_changes::<Test>(&set);
+        assert_eq!(LiveWorkingTree::<Test>::get().1.count, 40);
+        let clear: Vec<(DataSegmentIndex, bool)> = set.iter().map(|(s, _)| (*s, false)).collect();
+        apply_segment_changes::<Test>(&clear);
+        let (bands, root) = LiveWorkingTree::<Test>::get();
+        assert_eq!((bands, root.count), (0, 0));
+        assert_eq!(live_set_commitment(bands, &root), LiveSetTree::new(&[]).root());
     });
+}
+
+/// Replace whole leaf words, as the measurement does.
+fn apply_words(updates: &[(u64, Word)]) -> UpdateStats {
+    let changes: BTreeMap<u64, LeafChange> =
+        updates.iter().map(|(leaf, word)| (*leaf, LeafChange::Word(*word))).collect();
+    apply_leaf_changes::<Test>(changes)
 }
 
 struct Sample {
@@ -108,7 +121,7 @@ struct Sample {
     commit_us: f64,
     reads: f64,
     writes: f64,
-    hashes: f64,
+    leaves: f64,
 }
 
 fn mean(samples: &[Sample], f: impl Fn(&Sample) -> f64) -> f64 {
@@ -116,11 +129,11 @@ fn mean(samples: &[Sample], f: impl Fn(&Sample) -> f64) -> f64 {
 }
 
 /// One block: `updates` leaf changes, then the state root and the commit to the backend.
-fn block(ext: &mut TestExternalities, rng: &mut Rng, leaves: u64, updates: usize, bands: u8) -> Sample {
+fn block(ext: &mut TestExternalities, rng: &mut Rng, leaves: u64, updates: usize) -> Sample {
     let changes: Vec<(u64, Word)> = (0..updates).map(|_| (rng.next() % leaves, rng.word(64))).collect();
     let (apply_us, stats) = ext.execute_with(|| {
         let t = Instant::now();
-        let stats = apply_updates::<Test>(&changes, bands);
+        let stats = apply_words(&changes);
         (t.elapsed().as_secs_f64() * 1e6, stats)
     });
     let root_us = ext.execute_with(|| {
@@ -135,19 +148,19 @@ fn block(ext: &mut TestExternalities, rng: &mut Rng, leaves: u64, updates: usize
         apply_us,
         root_us,
         commit_us,
-        reads: stats.reads as f64,
-        writes: stats.writes as f64,
-        hashes: stats.hashes as f64,
+        reads: stats.reads as f64 + 1.0,
+        writes: stats.writes as f64 + 1.0,
+        leaves: stats.leaves as f64,
     }
 }
 
 /// Plain overwrites of `n` random existing leaf items, for the cost of a write alone.
-fn plain_writes(ext: &mut TestExternalities, rng: &mut Rng, items: u64, n: usize) -> (f64, f64) {
-    let picks: Vec<u64> = (0..n).map(|_| rng.next() % items).collect();
+fn plain_writes(ext: &mut TestExternalities, rng: &mut Rng, n: usize) -> (f64, f64) {
     let words: Vec<Word> = (0..n).map(|_| rng.word(64)).collect();
     ext.execute_with(|| {
-        for (item, word) in picks.iter().zip(&words) {
-            crate::pallet::LiveTreeLeaves::<Test>::insert(item, [*word; GROUP]);
+        for word in &words {
+            let key = subspace_core_primitives::hashes::blake3_hash(word);
+            LiveTreeLeafItems::<Test>::insert(key, [*word; 16]);
         }
     });
     let root_us = ext.execute_with(|| {
@@ -172,8 +185,7 @@ fn live_sum_tree_cost() {
 
     // data_index space including two years of expired writes (aip-3-analysis/runtime_work)
     for (label, index_space) in [("today", 1_356_688u64), ("100x", 86_284_275u64)] {
-        let leaves = index_space.div_ceil(LEAF_BITS);
-        let bands = bands_for(leaves);
+        let leaves = index_space.div_ceil(LIVE_SET_LEAF_BITS);
         let mut rng = Rng(42);
         let mut ext = TestExternalities::new_empty();
 
@@ -184,35 +196,35 @@ fn live_sum_tree_cost() {
             let end = (start + chunk).min(leaves);
             let updates: Vec<(u64, Word)> = (start..end).map(|leaf| (leaf, rng.word(64))).collect();
             ext.execute_with(|| {
-                apply_updates::<Test>(&updates, bands);
+                apply_words(&updates);
             });
             ext.commit_all().expect("commit");
             start = end;
         }
-        let (items_leaves, items_nodes) = ext.execute_with(|| {
+        let (bands, items_leaves, items_nodes) = ext.execute_with(|| {
             (
-                crate::pallet::LiveTreeLeaves::<Test>::iter_keys().count(),
-                crate::pallet::LiveTreeNodes::<Test>::iter_keys().count(),
+                LiveWorkingTree::<Test>::get().0,
+                LiveTreeLeafItems::<Test>::iter_keys().count(),
+                LiveTreeNodeItems::<Test>::iter_keys().count(),
             )
         });
         println!(
-            "\n== {label}: {leaves} leaves, {bands} bands, {items_leaves} leaf items, {items_nodes} node items; built in {:.1} s",
+            "\n== {label}: {leaves} leaves, {bands} bands, {items_leaves} leaf items, {items_nodes} node items (incl. superseded); built in {:.1} s",
             t.elapsed().as_secs_f64()
         );
         println!(
-            "  {:>7} {:>6} {:>6} {:>7} {:>9} {:>9} {:>9} {:>9} {:>11} {:>7}",
-            "updates", "reads", "writes", "hashes", "apply ms", "root ms", "commit ms", "total ms", "weight ms", "% block"
+            "  {:>7} {:>6} {:>6} {:>9} {:>9} {:>9} {:>9} {:>11} {:>7}",
+            "updates", "reads", "writes", "apply ms", "root ms", "commit ms", "total ms", "weight ms", "% block"
         );
         for updates in [64usize, 256, 512, 1_024, 2_752] {
-            let samples: Vec<Sample> = (0..BLOCKS).map(|_| block(&mut ext, &mut rng, leaves, updates, bands)).collect();
+            let samples: Vec<Sample> = (0..BLOCKS).map(|_| block(&mut ext, &mut rng, leaves, updates)).collect();
             let total = mean(&samples, |s| s.apply_us + s.root_us + s.commit_us);
             let weight = mean(&samples, |s| s.reads * READ_US + s.writes * WRITE_US);
             println!(
-                "  {:>7} {:>6.0} {:>6.0} {:>7.0} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>11.1} {:>6.1}%",
-                updates,
+                "  {:>7} {:>6.0} {:>6.0} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>11.1} {:>6.1}%",
+                mean(&samples, |s| s.leaves),
                 mean(&samples, |s| s.reads),
                 mean(&samples, |s| s.writes),
-                mean(&samples, |s| s.hashes),
                 mean(&samples, |s| s.apply_us) / 1e3,
                 mean(&samples, |s| s.root_us) / 1e3,
                 mean(&samples, |s| s.commit_us) / 1e3,
@@ -221,29 +233,39 @@ fn live_sum_tree_cost() {
                 weight / NORMAL_BLOCK_US * 100.0,
             );
         }
-        for n in [1_000usize] {
-            let runs: Vec<(f64, f64)> = (0..BLOCKS).map(|_| plain_writes(&mut ext, &mut rng, items_leaves as u64, n)).collect();
-            let root = runs.iter().map(|r| r.0).sum::<f64>() / runs.len() as f64;
-            let commit = runs.iter().map(|r| r.1).sum::<f64>() / runs.len() as f64;
-            println!(
-                "  calibration: {n} plain overwrites of 512-byte items: root {:.2} ms, commit {:.2} ms, {:.1} µs per write",
-                root / 1e3,
-                commit / 1e3,
-                (root + commit) / n as f64
-            );
-        }
-    }
-
-    // PoC-2 today: rebuild the root over the whole live list at each version
-    for len in [554_189usize, 5_541_893] {
-        let list: Vec<subspace_core_primitives::segments::DataSegmentIndex> =
-            (0..len as u64).map(subspace_core_primitives::segments::DataSegmentIndex).collect();
-        let t = Instant::now();
-        let _ = subspace_core_primitives::data_slots::live_set_root(&list);
+        let runs: Vec<(f64, f64)> = (0..BLOCKS).map(|_| plain_writes(&mut ext, &mut rng, 1_000)).collect();
+        let root = runs.iter().map(|r| r.0).sum::<f64>() / runs.len() as f64;
+        let commit = runs.iter().map(|r| r.1).sum::<f64>() / runs.len() as f64;
         println!(
-            "\n  rebuild of the live-list root (PoC-2 today) over {len} segments: {:.2} s native; the list is one storage item of {:.1} MiB",
-            t.elapsed().as_secs_f64(),
-            len as f64 * 8.0 / 1048576.0
+            "  calibration: 1000 inserts of 512-byte items: root {:.2} ms, commit {:.2} ms, {:.1} µs per write",
+            root / 1e3,
+            commit / 1e3,
+            (root + commit) / 1_000.0
         );
     }
+}
+
+/// Queued changes are applied at most `max_leaves` leaves at a time, in order; the rest wait.
+#[test]
+fn queued_changes_respect_the_leaf_budget() {
+    use crate::pallet::{LiveSetAdded, LiveSetChanges};
+    TestExternalities::new_empty().execute_with(|| {
+        // 600 segments in 600 distinct leaves, then segment 0 cleared again
+        let mut queue: Vec<(DataSegmentIndex, bool)> =
+            (0..600).map(|i| (DataSegmentIndex(i * LIVE_SET_LEAF_BITS), true)).collect();
+        queue.push((DataSegmentIndex(0), false));
+        LiveSetChanges::<Test>::put(queue);
+
+        crate::Pallet::<Test>::process_live_set_changes(512);
+        assert_eq!(LiveWorkingTree::<Test>::get().1.count, 512);
+        assert_eq!(LiveSetChanges::<Test>::get().len(), 89);
+        assert_eq!(LiveSetAdded::<Test>::get().len(), 512);
+
+        // The next call reaches the clear of segment 0, in a leaf already touched before
+        crate::Pallet::<Test>::process_live_set_changes(512);
+        assert!(LiveSetChanges::<Test>::get().is_empty());
+        let (bands, root) = LiveWorkingTree::<Test>::get();
+        assert_eq!(root.count, 599);
+        assert_eq!(members::<Test>(bands, &root).first(), Some(&DataSegmentIndex(LIVE_SET_LEAF_BITS)));
+    });
 }
