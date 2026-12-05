@@ -143,7 +143,7 @@ The writer holds the data, so the writer challenges each replica once after its 
 
 ### 5.3 Protocol audits
 
-The runtime cannot challenge (it does not hold data), so audits are **duties**: at each era, for each `Live` replica, the runtime assigns an **auditor**, another replica of the same object with a different beneficial owner, chosen by the block's randomness. The auditor must commit a challenge within the era. An auditor that skips its duty forfeits its audit fee and accrues a strike. The audit is paid from `challenge_share`. Assignment is lazy: the duty for (object, era) is a pure function of randomness and the replica set, so nothing is stored or iterated per era; an auditor proves its duty when it commits. This settles the scheme's open issue 7 for the PoC, and its weakness (colluding replicas audit each other gently) is the one the scheme states in its Section 12.3.
+The runtime cannot challenge (it does not hold data), so audits are **duties**. Following AIP-4 Section 5, a replica receives one audit per `G_c` (1 GiB) it holds per era, each on an object drawn by size; for each such audit the runtime assigns an **auditor**, another replica of the same object with a different beneficial owner, chosen by the block's randomness. The auditor must commit a challenge within the era. An auditor that skips its duty forfeits its audit fee and accrues a strike. The audit is paid from `challenge_share`. Assignment is lazy: the duty for (object, era) is a pure function of randomness and the replica set, so nothing is stored or iterated per era; an auditor proves its duty when it commits. This settles the scheme's open issue 7 for the PoC, and its weakness (colluding replicas audit each other gently) is the one the scheme states in its Section 12.3.
 
 ### 5.4 Publish challenges (AIP-4 Section 5a)
 
@@ -153,7 +153,7 @@ The runtime cannot challenge (it does not hold data), so audits are **duties**: 
 | Answer | `publish_answer(id, data: [32-byte scalar; 2^15], com, path, y, π)` | Merkle path; `z = H(com ‖ blake3(data))` (Fiat–Shamir); evaluate the submitted values' polynomial at `z` by the barycentric formula over the 2^15 domain; check `y` equals it and that `π` opens `com` to `y` at `z` |
 | Deadline (`T_pub`) | `on_initialize` | not answered: slash `s`, deposit returned with a share, repair |
 
-- **Change from AIP-4.** AIP-4 has the beacon pick the point *after* submission, which would require keeping 1 MiB in state until the next block. The data are fixed by the commitment, so a Fiat–Shamir point derived from the submitted data is as sound and needs one transaction and no state: a respondent with wrong data would need `z` to be one of at most 2^15 roots of a nonzero polynomial, for each attempt. The reader then reads the record from the block body.
+- **Change from AIP-4, since adopted in AIP-4 Section 5a.** AIP-4 had the beacon pick the point *after* submission, which would require keeping 1 MiB in state until the next block. The data are fixed by the commitment, so a Fiat–Shamir point derived from the submitted data is as sound and needs one transaction and no state: a respondent with wrong data would need `z` to be one of at most 2^15 roots of a nonzero polynomial, for each attempt. The reader then reads the record from the block body.
 - **Cost.** One barycentric evaluation (2^15 multiplications and one batch inversion) and one KZG check in Wasm, plus 1 MiB of block space. Measured in Section 7.
 
 ### 5.5 Repair and exit
@@ -228,7 +228,7 @@ For the retrieval challenge scheme: its open issues 1 (`GT` serialization), 2 (r
 
 ## 10a. Step 1 results
 
-The cryptography of step 1 is in [`crates/sp-data-domain`](../../crates/sp-data-domain), with results in [`challenge_costs/`](./challenge_costs/). On one core: encapsulation 1.9 ms per constraint; the replica's opening at a fresh point 291 ms (a full 2^15-point MSM, which FHS24's 1 ms decapsulation figure excludes); answer check 0.2 µs; D1 0.85 ms; D2 1.3 ms per constraint; publish check 10.3 ms. Consequences: `ℓ` = 1 by default; a replica's audit cost follows its number of objects (one core answers about 42,000 challenges per era), so AIP-4 should set a minimum object size or challenge per volume of data. Still to do in step 1: `no_std` for the runtime, and test vectors.
+The cryptography of step 1 is in [`crates/sp-data-domain`](../../crates/sp-data-domain), with results in [`challenge_costs/`](./challenge_costs/). On one core: encapsulation 1.9 ms per constraint; the replica's opening at a fresh point 291 ms (a full 2^15-point MSM, which FHS24's 1 ms decapsulation figure excludes); answer check 0.2 µs; D1 0.85 ms; D2 1.3 ms per constraint; publish check 10.3 ms. Consequences, adopted in AIP-4 Section 5: `ℓ` = 1 by default, and protocol challenges by volume (one per GiB held per replica per era) rather than per object, since a replica's cost per challenge is fixed and one core answers about 42,000 per era. Still to do in step 1: `no_std` for the runtime, and test vectors.
 
 ## 10. Work breakdown
 

@@ -99,7 +99,10 @@ Availability rests on three things:
   - The replica answers by revealing the key, which is checked with one hash.
   - Pairings are evaluated on chain only in disputes, via precompile / host functions registered in both the domain executor and the consensus fraud-proof verifier (`sp-domains-fraud-proof`) so disputed domain state transitions remain verifiable on the consensus chain.
 - **Schedule.**
-  - Every replica of every `Live` object is challenged at least once per period `P_c` (proposed: one era) by protocol challenges chosen with a random beacon.
+  - **Protocol challenges by volume, not by object.** In each period `P_c` (proposed: one era), each replica receives `⌈held / G_c⌉` protocol challenges, where `held` is the bytes of `Live` objects it holds and `G_c` is 1 GiB. Each challenge picks an object weighted by size, using a random beacon, and then a record uniformly. An object of size `σ` is therefore challenged about `σ / G_c` times per period per replica: objects of 1 GiB or more at least about once per era, a 1 MiB object about once every 1,000 eras.
+  - **Why.** Answering a challenge costs the replica an opening of a 1 MiB record at a fresh point, a full 2^15-point MSM: 0.29 core-seconds, measured ([`aip-4-analysis/challenge_costs`](./aip-4-analysis/challenge_costs/)). One core answers about 42,000 challenges per era. Challenging every object every era would tie an operator's cost to its number of objects, not its bytes: 100 TiB held as 1 GiB objects needs about 2.4 cores, as 1 MiB objects about 2,400. By volume, it needs about 2.4 cores per 100 TiB whatever the object sizes.
+  - **Small objects that need frequent checks** are checked by their owner or by anyone holding them, through permissionless challenges below. Their fee `f_c` covers the replica's cost. Applications with many small objects can also pack them into larger ones.
+  - **One constraint per challenge** (`ℓ` = 1) by default. Each extra constraint costs the replica another 0.29 core-seconds and adds no more than a second challenge would.
   - Anyone holding the data may also challenge, paying a refundable dispute deposit plus a small non-refundable challenge fee `f_c` credited to the challenged operator when it answers correctly (both returned with a slash share if the replica fails), preventing griefing floods against honest operators.
 - **Failure.** A failed or unanswered challenge slashes the replica's reserved bond by a fraction `s`, pays the challenger, and starts repair. A replica that fails repeatedly is dropped, and its full reservation is slashed.
 
@@ -108,7 +111,7 @@ Availability rests on three things:
 A retrieval challenge proves that a replica holds a record, not that it delivers it. Publish challenges guarantee delivery:
 
 - **Opening.** A reader that has been refused a piece of a `Live` object opens a publish challenge naming the replica and the piece, with a deposit `d_pub`.
-- **Answering.** The replica must publish the piece in a Data Domain block within `T_pub`. The runtime checks it against the record commitment without recomputing the commitment: a beacon picks a point after submission, the replica opens the commitment there, and the runtime evaluates the submitted values at that point (as in the recovery bounty's on-chain fallback, Durable gate analysis Section 8.6).
+- **Answering.** The replica must publish the piece in a Data Domain block within `T_pub`. The runtime checks it against the record commitment without recomputing the commitment, in one transaction: the evaluation point is derived by hashing the commitment and the submitted values (Fiat–Shamir), the replica includes the commitment's opening at that point, and the runtime evaluates the submitted values there by the barycentric formula. The values are fixed by the commitment, so wrong values would pass only if the hashed point were one of at most 2^15 roots of a nonzero polynomial. No state is kept between blocks. Measured: 10.3 ms of native verification and 1 MiB of block space ([`aip-4-analysis/challenge_costs`](./aip-4-analysis/challenge_costs/)).
 - **Outcomes.**
   - If the piece is published in time, the reader's deposit pays for the block space and the reader obtains the piece from the domain. A replica that refuses reads therefore gains nothing and pays for publication.
   - If it is not, the replica's reservation for the object is slashed by `s`, the reader's deposit is returned with a share of the slash, and repair starts, as for a failed retrieval challenge.
@@ -142,8 +145,10 @@ A retrieval challenge proves that a replica holds a record, not that it delivers
 | `r` | 3 | distinct independence profiles |
 | `margin` | 2 | per-replica reservation at least `(margin / r) × value_at_risk` |
 | `P_c` (challenge period) | one era (2,016 blocks) | |
+| `G_c` (protocol challenge volume) | 1 GiB | one protocol challenge per `G_c` held per replica per `P_c`, objects weighted by size |
+| `ℓ` (constraints per challenge) | 1 | each costs the replica 0.29 core-seconds |
 | `s` (slash fraction per failed challenge) | 10% of the reservation | full reservation on repeated failure; also for unanswered publish challenges |
-| `f_c` (permissionless challenge fee) | governance-set | paid to the challenged replica if it answers; refunded with slash share if it fails |
+| `f_c` (permissionless challenge fee) | governance-set, at least the replica's cost of an answer | paid to the challenged replica if it answers; refunded with slash share if it fails |
 | `T_pub` (publish deadline) | 100 blocks | |
 | `d_pub` (publish challenge deposit) | the block-space cost of one piece | |
 | `b_avail` (stage-1 availability bond per segment) | governance-set | reserved by each attesting replica until `Recoverable` |
@@ -221,7 +226,7 @@ A code-level design of a minimal Data Domain for the proof of concept, as a stan
 - **接口**：按 `(命名空间, key)` 定位对象。对象分两类：Mutable，所有者可以更新或删除；Sealed，不可修改，只能按创建时约定的条件释放（语义与 AIP-3 相同），他人依赖的数据必须用 Sealed。
 - **可用性**：
   - 至少 3 个副本，放在彼此独立的运营者上（托管商、法域、实际控制人都不同），按质押加权分配；
-  - 每个 era 至少对每个副本做一次 KZG-WE 取回挑战（无需许可的外部挑战需附小额不可退挑战费以防刷量骚扰，争议时的配对运算通过注册在 domain 执行器与 `sp-domains-fraud-proof` 中的宿主函数完成），失败即罚没并开始修复；
+  - KZG-WE 取回挑战按数据量而不是按对象调度：每个副本每个 era 按所持数据每 1 GiB 接受一次协议挑战，按大小加权选对象。原因是实测副本应答一次要在新的点打开 1 MiB 记录，约 0.29 核秒，一个核每个 era 约能应答 4.2 万次；若每个对象每个 era 都挑战，成本就取决于对象个数而不是字节数（100 TiB 存成 1 GiB 对象约需 2.4 个核，存成 1 MiB 对象约需 2,400 个核）。需要更频繁检查的小对象由所有者或任何持有者发起无需许可的挑战，挑战费至少覆盖副本的应答成本；默认每次挑战只用一个约束点。外部挑战的挑战费也用于防刷量骚扰，争议时的配对运算通过注册在 domain 执行器与 `sp-domains-fraud-proof` 中的宿主函数完成；失败即罚没并开始修复；
   - 运营者退出前，必须等接替者拿到数据（修复期间若幸存副本拒绝提供数据，可对其发起“公布或罚没”挑战）。
 - **单副本均衡上限跟随质押**：对象能承担的价值 ≤ `r × min_i bond_reserved(object, i) ÷ margin`（建议 `margin = 2`，即每个副本至少保留 `value_at_risk × margin / r` 的可罚没质押），防止大质押节点与极小质押节点混配造成低成本串谋毁灭；同一份质押只担保一个对象；其他资产（如 BTC）通过治理定期设定的系数换算成 AI3，全局系数更新按游标分批重算，共识里不使用价格预言机。超出上限的对象，要么增加质押，要么迁入 PoAS。以 2026-12-05 的数值为例，全部质押约可担保 10.4 万美元；上限会随质押和价格增长。
 - **与 PoAS 的衔接**：
@@ -229,5 +234,5 @@ A code-level design of a minimal Data Domain for the proof of concept, as a stan
   - 作为 Route C 的入口，对象需要时迁入数据段，记录格式相同，不必重新计算承诺；达到 Recoverable 后才进入承担价值的阶段。
 - **BTC 质押**：用 WE 罚没的原生 BTC 质押单独写成 AIP-5；按 AIP-5 计入的 BTC 质押视同保留质押，以 BTC 计价的对象由 BTC 质押担保时不需要换算。
 - **兼容性**：运营这个 domain 本身通过既有 domains 框架注册（启用链上配对争议需在共识端 `sp-domains-fraud-proof` 注册配对宿主函数）；与共识相关的确认消息和释放消息属于 AIP-3 和 AIP-6。
-- **读取保证**：新增“公布或罚没”挑战。读者被拒绝读取时可以发起挑战，运营者必须在期限内把 piece 公布到 domain 区块里，否则按失败挑战罚没；公布的区块空间由读者押金支付，所以拒绝读取的运营者得不到任何好处。日常读取仍在链下进行，由读者付费。
+- **读取保证**：新增“公布或罚没”挑战。读者被拒绝读取时可以发起挑战，运营者必须在期限内把 piece 公布到 domain 区块里，否则按失败挑战罚没；公布的区块空间由读者押金支付，所以拒绝读取的运营者得不到任何好处。评估点由承诺和提交的数据哈希得出（Fiat–Shamir），一笔交易完成校验，不需要跨区块暂存数据；实测原生校验 10.3 ms，占 1 MiB 区块空间。日常读取仍在链下进行，由读者付费。
 - **待定**：大对象的读取延迟上限；如何证明运营者真的彼此独立；提名人的质押是否可罚没；换算系数的更新周期和余量；协议挑战的资金和调度；恢复赏金的参数。
