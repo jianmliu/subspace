@@ -15589,6 +15589,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "subspace-data-segments"
+version = "0.1.0"
+dependencies = [
+ "parity-scale-codec",
+ "subspace-core-primitives",
+ "subspace-erasure-coding",
+ "subspace-kzg",
+ "subspace-verification",
+]
+
+[[package]]
 name = "subspace-erasure-coding"
 version = "0.1.0"
 dependencies = [

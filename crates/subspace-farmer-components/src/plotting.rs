@@ -458,8 +458,9 @@ where
 pub struct EncodedSector {
     /// Information about sector that was plotted
     pub plotted_sector: PlottedSector,
-    raw_sector: RawSector,
-    sector_contents_map: SectorContentsMap,
+    // PoC-1: visible to `crate::replacement`
+    pub(crate) raw_sector: RawSector,
+    pub(crate) sector_contents_map: SectorContentsMap,
 }
 
 /// Encode downloaded sector.
@@ -641,7 +642,8 @@ pub fn write_sector(
     Ok(())
 }
 
-fn record_encoding<PosTable>(
+// PoC-1: visible to `crate::replacement`
+pub(crate) fn record_encoding<PosTable>(
     pos_seed: &PosSeed,
     record: &mut Record,
     mut encoded_chunks_used: EncodedChunksUsed<'_>,

@@ -10,6 +10,8 @@ pub mod file_ext;
 pub mod plotting;
 pub mod proving;
 pub mod reading;
+// PoC-1 (AIP-3 Section 6): record replacement
+pub mod replacement;
 pub mod sector;
 mod segment_reconstruction;
 

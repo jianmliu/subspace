@@ -1,0 +1,22 @@
+[package]
+name = "subspace-data-segments"
+version = "0.1.0"
+authors = ["Jianming Liu"]
+edition.workspace = true
+license = "0BSD"
+description = "PoC-1 for AIP-3 and AIP-6: data segments, data slots, live sets, record replacement"
+publish = false
+include = [
+    "/src",
+    "/Cargo.toml",
+]
+
+[dependencies]
+parity-scale-codec = { workspace = true, features = ["derive", "std"] }
+subspace-core-primitives = { workspace = true, features = ["std"] }
+subspace-erasure-coding = { workspace = true, features = ["std"] }
+subspace-kzg = { workspace = true, features = ["std"] }
+subspace-verification = { workspace = true, features = ["std", "kzg"] }
+
+[lints]
+workspace = true
