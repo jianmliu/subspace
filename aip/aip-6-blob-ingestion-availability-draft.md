@@ -17,9 +17,10 @@ AIP-3 adds data segments to Autonomys but leaves open how their bytes enter the 
 
 **Writing.** A writer submits a **blob**: a byte string with a retention predicate. Blocks carry only one 48-byte segment commitment per data segment. The bytes and the record commitments never enter blocks. Every node derives the data segment headers from these extrinsics. The writer publishes the segments' pieces, each holding its record commitment, and a commitment manifest to the DSN. Before a blob goes `Live`, the availability verifier checks that each segment commitment is a consistent erasure code, and a fraud proof removes any blob shown to be inconsistent later.
 
-**Availability.** A data segment moves `Pending → Live → Plotted`, and the roles are split:
+**Availability.** A data segment moves `Pending → Live → Plotted → Recoverable`, and the roles are split:
 - **`Pending → Live` detects withholding.** It is decided by a replaceable verifier: attestation by Data Domain operators in stage 1, and data availability sampling on the segment's native two-dimensional code in stage 2, which is specified separately in AIP-7.
-- **`Live → Plotted` proves recoverability.** It is decided by solutions on the blob's pieces, which only farmers who obtained the pieces can produce.
+- **`Live → Plotted` shows replication.** It is decided by solutions on the blob's pieces as a whole, which only farmers who obtained the pieces can produce.
+- **`Plotted → Recoverable` proves recoverability, segment by segment.** Every segment must show enough hits that at least half of its pieces are held, the minimum for reconstruction. Value-bearing data waits for `Recoverable`, and until then it stays in the custody of Data Domain replicas or of the writer.
 - **Demotion.** A blob that is clearly under-replicated at its deadline leaves the live set, and its writer forfeits the storage escrow.
 
 Plotters never wait for unavailable pieces: a data slot whose piece cannot be fetched stays empty until the farmer refills it. A per-era blob quota, computed from the plotting rate measured on chain, and a congestion price keep writes within what the network actually plots.
@@ -79,14 +80,15 @@ No node needs the blob's bytes or its record commitments to do this. The header 
 #### 5.1 States
 
 ```text
-Open → Pending → Live → Plotted
+Open → Pending → Live → Plotted → Recoverable
          ↘          ↘
          Dropped     Demoted
 ```
 
 - `Pending`: archived but not confirmed. **Not selectable for plotting** (AIP-3, Section 3).
 - `Live`: confirmed by the stage's verifier. Selectable for data slots.
-- `Plotted`: recoverability shown by solutions (5.4). Applications that rely on the data for value, such as WE ciphertexts or AIP-5 slashing ciphertexts, MUST wait for `Plotted`.
+- `Plotted`: replication shown by solutions, blob-wide (5.4). It does **not** show that every segment can be reconstructed.
+- `Recoverable`: every segment shown, by its own hits, to have at least half of its pieces held (5.4). Applications that rely on the data for value, such as WE ciphertexts or AIP-5 slashing ciphertexts, MUST wait for `Recoverable`. `Plotted` and `Recoverable` are milestones of a `Live` blob: its segments keep counting for solutions as `Live` ones do (AIP-3).
 - `Dropped`: not confirmed within `T_live`, or shown to be inconsistent while `Pending` (5.1a). It never entered the live set. The storage escrow is refunded, except after a proof of inconsistency, when it is forfeited; the replication charge is kept.
 - `Demoted`: shown to be under-replicated at its deadline (5.5). It leaves the live set.
 
@@ -114,8 +116,9 @@ Because the writer computes the segment commitment, nodes must check that it des
 - Each replica checks that every segment of the blob is consistent (5.1a) before it attests.
 - When the object is `Live` in the Data Domain, with `r` replicas each holding it and each having passed a retrieval challenge, the Data Domain sends a consensus-bound attestation naming the blob and its segment commitments.
 - The attestation is accepted once the domain's execution receipt is final on the consensus chain. The blob becomes `Live`.
-- **What it rests on.** Each attesting replica reserves the per-segment availability bond `b_avail` of AIP-4 Section 8 until `Plotted` (or `Dropped` / `Demoted`). Operators who attest to data they do not hold fail retrieval challenges and have that bond slashed under AIP-4 (or under AIP-5 for BTC stake). Withholding from the DSN while holding the data is caught by 5.4 and 5.5, which likewise slashes `b_avail`.
-- **Application value caps do not apply** to the attestation, because a blob's risk before `Plotted` is bounded per segment by `b_avail`, not by an application's value at risk. The writer pays the Data Domain lease until `Plotted`, after which the Data Domain object MAY be released.
+- **What it rests on.** Each attesting replica reserves the per-segment availability bond `b_avail` of AIP-4 Section 8 until `Recoverable` (or `Dropped` / `Demoted`). Operators who attest to data they do not hold fail retrieval challenges and have that bond slashed under AIP-4 (or under AIP-5 for BTC stake). Withholding from the DSN while holding the data is caught by 5.4 and 5.5, which likewise slashes `b_avail`.
+- **Application value caps do not apply** to the attestation, because a blob's risk before `Recoverable` is bounded per segment by `b_avail`, not by an application's value at risk. The writer pays the Data Domain lease until `Recoverable`, after which the Data Domain object MAY be released.
+- **Custody until `Recoverable`, in both stages.** At large live sets, per-segment evidence takes months (5.4). Value-bearing blobs therefore keep Data Domain replicas, or the writer keeps the data, until `Recoverable`. In stage 2 this custody is the writer's choice and cost. Blobs that carry no value at risk need neither.
 
 #### 5.3 Stage 2: sampling (AIP-7)
 
@@ -148,18 +151,28 @@ Because the writer computes the segment commitment, nodes must check that it des
   | 100,000 | 46.1 | 4.6 | 0.72 |
   | 541,000 (64 TiB, AIP-3 capacity at `φ` = 0.5) | 8.5 | 0.85 | 0.13 |
 
-- **Rule.** A blob is `Plotted` when both hold:
+- **Plotted (replicated).** A blob is `Plotted` when both hold:
   - the lower confidence bound (`1 − ε_P`) of `ρ_b` is at least `ρ_P`, evaluated in the `no_std` runtime by an exact integer/fixed-point Poisson-binomial bound (no floating-point arithmetic);
   - every segment of the blob has at least `h_seg` hits.
+- **Recoverable.** A `Plotted` blob is `Recoverable` when, for every segment `j`, the lower confidence bound (`1 − ε_seg`) of its own relative replication `ρ_j = hits_j / (μ_hits(b) / n_b)` is at least `ρ_seg`. A segment needs 128 of its 256 pieces to be reconstructed, so `ρ_j ≥ 0.5` is the recoverability edge, and `ρ_seg` = 0.6 leaves a margin.
+- **Why both, measured.** A Monte Carlo over blob sizes, live-set sizes, and fill rates ([`aip-6-analysis/plotted_stats`](./aip-6-analysis/plotted_stats/)) gave the following.
+  - **The blob-wide rule alone lets an unrecoverable segment through.** With one segment 129/256 withheld, blobs of 8 or 64 segments became `Plotted` in 100% of trials, after 5–46 days. Single-segment blobs did so in 1.2–1.9%, because ρ_P = 0.5 sits at the edge and the test repeats every era.
+  - **The per-segment bound stops it.** With one segment withheld, no 8- or 64-segment blob became `Recoverable`, and single-segment blobs did so in at most 0.3%.
+  - **But per-segment evidence is slow.** Each segment needs about 40 expected hits. For a 64-segment blob at `N` = 10,000 live segments, honest blobs became `Recoverable` after 29 days when slots were filled at 5% a day, and 160 days at the recent realized 0.15% a day, against 5 and 29 days to `Plotted`. At `N` = 541,000 (AIP-3 capacity), 8- and 64-segment blobs essentially do not become `Recoverable` within a year. That is why value-bearing data keeps custody until `Recoverable` (5.2).
 
 #### 5.5 Deadline and demotion
 
 - **The deadline adapts to the evidence available.** Demotion requires evidence of under-replication, not merely missing evidence of replication:
   - At `T_min` after `Live`, and at every era thereafter, the chain tests the blob.
-  - If the **upper** confidence bound (`1 − ε_D`, computed by the same deterministic integer bound) of `ρ_b` is below `ρ_D`, or that of any one segment is, the blob is `Demoted`.
-  - Otherwise it stays `Live` until it is `Plotted` or the next test.
+  - If the **upper** confidence bound (`1 − ε_D`, computed by the same deterministic integer bound) of `ρ_b` is below `ρ_D`, the blob is `Demoted`.
+  - If that of any one segment is below `ρ_D,seg`, the blob is `Demoted`.
+  - Otherwise it stays `Live` until it is `Recoverable` or the next test.
 - **Why the upper bound.** Evidence accrues slowly for small blobs, for large live sets, and while few slots have been filled since `v_b`. A 1-segment blob at 541,000 live segments sees at most 0.13 hits a day. Demoting on missing evidence would penalise honest writers of small blobs. Demoting only on positive evidence of under-replication does not.
-- **Segment-level test.** Withholding part of a segment, for example 129 of its 256 pieces so that it cannot be reconstructed, roughly halves its hit rate. The per-segment test catches this once a segment's expected hits reach about 20.
+- **Segment-level test.** Withholding part of a segment, for example 129 of its 256 pieces so that it cannot be reconstructed, roughly halves its hit rate, to `ρ_j` ≈ 0.5.
+  - A per-segment demotion threshold of `ρ_D` = 0.25 would never fire on it, so segments use `ρ_D,seg` = 0.6.
+  - In simulation, a blob with one such segment was demoted after a median of about 160 days at fast filling. It was not demoted within a year at the recent realized fill rate.
+  - Honest blobs, including ones with 20% of fetches failing (`ρ` = 0.8), were never demoted ([`aip-6-analysis/plotted_stats`](./aip-6-analysis/plotted_stats/)).
+  - Until demotion, such a blob never becomes `Recoverable`, so applications that wait for `Recoverable` are unaffected.
 - **Effects of demotion:**
   - the blob's segments leave the live set at the next version, counted against AIP-3's hard-expiry rate limit `x`;
   - the storage escrow is forfeited to the farmers' reward pool, and the replication charge is kept;
@@ -222,7 +235,7 @@ A blob pays, at `open_blob`:
 | Storage escrow `P` (AIP-3, Section 8) | per-byte storage fee × padded size | streamed to farmers; remainder refunded at hard expiry; refunded in full if `Dropped` by timeout; forfeited if `Dropped` by a proof of inconsistency or `Demoted` |
 | Replication charge `μ · E` (AIP-3, Section 8) | target replication × encoding cost × records × `μ` | never; funds the replotting pool |
 | Block space | ordinary transaction fees for the segment commitments (48 bytes per segment) | never |
-| Stage 1 only: Data Domain lease | at the operators' prices until `Plotted` | per AIP-4 |
+| Stage 1 only: Data Domain lease | at the operators' prices until `Recoverable` | per AIP-4 |
 
 ### 8. Parameters
 
@@ -231,9 +244,11 @@ A blob pays, at `open_blob`:
 | `B_max` (segments per blob) | 4,096 (about 496 GiB) | larger objects use several blobs |
 | `T_open` | one era | |
 | `T_live` | 4 eras (stage 1); set by AIP-7 for stage 2 | |
-| `ρ_P`, `ε_P` | 0.5, 10^-3 | relative replication for `Plotted` |
+| `ρ_P`, `ε_P` | 0.5, 10^-3 | blob-wide relative replication for `Plotted` (replicated); not a recoverability gate |
+| `ρ_seg`, `ε_seg` | 0.6, 10^-3 | per-segment relative replication for `Recoverable`; 0.5 is the reconstruction edge |
 | `h_seg` | 1 | every segment seen in a plot |
-| `ρ_D`, `ε_D` | 0.25, 10^-6 | demotion only on strong evidence |
+| `ρ_D`, `ε_D` | 0.25, 10^-6 | blob-wide demotion, only on strong evidence |
+| `ρ_D,seg` | 0.6 (at `ε_D`) | per-segment demotion; catches partial withholding that makes a segment unrecoverable |
 | `T_min` | 2 eras after `Live` | then tested every era; evidence comes only from slots filled since `v_b` |
 | `T_fetch` | 10 minutes | |
 | `β` (share of measured data-slot plotting at the target) | 0.5 | target `Q/2` is half of the writes the measured plotting's data slots could replicate; at today's rate `Q` ≈ 0.06–0.13 TiB a day, close to the earlier fixed proposal of 0.1 |
@@ -247,7 +262,7 @@ A blob pays, at `open_blob`:
 
 - **Commitments on chain, bytes off chain.** The archiver needs only commitments to build segment headers, and pieces verify against them. Keeping bytes out of blocks is what lets ingestion scale beyond one node's bandwidth.
 - **Segment commitments on chain, record commitments in pieces.** Pieces carry their record commitments, so putting all of them in blocks as well stored them twice and made block history grow with writes. Keeping one segment commitment per segment in blocks preserves what verification needs. The one thing lost is that every node used to compute the parity commitments itself; the consistency check of 5.1a and the fraud proof replace it.
-- **Detection and recoverability are different jobs.** Sampling cheaply detects withholding that would make a segment unrecoverable. It cannot ensure that plotters get whole pieces. Solutions can, because only a farmer that holds the piece can win with it. Splitting `Live` from `Plotted` gives each job to the mechanism that can do it.
+- **Detection and recoverability are different jobs.** Sampling cheaply detects withholding that would make a segment unrecoverable. It cannot ensure that plotters get whole pieces. Solutions can, because only a farmer that holds the piece can win with it. Splitting `Live` from `Plotted` and `Recoverable` gives each job to the mechanism that can do it. Per-segment solution evidence is slow at scale, so value-bearing data relies on custody until `Recoverable`; a faster recoverability audit is an open question.
 - **Indistinguishable sampling was considered and set aside.** Samples (664 bytes in AIP-7) and plotting fetches (1 MiB pieces) differ in size and pattern. Hiding the difference needs either sampling whole pieces (about a quarter of all data, per node) or fetching pieces cell by cell through relays (4.25 times the plotting traffic), on top of an anonymity network. Demotion with fee forfeiture achieves the same deterrence without it.
 - **Staged availability.** Stage 1 depends on stake, against the principle of AIP-2 and AIP-3. But the Data Domain is needed anyway, and stage 1 lets AIP-3 ship before a sampling network exists. The verifier is replaceable without changing the segment format, so AIP-7 can follow independently.
 - **Empty slots, not substitutes.** Allowing a farmer to replace an unavailable piece with another of its choosing would let farmers steer replication. An empty slot costs the farmer a little and the network nothing.
@@ -267,7 +282,7 @@ A blob pays, at `open_blob`:
   - In stage 2 (AIP-7), an unrecoverable segment, with at least a quarter of its cells withheld, passes a node's sampling with probability at most `4.3 × 10^-10`, and an honest node does not follow a chain that marks it `Live`.
 - **Inconsistent segment commitments.** A writer could commit to parity rows that are not the extension of its source rows. Each piece would still verify, but the segment could not be recovered from any 3/4 of its cells. Availability verifiers check consistency before `Live` (5.1a), and the fraud proof removes such a blob at any later point and forfeits its escrow.
 - **Answering samplers while withholding from plotters.** Plotters time out and leave slots empty, so the blob's hits fall below expectation. It is demoted, and the withholder loses its storage escrow. Capacity lost meanwhile is bounded by the per-era quota and the hard-expiry rate limit.
-- **Partial withholding of a segment.** The per-segment test catches hit rates well below expectation once evidence suffices. Below that, a partially withheld segment may stay `Live` longer, but it never becomes `Plotted`, so applications that wait for `Plotted` are unaffected.
+- **Partial withholding of a segment.** A segment withheld just enough to be unrecoverable barely moves the blob-wide statistics, so it can become `Plotted`. The per-segment bound keeps it from becoming `Recoverable`, and the per-segment demotion threshold `ρ_D,seg` eventually demotes it. Applications that wait for `Recoverable`, keeping custody until then, are unaffected ([`aip-6-analysis/plotted_stats`](./aip-6-analysis/plotted_stats/)).
 - **Griefing honest writers.** Demotion needs strong statistical evidence (`ε_D` = 10^-6) of under-replication. Farmers cannot cause it cheaply: they would have to refuse to plot a blob's pieces, and then lose those slots' rewards.
 - **Selective plotting by farmers.** Data slots are assigned by hash, and the only choice a farmer has is to leave a slot empty, which loses rewards.
 - **Spam.** Every blob pays the storage escrow up front, plus `μ · E` and block space. The quota bounds admitted volume per era.
@@ -288,7 +303,7 @@ A blob pays, at `open_blob`:
 | Archiver | `extend_commitments` and a segment commitment per data segment, as for history segments |
 | Writer | erasure coding and piece witnesses for its segments; DSN upload of 2 × its data; in stage 2, FK20 sample proofs, 0.57 core-hours per segment (31% of the CPU cost of plotting the data at replication 25), and 19% more upload while `Pending` (AIP-7) |
 | Sampling (stage 2, AIP-7) | about 48.6 KiB per segment per sampling node: about 400 MiB per TiB of source data |
-| Data Domain (stage 1) | `r` replicas until `Plotted`, at operators' prices |
+| Data Domain (stage 1) | `r` replicas until `Recoverable`, at operators' prices; value-bearing blobs in stage 2 keep custody until `Recoverable` by choice |
 | Farmers | fetching and encoding pieces for data slots (AIP-3 record replacement); bounded fetch time |
 | Runtime state | per blob: status, hit counters per segment, quota accounting; per era: counts of all and of fresh-sector solutions over the last `K_R` eras, and `Q_e` |
 
@@ -297,7 +312,7 @@ A blob pays, at `open_blob`:
 1. **`pallet-subspace` (or a new `pallet-blobs`):**
    - `open_blob`, `add_segments`, `close_blob`, and `prove_inconsistent`;
    - blob status and per-segment hit counters;
-   - the Plotted and demotion tests;
+   - the Plotted, Recoverable, and demotion tests, with per-segment hit counters;
    - the plotting-rate estimator, the quota `Q_e`, and `μ`;
    - the stage 1 attestation handler, and a verifier interface for AIP-7.
 2. **`subspace-archiving`:** data segment headers from writer-supplied segment commitments; the consistency check shared by attesters, samplers, and the fraud-proof verifier.
@@ -309,8 +324,8 @@ A blob pays, at `open_blob`:
 ## Open questions
 
 1. **Sampling network.** Moved to AIP-7.
-2. **Plotted and demotion statistics.** Simulate `ρ_P`, `ρ_D`, `ε_P`, `ε_D`, `h_seg`, and `T_min` against farmer churn and the rate at which slots are filled after a blob becomes `Live`.
-3. **Partial-segment withholding.** Whether a cell-level sampling target per segment, rather than per blob, should gate `Live` for value-bearing blobs.
+2. **Plotted, Recoverable, and demotion statistics.** Simulated ([`aip-6-analysis/plotted_stats`](./aip-6-analysis/plotted_stats/)); the parameters above follow from it. Open: farmer churn and correlation between pieces held by the same farmer, and **a faster recoverability audit** than waiting for solution hits, for example per-segment piece challenges to randomly assigned farmers, so that value-bearing data needs custody for less time.
+3. **Partial-segment withholding.** Handled by the per-segment `Recoverable` bound and demotion threshold (5.4, 5.5). Open: whether a cell-level sampling target per segment should also gate `Live` for value-bearing blobs.
 4. **`β`, `K_R` and `μ`.** `Q` now follows the measured plotting rate (Section 6). The estimator was checked on one block in 250 of the 2024–2026 history (Section 6). An exact check needs a chain where plotting is known (PoC-2). Also open: whether `β` should rise when data slots are refreshed quickly; and how record replacement under AIP-3 should be counted.
 5. **Retrieval.** Addressed in research proposal Section 7.5: consensus cannot reward serving, so readers pay per piece off chain; the recovery bounty guarantees reads of PoAS data; caches stay at 1%, and cold reads from plots cost about 300 CPU core-hours per TiB. Open: the off-chain service protocol.
 6. **Bundling.** An aggregator protocol for small writers that share a predicate instance.
@@ -339,10 +354,11 @@ A blob pays, at `open_blob`:
   - 写入者自己做纠删编码，把 256 个 piece 发布到高位命名空间（`bit 63 = 1`）的 DSN 索引下（二期另附每条记录 192 KiB 的 16 格陪集 FK20 证明集，仅在 `Pending` 期间保留）；
   - 小数据应当打包成同一谓词的 bundle，或者放进区块历史或 Data Domain。
 - **可用性**（检测扣留与证明可恢复分开）：
-  - `Pending → Live` 负责检测扣留，验证方式可以替换：一期由 Data Domain 运营者证明（参与背书的每个副本按段冻结固定可用性质押 `b_avail` 直至 `Plotted`）；二期是在原生二维编码上抽样，已单独写成 AIP-7；
-  - `Live → Plotted` 负责证明可恢复：在 `no_std` 运行时中用确定性整数置信界统计各 blob 的 piece 被 solution 命中的次数。数据槽不再强制刷新，新 blob 只能通过新扇区和重填的槽进入 plot，所以只拿“blob 变成 Live 之后填充的数据槽”产生的 solution 作证据，按每个 solution 的版本算出期望命中数，与实际命中数之比为相对复制度，与 farmer 重绘的快慢无关；相对复制度的置信下界达标、并且每个段都被命中过，才算 Plotted；承担价值的数据必须等到 Plotted；
-  - 降级只看证据：只有在置信上界显示复制度明显不足（ε = 10^-6）时才降级，所以诚实的小 blob 不会因为网络规模大、证据积累慢而被罚；被降级的 blob 移出活数据集合，存储押金被没收（一期同步罚没背书副本的 `b_avail`）；
-  - 绘图者取不到 piece 时，等待不超过 10 分钟；超时则跳过编码、写入全零占位 chunk 并在 `RecordMetadata` 标记哨兵版本 `v = EMPTY`（保持 `SectorContentsMap` 桶偏移布局不变），该槽位在下次刷新前无法中奖，也不允许拿别的数据替代，以免 farmer 挑选复制哪些数据。
+  - `Pending → Live` 负责检测扣留，验证方式可以替换：一期由 Data Domain 运营者证明（参与背书的每个副本按段冻结固定可用性质押 `b_avail` 直至 `Recoverable`）；二期是在原生二维编码上抽样，已单独写成 AIP-7；
+  - `Live → Plotted` 负责证明可恢复：在 `no_std` 运行时中用确定性整数置信界统计各 blob 的 piece 被 solution 命中的次数。数据槽不再强制刷新，新 blob 只能通过新扇区和重填的槽进入 plot，所以只拿“blob 变成 Live 之后填充的数据槽”产生的 solution 作证据，按每个 solution 的版本算出期望命中数，与实际命中数之比为相对复制度，与 farmer 重绘的快慢无关；整个 blob 的相对复制度置信下界达标、并且每个段都被命中过，才算 Plotted，但这只说明“已复制”；
+  - `Plotted → Recoverable` 才证明可恢复：每一段都要用自己的命中数证明相对复制度的置信下界不低于 0.6（一段至少要有一半 piece 才能重建）。模拟显示，只用整块规则时，含一段被扣留 129/256 个 piece（已无法恢复）的 8 段或 64 段 blob 会 100% 被判为 Plotted；加上逐段条件后不会。代价是每段约需 40 次期望命中，活数据集合很大时可能要几个月以上，所以**承担价值的数据要等到 Recoverable，在此之前由 Data Domain 副本或写入者自己保管**；
+  - 降级只看证据：只有在置信上界显示复制度明显不足（ε = 10^-6）时才降级，整块阈值 0.25，逐段阈值 0.6（能发现让某段无法恢复的部分扣留）；模拟中诚实的 blob 从未被误降级；被降级的 blob 移出活数据集合，存储押金被没收（一期同步罚没背书副本的 `b_avail`）；
+  - 绘图者取不到 piece 时，等待不超过 10 分钟；超时则跳过编码、写入全零占位 chunk 并在 `RecordMetadata` 标记哨兵版本 `v = EMPTY`（保持 `SectorContentsMap` 桶偏移布局不变），该槽位在 farmer 重填之前无法中奖，也不允许拿别的数据替代，以免 farmer 挑选复制哪些数据。
 - **配额与拥堵价格**：
   - 写入要靠重绘，复制度 25 时 1 TiB 约需 5,400 万次编码；
   - 全网绘图速率变化超过三个数量级：2024-11 到 2025-02 空间从零涨到 562.5 PiB，最快 30 天每天新增约 1,400 万个扇区（按复制 25 份约够每天 255 TiB 源数据，φ = 0.5 时其中一半落在数据槽）；2026-12 空间只剩 5–7 PiB，每天约 6,000–14,000 个扇区（0.11–0.26 TiB）。固定配额在哪个水平都会出错；
@@ -351,4 +367,4 @@ A blob pays, at `open_blob`:
   - 复制费 E 再乘以按 EIP-1559 方式调整的系数 μ；无论 Q 和 μ 是多少，超出 AIP-3 剩余容量的写入都会被拒绝（现在约 64 TiB，按峰值空间约 5.6 PiB）；
   - 抬高实测速率需要真的绘图，压低速率需要放弃新扇区的奖励，所以都难以操纵。
 - **费用**：存储押金 P（Dropped 时全额退还，但因段承诺不一致被丢弃时没收；Demoted 时没收）、复制费 μ·E、段承诺占用的区块空间，一期另加 Data Domain 租约；读取由读者在链下按 piece 付费。
-- **待定**：Plotted 和降级的统计参数；段内部分扣留；β、K_R 和 μ 的校准（估计量已用主网历史 solution 抽样检验，精确检验留给 PoC-2）；链下读取服务协议；小数据打包。
+- **待定**：比 solution 命中更快的可恢复性审计（缩短保管时间）；farmer 流失和同一 farmer 持有多个 piece 的相关性；β、K_R 和 μ 的校准（估计量已用主网历史 solution 抽样检验，精确检验留给 PoC-2）；链下读取服务协议；小数据打包。

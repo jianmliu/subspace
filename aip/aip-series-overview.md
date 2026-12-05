@@ -29,7 +29,7 @@ It is built so that every step is useful on its own. None of the main line depen
 | Consensus and data | storage (PoAS), Bitcoin, and drand only; no stake and no slashing | AIP-2, AIP-3, AIP-6, AIP-7 |
 | Services | slashable stake, AI3 or BTC, with the value it secures capped by the stake | AIP-4, AIP-5 |
 
-A service secured by stake may serve the data layer only where its failure is bounded and detectable by the data layer itself. AIP-4's attestation for AIP-6 stage 1 is such a case: withholding is caught by `Plotted` and demotion. It is retired when AIP-7 ships.
+A service secured by stake may serve the data layer only where its failure is bounded and detectable by the data layer itself. AIP-4's attestation for AIP-6 stage 1 is such a case: withholding is caught by the `Plotted` and `Recoverable` tests and by demotion. It is retired when AIP-7 ships.
 
 ## 4. The AIPs
 
@@ -47,7 +47,7 @@ A service secured by stake may serve the data layer only where its failure is bo
 
 | AIP | Title | Requires |
 |---|---|---|
-| 5 | Native BTC stake for Data Domain operators, slashed by witness encryption | 3, 4, 6 (`Plotted`), and verifiable WE; 2 only for the Autonomys slashing path; optionally an independent WE bridge |
+| 5 | Native BTC stake for Data Domain operators, slashed by witness encryption | 3, 4, 6 (`Recoverable`), and verifiable WE; 2 only for the Autonomys slashing path; optionally an independent WE bridge |
 
 The general scheme behind AIP-5, `aigg:staking:we-slash-btc:v1`, also defines a Bitcoin-only slashing path. With that path and the default burn, AIP-5 depends on Bitcoin and the WE scheme alone, and a capped early MVP can run on AIP-4 before AIP-2 and AIP-3 while cross-field verifiable WE is developed jointly with external cryptography teams.
 
@@ -62,7 +62,7 @@ The general scheme behind AIP-5, `aigg:staking:we-slash-btc:v1`, also defines a 
 AIP-2 ─────────────────────────────────────────────┐ (Autonomys slashing path only)
                                                    ▼
 AIP-3 ──► AIP-6 (stage 1) ──► AIP-7             AIP-5 ◄── verifiable WE
-            ▲         │ (Plotted)                  ▲
+            ▲         │ (Recoverable)              ▲
 AIP-4 ──────┘         └────────────────────────────┤
   └────────────────────────────────────────────────┘
 ```
@@ -75,7 +75,7 @@ There are no cycles. AIP-2 and AIP-3 are independent of each other and of everyt
 2. **AIP-4**, the Data Domain (no consensus hard fork), optionally accompanied by a bounded **AIP-5** MVP on the Bitcoin-only slashing path (Annex A) and the default `Burn` disposition alongside joint R&D on verifiable WE.
 3. **AIP-3** with **AIP-6** stage 1: retention predicates, data segments, and blobs confirmed by Data Domain attestation.
 4. **AIP-7**, sampling, after which stage-1 attestation can be retired.
-5. **AIP-5** at full scale (ciphertexts in `Plotted` AIP-3 data segments, and the Autonomys slashing path on AIP-2), once verifiable WE is ready.
+5. **AIP-5** at full scale (ciphertexts in `Recoverable` AIP-3 data segments, and the Autonomys slashing path on AIP-2), once verifiable WE is ready.
 
 ## 7. What limits scaling, and what is not yet covered
 
@@ -100,12 +100,12 @@ The research proposal (*AI3 WE storage chain*) starts from WE and asks what Auto
   - AIP-5 依赖通用 WE，是整个系列中唯一的押注项，后备是 BitVM 类验证，其他 AIP 都不依赖它；
   - 主线顺带提供了 WE 应用需要的三样东西（可验证历史、可按条件释放的大密文存储、可扩展的写入），WE 成功了独立应用可以直接用，不成功也不浪费；
   - WE 比特币桥是独立应用，不属于本系列；AIP-5 默认销毁罚没的 BTC，只有存在这样的桥时才可选择没收进保险。
-- **质押使用原则**：共识层和数据层只依赖存储、比特币和 drand，不用质押（AIP-2、3、6、7）；服务层可以用 AI3 或 BTC 质押，但担保的价值以质押为上限（AIP-4、5）。服务层为数据层提供服务时，失败必须能被数据层自己发现并限定损失，例如 AIP-6 一期的可用性证明由 Plotted 和降级兜底，AIP-7 上线后退役。
+- **质押使用原则**：共识层和数据层只依赖存储、比特币和 drand，不用质押（AIP-2、3、6、7）；服务层可以用 AI3 或 BTC 质押，但担保的价值以质押为上限（AIP-4、5）。服务层为数据层提供服务时，失败必须能被数据层自己发现并限定损失，例如 AIP-6 一期的可用性证明由 Recoverable 和降级兜底，AIP-7 上线后退役。
 - **组成**：
   - 主线：AIP-2（去掉 PoT）、AIP-3（保留谓词）、AIP-6（blob 写入，一期）、AIP-7（抽样，二期）、AIP-4（Data Domain）；
   - 押注项：AIP-5（WE 罚没的 BTC 质押）；
   - 体系外：AIP-1（投票奖励，单独的激励问题）、WE 比特币桥（独立应用）。
 - **依赖**：没有循环；AIP-2 和 AIP-3 互相独立。
-- **部署顺序**：先单独执行 AIP-2 共识硬分叉（与存储改动解耦）→ AIP-4（无需共识硬分叉；可同步推进可验证 WE 联合攻关，并视条件用纯比特币路径加默认销毁先行上线受限规模的 AIP-5 MVP）→ AIP-3 + AIP-6 一期 → AIP-7（之后一期退役）→ 可验证 WE 成熟后切换至完整版 AIP-5（密文存入达 Plotted 的 AIP-3 数据段并启用 Autonomys 路径）。
+- **部署顺序**：先单独执行 AIP-2 共识硬分叉（与存储改动解耦）→ AIP-4（无需共识硬分叉；可同步推进可验证 WE 联合攻关，并视条件用纯比特币路径加默认销毁先行上线受限规模的 AIP-5 MVP）→ AIP-3 + AIP-6 一期 → AIP-7（之后一期退役）→ 可验证 WE 成熟后切换至完整版 AIP-5（密文存入达 Recoverable 的 AIP-3 数据段并启用 Autonomys 路径）。
 - **扩容的真正约束和未覆盖的部分**：绘图吞吐限制写入速度，而它随矿工数量变化很大（主网上线头几个月每天约 1,000–2,000 万个扇区，现在每天 6,000–14,000 个），所以 AIP-6 的配额按链上实测速率自动计算（现在约每天 0.1 TiB，按 2025 年初的速率约每天 130 TiB）；容量现在约 64 TiB，按峰值空间约 5.6 PiB，只随全网空间增长；读取由读者付费而不是共识层奖励（服务无法被第三方验证）：链下按 piece 付费，恢复赏金和 AIP-4 的“公布或罚没”挑战保证必须读到的数据，冷读从 plot 解码约每 TiB 300 核时；链下服务协议尚未规范。
 - **与研究提案的关系**：研究提案从 WE 出发，问 Autonomys 需要什么；AIP 系列是它的落地结果，保留能独立成立的部分，把依赖 WE 的部分隔离在 AIP-5。研究提案的出发点不代表本系列押注 WE。
