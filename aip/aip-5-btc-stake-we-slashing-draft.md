@@ -248,7 +248,7 @@ If `tx_slash` confirms, the bridge credits `V − a` as bridged BTC (pBTC) to th
 | Ciphertexts | `n` WE ciphertexts per stake term (size depends on the WE scheme; about `7.88 GiB` each in Praxis at 100-bit security) | one per party; held in AIP-3 data segments, released at the end of the term |
 | Bitcoin path (optional / MVP) | `n` ciphertexts per stake term, and Bitcoin fees for challenges (about 1 KB each) and responses (about 100 vB) | scheme Annex A; standalone in the early MVP |
 | Bridge deposit for confiscation (`Bridge` option only) | the bridge's own ciphertexts per stake term | prepared at registration; released if the stake ends unslashed |
-| Bitcoin | stake transaction and, if slashed, v3 TRUC `tx_slash` plus a CPFP child | standard Taproot + P2A |
+| Bitcoin | stake transaction and, if slashed, v3 TRUC `tx_slash` (174 vB) plus a CPFP child (153 vB with one fee input): a 327 vB package, about 6,000 sats at 18 sat/vB | standard Taproot + P2A; sizes measured in PoC-6 ([`aip-5-analysis/btc_stake_poc`](./aip-5-analysis/btc_stake_poc/)) |
 | Autonomys | registration, proofs, counting checks; write fee of AIP-3 for the ciphertext segments | |
 | Slashing | proving the statement, decrypting `n` ciphertexts, broadcasting | seconds for decryption in Praxis; SNARK proving time to be measured |
 
@@ -257,7 +257,11 @@ If `tx_slash` confirms, the bridge credits `V − a` as bridged BTC (pBTC) to th
 1. **Joint cryptography R&D (external cryptography partner):** cross-field verifiable witness encryption proving that a ciphertext (e.g. Praxis over BN254) encrypts a valid `secp256k1` MuSig2 partial signature `s_i` satisfying `s_i · G = R_i' + c · a_i · P_i`.
 2. **Early MVP (Annex A + `Burn`):** Annex A Bitcoin challenge circuit, two-nonce BIP-327 MuSig2 ceremony tooling, v3 TRUC + Taproot-burn `tx_slash` builder, Data Domain BTC stake registry and decryption bounty, and a slashing watcher/broadcaster — launched with a capped operator set and low total BTC cap after AIP-2 and before AIP-3.
 3. **Full-scale upgrade:** recursive AIP-2 consensus-header statement circuit (`Valid`, `Timely`, elapsed-slot `Weight`, and domain receipt inclusion), ciphertext storage in `Recoverable` AIP-3 data segments, and (only if an independent WE bridge is later adopted) optional `Bridge` confiscation into the insurance account.
-4. **Rollout:** Bitcoin signet and an Autonomys testnet with synthetic challenges, drops, and forged forks; external cryptography and protocol audits; capped Annex A + `Burn` mainnet MVP after AIP-2; then full AIP-2 + AIP-3/6 integration.
+4. **PoC-6 (done for consensus):** the stake output, the MuSig2 `P_slash` of three parties (witness encryption mocked), the v3 `tx_slash` with Taproot burn and P2A anchor, the CPFP child, and the timelock path, checked input by input with libbitcoinconsensus (Taproot rules), with negative cases ([`aip-5-analysis/btc_stake_poc`](./aip-5-analysis/btc_stake_poc/)).
+   - It confirmed that only the burn and the anchor can be paid once the operator has signed: redirected outputs, a fee taken from the stake, a 2-of-3 aggregate, and an operator-forged `P_slash` signature are all rejected.
+   - It confirmed that the timelock path opens exactly at `T_end`, and that the key path is closed.
+   - Mempool policy (TRUC topology, P2A standardness, 1-parent-1-child package relay of the zero-fee parent) still has to be checked on a Bitcoin Core node in regtest or signet.
+5. **Rollout:** Bitcoin signet and an Autonomys testnet with synthetic challenges, drops, and forged forks; external cryptography and protocol audits; capped Annex A + `Burn` mainnet MVP after AIP-2; then full AIP-2 + AIP-3/6 integration.
 
 ## Open questions
 
@@ -272,6 +276,7 @@ If `tx_slash` confirms, the bridge credits `V − a` as bridged BTC (pBTC) to th
 9. **Insurance and caps.** Whether, and how much, the accumulated insurance may count toward caps or lower `margin` in AIP-4.
 10. **Enabling the `Bridge` option.** Which independent WE bridge qualifies, the criteria for enabling it, and whether its deposit can be prepared at registration for a deposit that may never be made.
 11. **Bridge denominations and capacity.** Limits on deposit sizes would limit stake sizes `V`.
+12. **Mempool policy of the slashing package.** PoC-6 checked consensus only. Open: confirming on Bitcoin Core (regtest, then signet) that the zero-fee v3 `tx_slash` with its CPFP child is accepted as a package (`submitpackage`), that P2A at 240 sats and the Taproot burn output are standard, and that TRUC limits leave no pinning path; and re-checking whenever relay policy changes ([`aip-5-analysis/btc_stake_poc`](./aip-5-analysis/btc_stake_poc/)).
 
 ## References
 
@@ -313,4 +318,5 @@ If `tx_slash` confirms, the bridge credits `V − a` as bridged BTC (pBTC) to th
   - WE 桥是独立应用，不属于本系列；默认销毁只依赖比特币，有可用的桥时，治理可以为之后登记的质押启用没收进 Data Domain 保险账户，且仅在对象真正丢失时按规则赔付；
   - 诚实罚没靠固定的少量 AI3 解密赏金维持活性。
 - **成本**：每个质押期 n 个罚没密文（以 Praxis 100-bit 安全参数计每个约 `7.88 GiB`），选择没收时另加桥存入所需的密文；完整形态放在 AIP-3 数据段，期满且未被罚没时通过 `OnRelease` 释放。
+- **PoC-6（共识层已验证）**：质押输出、三方 MuSig2 聚合的 `P_slash`（WE 用模拟）、v3 `tx_slash`（Taproot 销毁输出加 P2A 锚点）、CPFP 子交易和时间锁路径，都用 libbitcoinconsensus（启用 Taproot）逐个输入验证；运营者签名后只能付给销毁和锚点，改输出、从质押里扣手续费、只用 2 方聚合、运营者伪造 `P_slash` 签名都会被拒；时间锁恰在 `T_end` 打开，key path 不可用。交易大小：`tx_slash` 174 vB，子交易 153 vB，合计 327 vB。交易池规则（TRUC、P2A、零手续费父交易按包转发）还需在比特币节点的 regtest/signet 上验证。
 - **待定**：跨曲线可验证 WE（如 BN254 Praxis 与 `secp256k1` MuSig2 部分签名的衔接，正联合外部密码学团队攻关）；端到端证明与解密耗时（决定 M）；罚没判定放在 domain 还是共识层；`θ`、`θ_count`、`T_handoff` 与 W 的校准；附录 A 完整电路与 `Δ_resp` 校准；BitVM2 和 Babylon 的进展；委托质押；MVP 创世镜像规模上限；保险能否计入上限或降低余量；启用没收的条件及桥容量限制。

@@ -62,7 +62,10 @@ The AES design does these jobs at a high cost:
 
 ### 3. Bitcoin anchor
 
-Nodes follow Bitcoin headers (about 4 MB a year), from their own header sync or from an on-chain relay. They select the chain with the most cumulative work.
+Nodes follow **the most-work Bitcoin chain that is valid under Bitcoin Core's consensus rules**.
+- **Block producers and full nodes** follow Bitcoin through a fully validating Bitcoin node, their own or one they trust; a pruned node suffices.
+- **Light clients and verifiers** may follow headers only (about 4 MB a year), from their own header sync or from an on-chain relay, selecting the chain with the most cumulative work. They then accept the risk below.
+- **Why validity, not just work.** Every Bitcoin fork deeper than two blocks since 2012 came from a disagreement over consensus rules, not from block races: BIP50 in 2013 (about 24 blocks), validation-less mining after BIP66 in 2015 (6 and 3), the Bitcoin Cash split in 2017, and an 8-block minority chain in August 2026 ([`aip-2-analysis/shadow/btc_reorg_rates.md`](./aip-2-analysis/shadow/btc_reorg_rates.md)). A header-only follower cannot tell such a chain from a valid one, and no value of `k` protects against it.
 
 ```text
 MTP(h)    = median of the timestamps of Bitcoin blocks h−10 .. h
@@ -74,6 +77,16 @@ usable(r) once the node's best Bitcoin chain has k blocks at or above anchor(r) 
   - On 60 days of real Bitcoin headers (1.72 million rounds), the anchor was 1–2 blocks deep in 2.6 × 10^-4 of rounds and at most 5 deep in 2.4 × 10^-3. Both cases came from two long Bitcoin block gaps.
   - With `k` = 3, about 2.6 × 10^-4 of rounds wait, about 22 seconds of slots a day on average.
   - The alternative, `Δ` = 6 h, had a minimum depth of 10 but lets colluding beacon operators see challenges up to 5.9 h ahead.
+  - **Why `k` = 3, from Bitcoin's reorganization history** ([`aip-2-analysis/shadow/btc_reorg_rates.md`](./aip-2-analysis/shadow/btc_reorg_rates.md)).
+    - Since 2020, stale blocks occur about 1.4 times per 1,000 blocks: about 70 depth-1 reorganizations a year.
+    - There were four depth-2 reorganizations, in 2020, 2023 (two), and March 2026: about 1.1 × 10^-5 per block, one every two years.
+    - Since 2012, no reorganization of depth 3 or more has come from ordinary block races.
+    - An anchor used at `k` confirmations is therefore replaced with probability about 1.3 × 10^-3 at `k` = 1 and 1.1 × 10^-5 at `k` = 2 (both measured), and about 10^-7 at `k` = 3 (extrapolated; the data alone bound it below 5 × 10^-6).
+    - `k` = 2 would meet a replacement every two years. `k` = 4 or more buys little against races and nothing against consensus splits.
+- **When an anchor is replaced anyway.** If the node's valid most-work Bitcoin chain no longer contains `anchor(r)` for a round already used:
+  - **Unarchived Autonomys blocks** (within the 100-block archiving depth) that used it become invalid for the node. It reorganizes back to the last block before the first affected slot and rebuilds with the new anchor.
+  - **Archived Autonomys blocks are kept.** The anchor's role is unpredictability, not Bitcoin finality. The replaced Bitcoin block carried real proof of work and could not be foreseen when it was used, so the archived challenges stay unpredictable after the fact. Autonomys already refuses forks deeper than its archiving depth, so the anchor of an archived block is final for Autonomys.
+  - A node records each archived block's anchor hash as a checkpoint, so fresh nodes verify old challenges against the anchors actually used, even if Bitcoin has since reorganized.
 
 Properties:
 
@@ -147,7 +160,7 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 | Slot duration | 1 s | three slots per beacon round |
 | `MAX_DRIFT` | 2 s | future-block tolerance |
 | `Δ` | 4 h | anchor lag; bounds colluding lookahead (3.92 h on real headers) |
-| `k` | 3 Bitcoin blocks | anchor confirmations before use; about 2.6 × 10^-4 of rounds wait |
+| `k` | 3 Bitcoin blocks | anchor confirmations before use; about 2.6 × 10^-4 of rounds wait; no race reorganization of depth ≥ 3 since 2012 |
 | `S` | 6 h | timestamp timeliness slack; at least 24 inclusion chances per era on real headers |
 | Timestamp period | one era (2,016 blocks) | about 7 Bitcoin transactions a day |
 | Fork weight | `(2^96 − 1) / max(solution_range, 1)` in `u128` | proportional to implied space; at least 2^32 blocks before the `u128` sum can saturate |
@@ -227,7 +240,7 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 1. **drand outage policy:** halt until recovery or governance key rotation, as Filecoin does, or specify a pre-armed emergency fallback? Any automatic fallback to chain-internal entropy reopens grinding.
 2. **Slack `S` and timestamp period:** short enough to deny a forger a head start, long enough to survive Bitcoin congestion. Real headers leave at least 24 inclusion chances at 6 h and 10 at 3 h, so `S` could be lowered; fee spikes are not yet modelled.
 3. **Relayer rewards** and their funding.
-4. **Parameter validation** on real Bitcoin data. Done for block-interval tails, anchor depth, lookahead, and timestamp margins on 60 days of headers (shadow mode). Open: orphan and reorganization rates at the crossing block, which public header data does not show, and the choice of `k`.
+4. **Parameter validation** on real Bitcoin data. Done for block-interval tails, anchor depth, lookahead, and timestamp margins on 60 days of headers, and for reorganization rates by depth since 2012, which support `k` = 3 (shadow mode). Open: whether to require producers to run a validating Bitcoin node or allow a trusted one, and how to handle a contentious Bitcoin consensus split; previously open: orphan and reorganization rates at the crossing block, which public header data does not show, and the choice of `k`.
 
 ## References
 
@@ -247,6 +260,9 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
   - 每个 slot 的全局挑战改由 drand quicknet 信标产生（每 3 秒一个 BLS 门限签名），并混入一个比特币区块哈希。这个区块由基于比特币 MTP 的确定性规则选出：`MTP(h) > T − Δ` 的最低高度，`Δ = 4` 小时（不设基于超时或时间戳的自动 `⊥` 回退，以防比特币允许回填旧时间戳导致实时节点与历史同步节点分歧）。
   - slot 按墙钟时间划分（仍为 1 秒，每 3 个 slot 共用一轮信标），**从激活时刻起算**：`t(s) = t_fork + (s − s_fork)`，保持 slot 编号连续。若从创世时间起算，由于主网 PoT slot 两年来平均 1.017 秒，激活时编号会跳约 111 万。
   - 比特币锚点要有 **k = 3 个确认**才能使用，防止浅层重组事后改变挑战；用 60 天真实区块头回放，约 2.6 × 10⁻⁴ 的轮次需要等待。
+  - 选 k = 3 的依据：2020 年以来比特币孤块约每 1,000 块 1.4 个，2 块深的重组 4 次（约两年一次），3 块以上的重组自 2012 年以来从未因普通出块竞争发生；k = 3 时锚点被替换的概率约 10⁻⁷（外推）。
+  - 锚点只取自**在 Bitcoin Core 共识规则下有效**、累计工作量最大的链：出块节点通过完整验证的比特币节点（修剪节点即可）跟随比特币；只看区块头只适用于轻客户端，并承担风险——历史上所有更深的分叉都来自共识规则分歧（BIP50、BIP66、BCH、2026 年 8 月的 8 块少数链），k 防不住。
+  - 锚点万一被替换：尚未归档（100 块以内）的 Autonomys 区块回滚重建；已归档的保持不变，因为锚点只提供不可预测性，被替换的比特币区块当时确有真实工作量，且 Autonomys 本就拒绝深于归档深度的分叉；节点把已归档区块所用的锚点哈希记为检查点。
   - 分叉选择权重由近乎区块计数的 `MAX − solution_range` 改为按隐含空间加权 `(2^96 − 1) / max(solution_range, 1)`，防止低空间实时分叉在降难度后凭相同出块速率混淆轻客户端与新节点。分子取 2^96 而不是 `u128::MAX`：早先的 `u128::MAX / solution_range` 在空间达到今天的 100 倍（或 2025 年峰值）时，每块权重约 2^105，u128 累计和约 1.7–1.9 年后饱和，所有链权重相同，分叉选择失效；改后无论 solution_range 多小，至少 2^32 块（817 年）才会饱和，舍入误差不超过 2^-32，并消除了除以零。
   - 每个 era 把归档确认点区块哈希及最新归档段头哈希前缀写入比特币（OP_RETURN），作为时间戳。
   - 删除计时者、PoT 检查点和 gossip、熵注入。绘图、PoAS 审计、难度调整和奖励都不变，现有绘图继续有效；可作为独立共识硬分叉先行上线。
