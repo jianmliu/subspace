@@ -8,6 +8,7 @@
 //! at; the version is stored in the record metadata and the proof-of-space seed is derived here
 //! from `(offset, version, record commitment)`, never taken from the caller.
 
+use crate::data_slots::is_fill_version;
 use crate::plotting::{EncodedSector, PlottedSector, PlottingError, record_encoding, write_sector};
 use crate::sector::{
     RawSector, RecordMetadata, SectorContentsMap, SectorMetadata, SectorMetadataChecksummed,
@@ -18,8 +19,9 @@ use std::time::{Duration, Instant};
 use subspace_core_primitives::ScalarBytes;
 use subspace_core_primitives::hashes::blake3_hash;
 use subspace_core_primitives::pieces::{Piece, PieceIndex, PieceOffset, Record};
-use subspace_core_primitives::sectors::{EMPTY_DATA_SLOT_VERSION, SBucket, SectorId};
+use subspace_core_primitives::sectors::{SBucket, SectorId};
 use subspace_erasure_coding::ErasureCoding;
+use subspace_kzg::Scalar;
 use subspace_proof_of_space::Table;
 
 /// Timings of one replacement.
@@ -48,9 +50,12 @@ fn err(msg: impl Into<String>) -> PlottingError {
 pub struct DataSlotFill {
     /// Offset of the data slot, at or above `history_slots`
     pub piece_offset: PieceOffset,
-    /// Live-set version the slot is filled at; not `EMPTY_DATA_SLOT_VERSION`
+    /// Live-set version the slot is filled at; neither `EMPTY_DATA_SLOT_VERSION` nor
+    /// `HISTORY_SLOT_VERSION` (`0`): versions start at 1
     pub version: u32,
-    /// The piece `derive_data_slot` selects for this slot at `version`
+    /// The piece `derive_data_slot` selects for this slot at `version`. PoC-2: the caller must
+    /// have checked it with [`is_data_piece_valid`](crate::data_slots::is_data_piece_valid)
+    /// (`refill_dead_slots` does); a record that is not made of canonical scalars is rejected here
     pub piece: Piece,
 }
 
@@ -61,7 +66,9 @@ pub struct DataSlotFill {
 /// masks once and XOR any piece in at audit time (AIP-3 Section 6). The version is stored in the
 /// record metadata, from where reading and proving derive the same seed.
 ///
-/// History slots (offsets below `history_slots`) cannot be replaced.
+/// History slots (offsets below `history_slots`) cannot be replaced. PoC-2: a fill at version `0`
+/// (the history marker) or `EMPTY_DATA_SLOT_VERSION`, or whose record has a non-canonical scalar,
+/// is rejected with an error, before anything is written.
 ///
 /// `sector` is the full sector as written by [`write_sector`] (contents map, s-buckets, record
 /// metadata, checksum). Returns the new sector metadata.
@@ -155,8 +162,17 @@ where
             if u16::from(*offset) < history_slots {
                 return Err(err("offset is a history slot"));
             }
-            if *version == EMPTY_DATA_SLOT_VERSION {
-                return Err(err("cannot fill a data slot at the empty version"));
+            // PoC-2: neither the empty version nor the history marker is a live-set version
+            if !is_fill_version(*version) {
+                return Err(err(format!("cannot fill a data slot at version {version}")));
+            }
+            // PoC-2: `record_encoding` expects canonical scalars; reject instead of panicking
+            if piece
+                .record()
+                .iter()
+                .any(|chunk| Scalar::try_from(chunk).is_err())
+            {
+                return Err(err(format!("non-canonical record for data slot {offset}")));
             }
             // PoC-2: the seed follows from the slot, never from the caller (AIP-3 Section 6)
             let pos_seed =

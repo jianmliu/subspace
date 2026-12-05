@@ -7,7 +7,10 @@
 //! [`audited`](crate::auditing)/[`proven`](crate::proving) using other modules of this crate.
 
 use crate::FarmerProtocolInfo;
-use crate::data_slots::{DataPieceSource, DataSlotsOptions, record_metadata_pos_seed};
+use crate::data_slots::{
+    DataPieceSource, DataSlotsOptions, HISTORY_SLOT_VERSION, check_data_piece,
+    err as data_slots_err, record_metadata_pos_seed,
+};
 use crate::sector::{
     EncodedChunksUsed, RawSector, RecordMetadata, SectorContentsMap, SectorMetadata,
     SectorMetadataChecksummed, sector_record_chunks_size, sector_record_metadata_size, sector_size,
@@ -282,6 +285,10 @@ where
 /// `data_slots.data_piece_source` returns for it at `data_slots.version`, with that version in its
 /// record metadata; without a piece (or at `EMPTY_DATA_SLOT_VERSION`) it is left empty: a zero
 /// record with version `EMPTY_DATA_SLOT_VERSION` (AIP-6 Section 5.6).
+///
+/// PoC-2: each data piece is checked with
+/// [`is_data_piece_valid`](crate::data_slots::is_data_piece_valid) first; an invalid one leaves
+/// the slot empty and is reported to the source. `data_slots.version` `0` is rejected.
 pub async fn download_sector_with_data_slots<PG, DS>(
     options: DownloadSectorOptions<'_, PG>,
     data_slots: DataSlotsOptions<'_, DS>,
@@ -295,6 +302,12 @@ where
         version,
         data_piece_source,
     } = data_slots;
+    // PoC-2: version 0 is the history marker; live-set versions start at 1
+    if version == HISTORY_SLOT_VERSION {
+        return Err(data_slots_err(
+            "cannot fill data slots at version 0 (the history marker)",
+        ));
+    }
     let DownloadSectorOptions {
         public_key,
         sector_index,
@@ -312,18 +325,12 @@ where
     );
 
     // PoC-2: history pieces over the history slots only (AIP-3 Section 5)
-    let piece_indices = (PieceOffset::ZERO..)
-        .take(pieces_in_sector.min(history_slots).into())
-        .map(|piece_offset| {
-            sector_id.derive_piece_index(
-                piece_offset,
-                farmer_protocol_info.history_size,
-                history_slots,
-                farmer_protocol_info.recent_segments,
-                farmer_protocol_info.recent_history_fraction,
-            )
-        })
-        .collect::<Vec<_>>();
+    let piece_indices = history_piece_indices(
+        &sector_id,
+        &farmer_protocol_info,
+        pieces_in_sector,
+        history_slots,
+    );
 
     let raw_sector = {
         let mut raw_sector = RawSector::new(pieces_in_sector);
@@ -384,12 +391,23 @@ where
                 .skip(first_data_slot)
                 .map(|piece_offset| async move {
                     if version == EMPTY_DATA_SLOT_VERSION {
-                        None
-                    } else {
-                        data_piece_source
-                            .data_piece(&sector_id, piece_offset, version)
-                            .await
+                        return None;
                     }
+                    let data_piece = data_piece_source
+                        .data_piece(&sector_id, piece_offset, version)
+                        .await?;
+                    // PoC-2: a piece that does not open the data segment commitment at the slot's
+                    // position (wrong, corrupted, or not made of canonical scalars) is never
+                    // encoded: the slot is left empty and the piece reported
+                    check_data_piece(
+                        kzg,
+                        data_piece_source,
+                        &sector_id,
+                        piece_offset,
+                        version,
+                        &data_piece,
+                    )
+                    .then_some(data_piece.piece)
                 }),
         )
         .await;
@@ -432,6 +450,31 @@ where
         history_size: farmer_protocol_info.history_size,
         history_slots,
     })
+}
+
+/// PoC-2: piece indices of the history slots of a sector, by offset: offsets below
+/// `min(history_slots, pieces_in_sector)`, each drawn with `derive_piece_index` over
+/// `history_slots` (`H`), not over `max_pieces_in_sector` (`M`), so the recent-history share is
+/// sized by the history slots (AIP-3 Section 5). `verify_solution` derives the same index from
+/// `PieceCheckParams::history_slots`.
+pub fn history_piece_indices(
+    sector_id: &SectorId,
+    farmer_protocol_info: &FarmerProtocolInfo,
+    pieces_in_sector: u16,
+    history_slots: u16,
+) -> Vec<PieceIndex> {
+    (PieceOffset::ZERO..)
+        .take(pieces_in_sector.min(history_slots).into())
+        .map(|piece_offset| {
+            sector_id.derive_piece_index(
+                piece_offset,
+                farmer_protocol_info.history_size,
+                history_slots,
+                farmer_protocol_info.recent_segments,
+                farmer_protocol_info.recent_history_fraction,
+            )
+        })
+        .collect()
 }
 
 /// Records encoder for plotting purposes
@@ -1073,7 +1116,7 @@ fn process_piece(
             witness: *piece.witness(),
             piece_checksum: blake3_hash(piece.as_ref()),
             // PoC-2: history slot; data slots are filled with their version in stage B
-            version: 0,
+            version: HISTORY_SLOT_VERSION,
         };
     }
 }

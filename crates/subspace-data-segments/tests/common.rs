@@ -5,12 +5,13 @@ use futures::executor::block_on;
 use std::collections::{HashMap, HashSet};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::slice;
+use std::sync::Mutex;
 use subspace_archiving::archiver::{Archiver, NewArchivedSegment};
-use subspace_core_primitives::PublicKey;
+use subspace_core_primitives::{PublicKey, ScalarBytes};
 use subspace_core_primitives::hashes::Blake3Hash;
-use subspace_core_primitives::pieces::{Piece, PieceOffset, Record};
+use subspace_core_primitives::pieces::{Piece, PieceIndex, PieceOffset, Record};
 use subspace_core_primitives::sectors::SectorId;
-use subspace_core_primitives::segments::{HistorySize, RecordedHistorySegment};
+use subspace_core_primitives::segments::{HistorySize, RecordedHistorySegment, SegmentCommitment};
 use subspace_core_primitives::solutions::DataSlotWitness;
 use subspace_data_segments::builder::{DataSegment, SEGMENT_SOURCE_BYTES, build_from_bytes};
 use subspace_data_segments::header::{DataSegmentIndex, DataSegmentMeta, RetentionPredicate};
@@ -18,9 +19,10 @@ use subspace_data_segments::live_set::LiveSet;
 use subspace_data_segments::slots::derive_data_slot;
 use subspace_erasure_coding::ErasureCoding;
 use subspace_farmer_components::FarmerProtocolInfo;
-use subspace_farmer_components::data_slots::{DataPieceSource, DataSlotsOptions};
+use subspace_farmer_components::data_slots::{DataPiece, DataPieceSource, DataSlotsOptions};
 use subspace_farmer_components::plotting::{
-    CpuRecordsEncoder, PlotSectorOptions, PlottedSector, plot_sector, plot_sector_with_data_slots,
+    CpuRecordsEncoder, PlotSectorOptions, PlottedSector, PlottingError, plot_sector,
+    plot_sector_with_data_slots,
 };
 use subspace_kzg::Kzg;
 use subspace_proof_of_space::Table;
@@ -50,9 +52,14 @@ pub fn random_bytes(len: usize, seed: u64) -> Vec<u8> {
 }
 
 pub fn history_segment(kzg: &Kzg, ec: &ErasureCoding) -> NewArchivedSegment {
+    history_segment_with_seed(kzg, ec, 42)
+}
+
+/// PoC-2: a history segment of other random contents (another segment commitment).
+pub fn history_segment_with_seed(kzg: &Kzg, ec: &ErasureCoding, seed: u64) -> NewArchivedSegment {
     let mut input = RecordedHistorySegment::new_boxed();
     AsMut::<[u8]>::as_mut(input.as_mut())
-        .copy_from_slice(&random_bytes(RecordedHistorySegment::SIZE, 42));
+        .copy_from_slice(&random_bytes(RecordedHistorySegment::SIZE, seed));
     let mut archiver = Archiver::new(kzg.clone(), ec.clone());
     archiver
         .add_block(AsRef::<[u8]>::as_ref(input.as_ref()).to_vec(), Default::default(), true)
@@ -152,6 +159,66 @@ pub fn plot_with_data_slots<DS: DataPieceSource>(
     (plotted, sector)
 }
 
+/// PoC-2: history pieces to serve for `indices`: piece index `i` is served the piece at position
+/// `i.position()` of the archived `history` segment, so a sector can be plotted at any history
+/// size (with that segment's commitment standing in for the commitment of `i`'s segment).
+pub fn history_pieces_for(
+    history: &NewArchivedSegment,
+    indices: impl IntoIterator<Item = PieceIndex>,
+) -> Vec<(PieceIndex, Piece)> {
+    let mut pieces = Vec::<(PieceIndex, Piece)>::new();
+    for index in indices {
+        if !pieces.iter().any(|(i, _)| *i == index) {
+            pieces.push((index, Piece::from(&history.pieces[index.position() as usize])));
+        }
+    }
+    pieces
+}
+
+/// PoC-2: [`plot_with_data_slots`] with `pieces` as the piece getter and any protocol info,
+/// returning the error.
+#[allow(clippy::too_many_arguments)]
+pub fn try_plot_with_data_slots<DS: DataPieceSource>(
+    kzg: &Kzg,
+    ec: &ErasureCoding,
+    pieces: &Vec<(PieceIndex, Piece)>,
+    public_key: &PublicKey,
+    farmer_protocol_info: FarmerProtocolInfo,
+    history_slots: u16,
+    version: u32,
+    source: &DS,
+) -> Result<(PlottedSector, Vec<u8>), PlottingError> {
+    let pieces_in_sector = farmer_protocol_info.max_pieces_in_sector;
+    let mut table_generators = [PosTable::generator()];
+    let mut sector = Vec::new();
+    let plotted = block_on(plot_sector_with_data_slots(
+        PlotSectorOptions {
+            public_key,
+            sector_index: 0,
+            piece_getter: pieces,
+            farmer_protocol_info,
+            kzg,
+            erasure_coding: ec,
+            pieces_in_sector,
+            sector_output: &mut sector,
+            downloading_semaphore: None,
+            encoding_semaphore: None,
+            records_encoder: &mut CpuRecordsEncoder::<PosTable>::new(
+                table_generators.as_mut_slice(),
+                ec,
+                &Default::default(),
+            ),
+            abort_early: &Default::default(),
+        },
+        DataSlotsOptions {
+            history_slots,
+            version,
+            data_piece_source: source,
+        },
+    ))?;
+    Ok((plotted, sector))
+}
+
 /// A data segment with all its pieces.
 pub fn data_segment(kzg: &Kzg, ec: &ErasureCoding, index: u64) -> (DataSegment, Vec<Piece>) {
     let meta = DataSegmentMeta {
@@ -175,10 +242,53 @@ pub struct TestDataNetwork {
     pub live_sets: HashMap<u32, LiveSet>,
     /// Pieces of every data segment
     pub pieces: HashMap<DataSegmentIndex, Vec<Piece>>,
+    /// PoC-2: commitment of every data segment, from its header on chain
+    pub segment_commitments: HashMap<DataSegmentIndex, SegmentCommitment>,
     /// Segments that no longer count (hard-expired or demoted)
     pub dead: HashSet<DataSegmentIndex>,
     /// Offsets whose fetch fails (AIP-6 Section 5.6)
     pub withheld: HashSet<u16>,
+    /// PoC-2: offsets served a bad piece instead of the right one (a dishonest or faulty peer)
+    pub corrupted: HashMap<u16, Corruption>,
+    /// PoC-2: `(offset, version)` of every piece the farmer reported invalid
+    pub reported_invalid: Mutex<Vec<(u16, u32)>>,
+}
+
+/// PoC-2: how a peer corrupts the piece of a data slot.
+#[derive(Debug, Copy, Clone)]
+pub enum Corruption {
+    /// A valid piece of the same segment, at another position
+    WrongPiece,
+    /// The right piece with one record bit flipped (still canonical scalars)
+    CorruptedRecord,
+    /// The right piece with a record chunk that is not a canonical scalar
+    NonCanonicalScalar,
+}
+
+impl Corruption {
+    /// Every kind of corruption
+    pub const ALL: [Self; 3] = [
+        Self::WrongPiece,
+        Self::CorruptedRecord,
+        Self::NonCanonicalScalar,
+    ];
+}
+
+/// PoC-2: `piece` corrupted as `corruption`, with `other` a valid piece at another position.
+pub fn corrupt(piece: &Piece, other: &Piece, corruption: Corruption) -> Piece {
+    match corruption {
+        Corruption::WrongPiece => other.clone(),
+        Corruption::CorruptedRecord => {
+            let mut piece = piece.clone();
+            piece.record_mut()[0][0] ^= 1;
+            piece
+        }
+        Corruption::NonCanonicalScalar => {
+            let mut piece = piece.clone();
+            piece.record_mut()[0] = [0xff; ScalarBytes::FULL_BYTES];
+            piece
+        }
+    }
 }
 
 impl TestDataNetwork {
@@ -233,10 +343,30 @@ impl DataPieceSource for TestDataNetwork {
         sector_id: &SectorId,
         piece_offset: PieceOffset,
         version: u32,
-    ) -> Option<Piece> {
-        if self.withheld.contains(&u16::from(piece_offset)) {
+    ) -> Option<DataPiece> {
+        let offset = u16::from(piece_offset);
+        if self.withheld.contains(&offset) {
             return None;
         }
-        self.piece(sector_id, piece_offset, version)
+        let (segment, _, position) = self.target(sector_id, piece_offset, version)?;
+        let pieces = self.pieces.get(&segment)?;
+        let mut piece = pieces.get(usize::from(position))?.clone();
+        if let Some(corruption) = self.corrupted.get(&offset) {
+            let other = &pieces[(usize::from(position) + 1) % pieces.len()];
+            piece = corrupt(&piece, other, *corruption);
+        }
+        // PoC-2: the commitment and position come from chain state, not from the peer
+        Some(DataPiece {
+            piece,
+            segment_commitment: *self.segment_commitments.get(&segment)?,
+            position,
+        })
+    }
+
+    fn invalid_data_piece(&self, _: &SectorId, piece_offset: PieceOffset, version: u32) {
+        self.reported_invalid
+            .lock()
+            .unwrap()
+            .push((u16::from(piece_offset), version));
     }
 }
