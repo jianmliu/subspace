@@ -4,7 +4,7 @@
 |---|---|
 | **Covers** | AIP-2 to AIP-7 (draft numbers); see the [series overview](./aip-series-overview.md) |
 | **Author** | Jianming Liu |
-| **Status** | Draft, 2026-12-05. PoC-1 and its follow-ups done; PoC-2 next |
+| **Status** | Draft, 2026-12-05. PoC-1, its follow-ups, and the AIP-6 estimator check done; PoC-2 next |
 
 ## 1. Purpose
 
@@ -32,6 +32,7 @@ The proofs of concept (PoCs) **validate the designs and produce measurements for
 | **PoC-4** | AIP-7 sampling: the 16-cell group sample protocol, publishing and looking up FK20 proof sets, and the pending-validity window | `subspace-networking`, fork choice | L2 | 4–6 person-weeks | planned |
 | **PoC-5** | A minimal AIP-4 Data Domain: object registry, leases, retrieval challenges, publish challenges | a standalone pallet first, without the domains framework | L1 | 6–8 person-weeks | planned |
 | **PoC-6** | The Bitcoin side of AIP-5: stake output, slashing transaction, child-pays-for-parent, the Bitcoin-only statement (already measured) | Bitcoin signet and scripts; witness encryption mocked by an escrowed key | L0/L1 | 3–4 person-weeks | planned |
+| **Estimator check** | Does AIP-6's plotting-rate estimator (Section 6) track real plotting? Tested on mainnet's recorded block solutions | `aip/aip-6-analysis/solution_history/` (scripts reading an archive node; no node changes) | data only | 2–3 person-days | **done** (Section 6) |
 | (optional) Tier-1 reads | Pay-per-piece delivery off chain | extending `subspace-gateway` | L2 | to be decided | — |
 
 Effort estimates assume one engineer familiar with Substrate and Subspace. They are for ordering, not commitments.
@@ -40,7 +41,7 @@ Effort estimates assume one engineer familiar with Substrate and Subspace. They 
 
 ```text
 step 1   PoC-1 (library, AIP-3/6 core)          ∥  PoC-3 shadow mode (AIP-2)
-step 2   PoC-2 (data segment lifecycle on a development chain)
+step 2   PoC-2 (data segment lifecycle on a development chain)   [AIP-6 estimator check on mainnet data: done]
 step 3   PoC-4 (sampling)                       ∥  PoC-5 (minimal Data Domain)
 step 4   PoC-3 fork (replacing proof of time)
 last     PoC-6 (AIP-5, Bitcoin side; WE mocked)
@@ -104,7 +105,26 @@ Code: crate `crates/subspace-data-segments` and module `crates/subspace-farmer-c
   - The first attempt failed: the computer listed its folders but did not offer them to cloud sessions. Updating the Claude desktop app, or keeping the folder outside hidden directories and `~/Library`, are the usual fixes.
   - The two machines differ in architecture, so measurements are compared only on the same machine.
 
-## 6. When the AIPs go to the forum
+## 6. AIP-6 estimator check (done)
+
+- **Question:** AIP-6 sets its write quota from a plotting rate it measures on chain. Does the estimate follow real plotting?
+- **Data:** read from a mainnet archive node, from launch (2024-11) to 2026-12 ([`aip-6-analysis/solution_history`](./aip-6-analysis/solution_history/)):
+  - the author's solution in every 250th block, 42,834 samples;
+  - the archived segment count at every era boundary;
+  - the space history.
+- **Results:**
+
+| # | Finding | Change to AIP-6 Section 6 |
+|---|---|---|
+| 1 | The drafted `f × S / days` read about half the rate. A sector plotted during the window can win only after it is plotted. Weighting each solution by its time since the window's start matched twice the drafted estimate (median ratio 1.00, 80% of windows within ±7%). | `R̂ = N / Σ τ_i / S_i` |
+| 2 | Mainnet archives a segment only every 9–29 hours. A sector plotted before the next segment kept the starting `history_size` and was missed. At this sampling the fix shows no systematic shift (median 0.96), but it changes single windows by up to 2 times. | the window starts when segment `h0` was archived; count `history_size ≥ h0` |
+| 3 | Net growth of space is no check on plotting after launch, because plots go online and offline. In one week of January 2026, space rose by 4 × 10^6 sectors a day while about 3 × 10^4 a day were plotted. | the space history is used only for the launch months |
+| 4 | The estimator, an age profile of `history_size`, and the separate realized-rate analysis agree: about 1–1.8 × 10^7 sectors a day at launch, and 5,000–12,000 in late 2026. | figures in AIP-6 and the overview |
+
+- **Limits:** this check sampled one block in 250, with no votes. Below about 6,000 sectors a day at today's space, a window reads 0. On chain every block and vote counts, for a standard error of about 5% at today's rate.
+- **Left to PoC-2:** an exact check, on a development chain where plotting is known, of farmer lag and of sectors plotted with an older `history_size`.
+
+## 7. When the AIPs go to the forum
 
 After PoC-1 (done) and PoC-2 have produced data. The AIP drafts are edited in this repository's `aip/` directory only, so that there is one source.
 
@@ -128,7 +148,8 @@ After PoC-1 (done) and PoC-2 have produced data. The AIP drafts are edited in th
   - PoC-4：AIP-7 抽样；
   - PoC-5：最小版 Data Domain；
   - PoC-6：AIP-5 的比特币侧，WE 用模拟。
-  - 顺序：PoC-1 与 PoC-3 影子模式并行 → PoC-2 → PoC-4 与 PoC-5 并行 → PoC-3 正式分支 → PoC-6。
+  - 另有一项估计量检验（已完成，只用数据）：用主网每 250 个区块抽一个的出块 solution 检验 AIP-6 绘图速率估计量。结论：原公式因时间平均少算约一半，改为按时间加权；窗口从起点那一段归档时算起，避免漏掉下一段归档前绘制的扇区；上线后空间净增长不能代表绘图量（矿工上下线）；三种测量一致，上线时每天约 1,000–1,800 万个扇区，2026 年底约 5,000–12,000 个。
+  - 顺序：PoC-1 与 PoC-3 影子模式并行 → PoC-2（估计量检验已先完成）→ PoC-4 与 PoC-5 并行 → PoC-3 正式分支 → PoC-6。
 - **PoC-1 结果**：
   - Q1–Q6 全部通过；
   - 记录替换每条 0.31 秒，与绘图相同；数据槽验证 0.86 ms；54.1 万个段的活数据集合证明 640 字节；

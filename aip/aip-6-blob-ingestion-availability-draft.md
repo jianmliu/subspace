@@ -156,20 +156,31 @@ Status is tracked per blob. Every segment of a blob shares its status. Predicate
 
 - **Why a quota.** Writing needs plotting. At replication `ρ`, one TiB of source data needs `e(ρ) = 2ρ × 2^40 / 1,015,808` record encodings: about 1.08 million source records, doubled by parity, times `ρ`. That is about 54 million at `ρ` = 25.
 - **Why the quota follows a measurement.** The network's plotting rate has varied by more than three orders of magnitude ([`aip-6-analysis/space_history`](./aip-6-analysis/space_history/)):
-  - space grew from zero to 562.5 PiB between November 2024 and February 2025, adding about 1.4 × 10^7 sectors a day over the fastest 30 days and 3.0 × 10^7 over the fastest week. That is enough encodings for about 255 and 550 TiB of source data a day at replication 25, half of which lands in data slots at `φ` = 0.5;
+  - space grew from zero to 562.5 PiB between November 2024 and February 2025, adding about 1.4 × 10^7 sectors a day over the fastest 30 days. The solutions' `history_size` confirm plotting at that scale: about 1.8 × 10^7 sectors a day in late November 2024, and 8.9 × 10^6 a day on average over the 30 days to 2024-12-20 ([`aip-6-analysis/solution_history`](./aip-6-analysis/solution_history/)). 1.4 × 10^7 sectors a day is enough encodings for about 255 TiB of source data a day at replication 25, half of which lands in data slots at `φ` = 0.5;
   - by December 2026 space had fallen to 5–7 PiB, and the realized rate to about 6,000–14,000 sectors a day (`analysis/plot_throughput/`), or 0.11–0.26 TiB a day by the same conversion.
 
   A fixed quota set at either level would be wrong at the other: at the low it would forbid writes the network can replicate, and at the high it would admit writes nobody plots. The quota is therefore computed from the plotting rate measured on chain.
 - **Measuring the plotting rate.** Every solution carries the `history_size` at which its sector was plotted (`Solution::history_size`), and contents depend on it, so a sector cannot claim a later one without being plotted at it. Over a window of the last `K_R` eras:
 
   ```text
-  f    = share of solutions (blocks and votes) whose history_size > the history size at the window's start
-  S    = sectors implied by the current solution range (pieces / pieces per sector)
-  R̂    = f × S / window length in days                          (sectors plotted per day)
+  h0   = the history size at the window's start; a0 = the block at which segment h0 was archived
+  N    = solutions (blocks and votes) in the window whose history_size ≥ h0
+  τ_i  = days from a0 to solution i;  S_i = sectors implied by the solution range at solution i
+  R̂    = N / Σ_i (τ_i / S_i), summed over all solutions in the window  (sectors plotted per day)
   Ŵ    = (1 − φ) × R̂ × pieces per sector / e(ρ)                 (TiB of source data per day that the data slots of this plotting could replicate)
   ```
 
-  Winning is uniform over sectors, so `f` estimates the share of sectors plotted in the window. `R̂` counts whole-sector plotting only; it omits AIP-3 record replacement and sectors plotted with an older `history_size`, so it errs low. Re-plotting of expired sectors counts, and rightly: a newly plotted sector fills its data slots at the current live-set version (AIP-3, Section 5), so it replicates new data whatever the reason it was plotted.
+  Winning is uniform over sectors. So a solution at `τ_i` comes from a sector plotted since `a0` with probability `R × τ_i / S_i`, and `R̂` is the rate that makes the expected `N` equal the observed one. The runtime keeps two running sums per window, with `τ_i / S_i` in fixed point.
+  - **Why not `f × S / days`.** An earlier version used `f × S / days`, where `f` is the share of the window's solutions with `history_size` above the history size at the window's start. It has two biases:
+    - A sector plotted during the window can win only after it is plotted. So at a steady rate `f` sees about half of the window's plotting, and the estimate reads half the rate.
+    - Mainnet archives a segment only every 9–29 hours. A sector plotted before the next segment carries the window's starting `history_size` and is missed.
+  - **Mainnet check.** The weighted form, anchored at `a0`, was checked on one block in 250 of mainnet's history ([`aip-6-analysis/solution_history`](./aip-6-analysis/solution_history/)).
+    - Weighting matched twice the old estimate (median ratio 1.00).
+    - It agreed with an age profile of the solutions' `history_size`, and with the separately measured realized rate: about 1–1.8 × 10^7 sectors a day at launch, and 5,000–12,000 in late 2026.
+    - Net growth of space is no check after launch, because plots go online and offline: in one week of January 2026 space rose by 4 × 10^6 sectors a day while about 3 × 10^4 a day were plotted.
+    - At today's rate the full chain gives about 330 new block solutions per window, plus votes, so a standard error of about 5%.
+
+  `R̂` counts whole-sector plotting only; it omits AIP-3 record replacement and sectors plotted with an older `history_size`, so it errs low. Re-plotting of expired sectors counts, and rightly: a newly plotted sector fills its data slots at the current live-set version (AIP-3, Section 5), so it replicates new data whatever the reason it was plotted.
 - **Quota.** Each era admits blobs up to a quota `Q_e` of source bytes, with target `Q_e / 2`. `Q_e` is stated as a daily rate, and each era admits its share of it:
 
   ```text
@@ -276,7 +287,7 @@ A blob pays, at `open_blob`:
 1. **Sampling network.** Moved to AIP-7.
 2. **Plotted and demotion statistics.** Simulate `ρ_P`, `ρ_D`, `ε_P`, `ε_D`, `h_seg`, and `T_min` against farmer churn and the rate at which slots are filled after a blob becomes `Live`.
 3. **Partial-segment withholding.** Whether a cell-level sampling target per segment, rather than per blob, should gate `Live` for value-bearing blobs.
-4. **`β`, `K_R` and `μ`.** `Q` now follows the measured plotting rate (Section 6). Open: validating the estimator `f` on mainnet solutions over the 2024–2026 history; whether `β` should rise when data slots are refreshed quickly; and how record replacement under AIP-3 should be counted.
+4. **`β`, `K_R` and `μ`.** `Q` now follows the measured plotting rate (Section 6). The estimator was checked on one block in 250 of the 2024–2026 history (Section 6). An exact check needs a chain where plotting is known (PoC-2). Also open: whether `β` should rise when data slots are refreshed quickly; and how record replacement under AIP-3 should be counted.
 5. **Retrieval.** Addressed in research proposal Section 7.5: consensus cannot reward serving, so readers pay per piece off chain; the recovery bounty guarantees reads of PoAS data; caches stay at 1%, and cold reads from plots cost about 300 CPU core-hours per TiB. Open: the off-chain service protocol.
 6. **Bundling.** An aggregator protocol for small writers that share a predicate instance.
 
@@ -309,9 +320,9 @@ A blob pays, at `open_blob`:
 - **配额与拥堵价格**：
   - 写入要靠重绘，复制度 25 时 1 TiB 约需 5,400 万次编码；
   - 全网绘图速率变化超过三个数量级：2024-11 到 2025-02 空间从零涨到 562.5 PiB，最快 30 天每天新增约 1,400 万个扇区（按复制 25 份约够每天 255 TiB 源数据，φ = 0.5 时其中一半落在数据槽）；2026-12 空间只剩 5–7 PiB，每天约 6,000–14,000 个扇区（0.11–0.26 TiB）。固定配额在哪个水平都会出错；
-  - 因此配额 Q 按链上实测的绘图速率自动计算：每个 solution 都带有其扇区绘制时的 history_size，最近约一周内“新扇区”的 solution 占比乘以全网扇区数，就是绘图速率，再按数据槽份额换算成可复制的写入量 Ŵ；
+  - 因此配额 Q 按链上实测的绘图速率自动计算：每个 solution 都带有其扇区绘制时的 history_size，统计最近约一周内 history_size 不小于窗口起点历史大小的 solution 个数，按每个 solution 距该段归档的时间加权（直接用占比乘扇区数会因时间平均少算一半，还会漏掉下一段归档前绘制的扇区），得到绘图速率，再按数据槽份额换算成可复制的写入量 Ŵ。用主网每 250 个区块抽一个的历史数据检验过：上线时约每天 1,000–1,800 万个扇区，2026 年底约 5,000–12,000 个，与独立测量一致；
   - Q = 2β·Ŵ（Ŵ 只计数据槽，即乘以 1 − φ；β = 0.5，目标用量 Q/2），每个 era 最多变化 ±12.5%（约每天 2.3 倍），下限 Q_min（每天 0.05 TiB）；按现在的速率 Q 约为每天 0.06–0.13 TiB，按 2025 年初的速率约为每天 130 TiB；
   - 复制费 E 再乘以按 EIP-1559 方式调整的系数 μ；无论 Q 和 μ 是多少，超出 AIP-3 剩余容量的写入都会被拒绝（现在约 64 TiB，按峰值空间约 5.6 PiB）；
   - 抬高实测速率需要真的绘图，压低速率需要放弃新扇区的奖励，所以都难以操纵。
 - **费用**：存储押金 P（Dropped 时全额退还，Demoted 时没收）、复制费 μ·E、承诺占用的区块空间，一期另加 Data Domain 租约；读取由读者在链下按 piece 付费。
-- **待定**：Plotted 和降级的统计参数；段内部分扣留；β、K_R 和 μ 的校准（用 2024–2026 年主网 solution 数据验证估计量）；链下读取服务协议；小数据打包。
+- **待定**：Plotted 和降级的统计参数；段内部分扣留；β、K_R 和 μ 的校准（估计量已用主网历史 solution 抽样检验，精确检验留给 PoC-2）；链下读取服务协议；小数据打包。
