@@ -1,0 +1,14 @@
+[package]
+name = "aip5-btc-stake-poc"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "PoC-6: the Bitcoin side of AIP-5 (stake output, slashing transaction, CPFP), checked with libbitcoinconsensus"
+
+[workspace]
+
+[dependencies]
+bitcoin = { version = "0.32", features = ["rand-std"] }
+bitcoinconsensus = "0.106"
+musig2 = { version = "0.4", default-features = false, features = ["secp256k1"] }
+hex = "0.4"
