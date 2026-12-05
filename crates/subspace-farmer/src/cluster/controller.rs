@@ -31,11 +31,13 @@ use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Poll;
+use subspace_core_primitives::BlockHash;
 use subspace_core_primitives::pieces::{Piece, PieceIndex};
-use subspace_core_primitives::segments::{SegmentHeader, SegmentIndex};
+use subspace_core_primitives::segments::{DataSegmentIndex, SegmentHeader, SegmentIndex};
 use subspace_data_retrieval::piece_getter::PieceGetter;
 use subspace_rpc_primitives::{
-    FarmerAppInfo, RewardSignatureResponse, RewardSigningInfo, SlotInfo, SolutionResponse,
+    DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership, RewardSignatureResponse,
+    RewardSigningInfo, SlotInfo, SolutionResponse,
 };
 use tracing::{debug, error, trace, warn};
 
@@ -147,6 +149,41 @@ struct ClusterControllerSegmentHeadersRequest {
 impl GenericRequest for ClusterControllerSegmentHeadersRequest {
     const SUBJECT: &'static str = "subspace.controller.segment-headers";
     type Response = Vec<Option<SegmentHeader>>;
+}
+
+/// PoC-2: data-slot reads forwarded to the node (`NodeClient::data_slots_info` and friends)
+#[derive(Debug, Clone, Encode, Decode)]
+enum ClusterControllerDataSlotsRequest {
+    Info {
+        at: Option<BlockHash>,
+    },
+    LiveSet {
+        version: u32,
+        at: Option<BlockHash>,
+    },
+    LiveSetMemberships {
+        version: u32,
+        live_indexes: Vec<u64>,
+        at: Option<BlockHash>,
+    },
+    DataSegment {
+        index: DataSegmentIndex,
+        at: Option<BlockHash>,
+    },
+}
+
+/// PoC-2: response to [`ClusterControllerDataSlotsRequest`], same variant as the request
+#[derive(Debug, Clone, Encode, Decode)]
+enum ClusterControllerDataSlotsResponse {
+    Info(DataSlotsInfo),
+    LiveSet(Option<Vec<DataSegmentIndex>>),
+    LiveSetMemberships(Option<Vec<Option<LiveSetMembership>>>),
+    DataSegment(Option<DataSegmentState>),
+}
+
+impl GenericRequest for ClusterControllerDataSlotsRequest {
+    const SUBJECT: &'static str = "subspace.controller.poc2-data-slots";
+    type Response = Result<ClusterControllerDataSlotsResponse, String>;
 }
 
 /// Find piece with specified index in cache
@@ -602,6 +639,76 @@ impl NodeClient for ClusterNodeClient {
         // Acknowledgement is unnecessary/unsupported
         Ok(())
     }
+
+    async fn data_slots_info(&self, at: Option<BlockHash>) -> anyhow::Result<DataSlotsInfo> {
+        match self
+            .data_slots_request(ClusterControllerDataSlotsRequest::Info { at })
+            .await?
+        {
+            ClusterControllerDataSlotsResponse::Info(info) => Ok(info),
+            response => Err(anyhow!("Unexpected data slots response {response:?}")),
+        }
+    }
+
+    async fn live_set(
+        &self,
+        version: u32,
+        at: Option<BlockHash>,
+    ) -> anyhow::Result<Option<Vec<DataSegmentIndex>>> {
+        match self
+            .data_slots_request(ClusterControllerDataSlotsRequest::LiveSet { version, at })
+            .await?
+        {
+            ClusterControllerDataSlotsResponse::LiveSet(live_set) => Ok(live_set),
+            response => Err(anyhow!("Unexpected data slots response {response:?}")),
+        }
+    }
+
+    async fn live_set_memberships(
+        &self,
+        version: u32,
+        live_indexes: Vec<u64>,
+        at: Option<BlockHash>,
+    ) -> anyhow::Result<Option<Vec<Option<LiveSetMembership>>>> {
+        match self
+            .data_slots_request(ClusterControllerDataSlotsRequest::LiveSetMemberships {
+                version,
+                live_indexes,
+                at,
+            })
+            .await?
+        {
+            ClusterControllerDataSlotsResponse::LiveSetMemberships(memberships) => Ok(memberships),
+            response => Err(anyhow!("Unexpected data slots response {response:?}")),
+        }
+    }
+
+    async fn data_segment(
+        &self,
+        index: DataSegmentIndex,
+        at: Option<BlockHash>,
+    ) -> anyhow::Result<Option<DataSegmentState>> {
+        match self
+            .data_slots_request(ClusterControllerDataSlotsRequest::DataSegment { index, at })
+            .await?
+        {
+            ClusterControllerDataSlotsResponse::DataSegment(state) => Ok(state),
+            response => Err(anyhow!("Unexpected data slots response {response:?}")),
+        }
+    }
+}
+
+impl ClusterNodeClient {
+    // PoC-2
+    async fn data_slots_request(
+        &self,
+        request: ClusterControllerDataSlotsRequest,
+    ) -> anyhow::Result<ClusterControllerDataSlotsResponse> {
+        self.nats_client
+            .request(&request, None)
+            .await?
+            .map_err(|error| anyhow!("Data slots request failed on controller: {error}"))
+    }
 }
 
 /// Create controller service that handles things like broadcasting information (for example slot
@@ -644,6 +751,9 @@ where
             result = segment_headers_responder(nats_client, node_client).fuse() => {
                 result
             },
+            result = data_slots_responder(nats_client, node_client).fuse() => {
+                result
+            },
             result = find_piece_responder(nats_client, farmer_caches).fuse() => {
                 result
             },
@@ -663,6 +773,9 @@ where
                 result
             },
             result = segment_headers_responder(nats_client, node_client).fuse() => {
+                result
+            },
+            result = data_slots_responder(nats_client, node_client).fuse() => {
                 result
             },
             result = find_piece_responder(nats_client, farmer_caches).fuse() => {
@@ -904,6 +1017,44 @@ where
                         warn!(%error, ?segment_indices, "Failed to get segment headers");
                     })
                     .ok()
+            },
+        )
+        .await
+}
+
+/// PoC-2: answers [`ClusterControllerDataSlotsRequest`] from the node
+async fn data_slots_responder<NC>(nats_client: &NatsClient, node_client: &NC) -> anyhow::Result<()>
+where
+    NC: NodeClient,
+{
+    nats_client
+        .request_responder(
+            None,
+            Some("subspace.controller".to_string()),
+            |request: ClusterControllerDataSlotsRequest| async move {
+                let response = match request {
+                    ClusterControllerDataSlotsRequest::Info { at } => node_client
+                        .data_slots_info(at)
+                        .await
+                        .map(ClusterControllerDataSlotsResponse::Info),
+                    ClusterControllerDataSlotsRequest::LiveSet { version, at } => node_client
+                        .live_set(version, at)
+                        .await
+                        .map(ClusterControllerDataSlotsResponse::LiveSet),
+                    ClusterControllerDataSlotsRequest::LiveSetMemberships {
+                        version,
+                        live_indexes,
+                        at,
+                    } => node_client
+                        .live_set_memberships(version, live_indexes, at)
+                        .await
+                        .map(ClusterControllerDataSlotsResponse::LiveSetMemberships),
+                    ClusterControllerDataSlotsRequest::DataSegment { index, at } => node_client
+                        .data_segment(index, at)
+                        .await
+                        .map(ClusterControllerDataSlotsResponse::DataSegment),
+                };
+                Some(response.map_err(|error| error.to_string()))
             },
         )
         .await

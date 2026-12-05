@@ -11,14 +11,17 @@
 pub mod caching_proxy_node_client;
 pub mod rpc_node_client;
 
+use anyhow::anyhow;
 use async_trait::async_trait;
 use futures::Stream;
 use std::fmt;
 use std::pin::Pin;
+use subspace_core_primitives::BlockHash;
 use subspace_core_primitives::pieces::{Piece, PieceIndex};
-use subspace_core_primitives::segments::{SegmentHeader, SegmentIndex};
+use subspace_core_primitives::segments::{DataSegmentIndex, SegmentHeader, SegmentIndex};
 use subspace_rpc_primitives::{
-    FarmerAppInfo, RewardSignatureResponse, RewardSigningInfo, SlotInfo, SolutionResponse,
+    DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership, RewardSignatureResponse,
+    RewardSigningInfo, SlotInfo, SolutionResponse,
 };
 
 /// Abstraction of the Node Client
@@ -68,6 +71,52 @@ pub trait NodeClient: fmt::Debug + Send + Sync + 'static {
         &self,
         segment_index: SegmentIndex,
     ) -> anyhow::Result<()>;
+
+    /// PoC-2: `subspace_dataSlotsInfo`, `H`, `M` and the active live-set version with its length
+    /// and root, read at `at` (default: the node's best block). The response names the block it
+    /// was read at; pass it as `at` to the other data-slot calls.
+    ///
+    /// Fails by default: a client without data-slot support must not pretend there are none.
+    async fn data_slots_info(&self, _at: Option<BlockHash>) -> anyhow::Result<DataSlotsInfo> {
+        Err(anyhow!(
+            "Data slots are not supported by this node client (PoC-2)"
+        ))
+    }
+
+    /// PoC-2: `subspace_liveSet`, the live list of a live-set version at `at`, `None` if unknown
+    async fn live_set(
+        &self,
+        _version: u32,
+        _at: Option<BlockHash>,
+    ) -> anyhow::Result<Option<Vec<DataSegmentIndex>>> {
+        Err(anyhow!(
+            "Data slots are not supported by this node client (PoC-2)"
+        ))
+    }
+
+    /// PoC-2: `subspace_liveSetMemberships`, memberships of many indexes of one version's live
+    /// list at `at`, `None` if the version is unknown
+    async fn live_set_memberships(
+        &self,
+        _version: u32,
+        _live_indexes: Vec<u64>,
+        _at: Option<BlockHash>,
+    ) -> anyhow::Result<Option<Vec<Option<LiveSetMembership>>>> {
+        Err(anyhow!(
+            "Data slots are not supported by this node client (PoC-2)"
+        ))
+    }
+
+    /// PoC-2: `subspace_dataSegment`, commitment and status of a data segment at `at`
+    async fn data_segment(
+        &self,
+        _index: DataSegmentIndex,
+        _at: Option<BlockHash>,
+    ) -> anyhow::Result<Option<DataSegmentState>> {
+        Err(anyhow!(
+            "Data slots are not supported by this node client (PoC-2)"
+        ))
+    }
 }
 
 /// Node Client extension methods that are not necessary for farmer as a library, but might be useful for an app

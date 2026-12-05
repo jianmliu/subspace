@@ -16,6 +16,7 @@ use futures::StreamExt;
 use futures::channel::mpsc;
 use rayon::ThreadPool;
 use std::collections::HashSet;
+use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
 use subspace_core_primitives::PublicKey;
@@ -27,6 +28,7 @@ use subspace_core_primitives::solutions::{Solution, SolutionRange};
 use subspace_erasure_coding::ErasureCoding;
 use subspace_farmer_components::ReadAtSync;
 use subspace_farmer_components::auditing::{AuditingError, audit_plot_sync};
+use subspace_farmer_components::data_slots::DataSlotWitnessProvider;
 use subspace_farmer_components::proving::{ProvableSolutions, ProvingError};
 use subspace_farmer_components::reading::ReadSectorRecordChunksMode;
 use subspace_farmer_components::sector::{SectorMetadata, SectorMetadataChecksummed};
@@ -72,7 +74,7 @@ where
 }
 
 /// Plot audit options
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct PlotAuditOptions<'a, 'b> {
     /// Public key of the farm
     pub public_key: &'a PublicKey,
@@ -94,6 +96,29 @@ pub struct PlotAuditOptions<'a, 'b> {
     /// Proof-of-space cutover: sectors with a history size above this use the new implementation,
     /// `None` on a farm with no pre-cutover sectors.
     pub cutover: Option<HistorySize>,
+    /// PoC-2: `H`, offsets below are history slots, from it up data slots (`max_pieces_in_sector`
+    /// on a chain without data slots)
+    pub history_slots: u16,
+    /// PoC-2: witnesses of data-slot solutions (`&NoDataSlotWitnesses` without data slots)
+    pub data_slot_witnesses: &'a (dyn DataSlotWitnessProvider + Sync),
+}
+
+impl fmt::Debug for PlotAuditOptions<'_, '_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlotAuditOptions")
+            .field("public_key", &self.public_key)
+            .field("reward_address", &self.reward_address)
+            .field("slot_info", &self.slot_info)
+            .field("sectors_metadata", &self.sectors_metadata)
+            .field("sectors_being_modified", &self.sectors_being_modified)
+            .field(
+                "read_sector_record_chunks_mode",
+                &self.read_sector_record_chunks_mode,
+            )
+            .field("cutover", &self.cutover)
+            .field("history_slots", &self.history_slots)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Plot auditing implementation
@@ -137,6 +162,8 @@ where
             sectors_being_modified,
             read_sector_record_chunks_mode: mode,
             cutover,
+            history_slots,
+            data_slot_witnesses,
         } = options;
 
         let audit_results = audit_plot_sync(
@@ -158,12 +185,16 @@ where
                     super::is_post_cutover(cutover, solution_candidates.history_size());
                 let table_generator = PosTable::generator_for(is_post_cutover);
 
-                let sector_solutions = solution_candidates.into_solutions(
+                // PoC-2: data-slot candidates use the data-slot seed and carry a witness, or are
+                // dropped (empty slot, or segment no longer counts)
+                let sector_solutions = solution_candidates.into_solutions_with_data_slots(
                     reward_address,
                     kzg,
                     erasure_coding,
                     mode,
                     move |seed: &PosSeed| table_generator.generate_parallel(seed),
+                    history_slots,
+                    data_slot_witnesses,
                 );
 
                 let sector_solutions = match sector_solutions {
@@ -205,6 +236,8 @@ pub(super) struct FarmingOptions<NC, PlotAudit> {
     pub(super) global_mutex: Arc<AsyncMutex<()>>,
     pub(super) metrics: Option<Arc<SingleDiskFarmMetrics>>,
     pub(super) cutover: Option<HistorySize>,
+    pub(super) history_slots: u16,
+    pub(super) data_slot_witnesses: Arc<dyn DataSlotWitnessProvider + Send + Sync>,
 }
 
 /// Starts farming process.
@@ -235,6 +268,8 @@ where
         global_mutex,
         metrics,
         cutover,
+        history_slots,
+        data_slot_witnesses,
     } = farming_options;
 
     let farmer_app_info = node_client
@@ -279,6 +314,8 @@ where
                             sectors_being_modified,
                             read_sector_record_chunks_mode,
                             cutover,
+                            history_slots,
+                            data_slot_witnesses: &*data_slot_witnesses,
                         })
                     })
                     .map_err(FarmingError::LowLevelAuditing)?

@@ -4,6 +4,7 @@ mod gpu_encoders_manager;
 pub mod metrics;
 pub mod wgpu;
 
+use crate::data_slots::{DataSlots, DataSlotsContext};
 use crate::plotter::gpu::gpu_encoders_manager::GpuRecordsEncoderManager;
 use crate::plotter::gpu::metrics::GpuPlotterMetrics;
 use crate::plotter::{Plotter, SectorPlottingProgress};
@@ -30,8 +31,8 @@ use subspace_data_retrieval::piece_getter::PieceGetter;
 use subspace_erasure_coding::ErasureCoding;
 use subspace_farmer_components::FarmerProtocolInfo;
 use subspace_farmer_components::plotting::{
-    DownloadSectorOptions, EncodeSectorOptions, PlottingError, RecordsEncoder, download_sector,
-    encode_sector, write_sector,
+    DownloadSectorOptions, EncodeSectorOptions, PlottingError, RecordsEncoder,
+    download_sector_with_data_slots, encode_sector, write_sector,
 };
 use subspace_kzg::Kzg;
 use subspace_process::AsyncJoinOnDrop;
@@ -66,6 +67,8 @@ pub struct GpuPlotter<PG, GRE> {
     _background_tasks: AsyncJoinOnDrop<()>,
     abort_early: Arc<AtomicBool>,
     metrics: Option<Arc<GpuPlotterMetrics>>,
+    // PoC-2: `None` plots without data slots (`H = M`)
+    data_slots: Option<Arc<DataSlots>>,
 }
 
 impl<PG, GRE> fmt::Debug for GpuPlotter<PG, GRE>
@@ -162,6 +165,7 @@ where
     /// Create new instance.
     ///
     /// Returns an error if empty list of encoders is provided.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         piece_getter: PG,
         downloading_semaphore: Arc<Semaphore>,
@@ -170,6 +174,7 @@ where
         kzg: Kzg,
         erasure_coding: ErasureCoding,
         registry: Option<&mut Registry>,
+        data_slots: Option<Arc<DataSlots>>,
     ) -> Result<Self, TryFromIntError> {
         let (tasks_sender, mut tasks_receiver) = mpsc::channel(1);
 
@@ -221,6 +226,7 @@ where
             _background_tasks: background_tasks,
             abort_early,
             metrics,
+            data_slots,
         })
     }
 
@@ -265,6 +271,7 @@ where
             let erasure_coding = self.erasure_coding.clone();
             let abort_early = Arc::clone(&self.abort_early);
             let metrics = self.metrics.clone();
+            let data_slots = self.data_slots.clone();
 
             async move {
                 // Downloading
@@ -284,15 +291,45 @@ where
 
                     let downloading_start = Instant::now();
 
-                    let downloaded_sector_fut = download_sector(DownloadSectorOptions {
-                        public_key: &public_key,
-                        sector_index,
-                        piece_getter: &piece_getter,
-                        farmer_protocol_info,
-                        kzg: &kzg,
-                        erasure_coding: &erasure_coding,
-                        pieces_in_sector,
-                    });
+                    // PoC-2: one data-slot context per sector: `H`, and the active version
+                    // with its checked live list pinned to one block
+                    let data_slots_context = match &data_slots {
+                        Some(data_slots) => match data_slots.context().await {
+                            Ok(data_slots_context) => data_slots_context,
+                            Err(error) => {
+                                warn!(%error, "Failed to get data slots context");
+
+                                progress_updater
+                                    .update_progress_and_events(
+                                        &mut progress_sender,
+                                        SectorPlottingProgress::Error {
+                                            error: format!(
+                                                "Failed to get data slots context: {error}"
+                                            ),
+                                        },
+                                    )
+                                    .await;
+
+                                return;
+                            }
+                        },
+                        None => DataSlotsContext::without_data_slots(
+                            farmer_protocol_info.max_pieces_in_sector,
+                        ),
+                    };
+
+                    let downloaded_sector_fut = download_sector_with_data_slots(
+                        DownloadSectorOptions {
+                            public_key: &public_key,
+                            sector_index,
+                            piece_getter: &piece_getter,
+                            farmer_protocol_info,
+                            kzg: &kzg,
+                            erasure_coding: &erasure_coding,
+                            pieces_in_sector,
+                        },
+                        data_slots_context.options(),
+                    );
 
                     let downloaded_sector = match downloaded_sector_fut.await {
                         Ok(downloaded_sector) => downloaded_sector,

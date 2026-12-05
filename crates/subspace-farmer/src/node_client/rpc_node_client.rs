@@ -9,10 +9,12 @@ use jsonrpsee::rpc_params;
 use jsonrpsee::ws_client::{WsClient, WsClientBuilder};
 use std::pin::Pin;
 use std::sync::Arc;
+use subspace_core_primitives::BlockHash;
 use subspace_core_primitives::pieces::{Piece, PieceIndex};
-use subspace_core_primitives::segments::{SegmentHeader, SegmentIndex};
+use subspace_core_primitives::segments::{DataSegmentIndex, SegmentHeader, SegmentIndex};
 use subspace_rpc_primitives::{
-    FarmerAppInfo, RewardSignatureResponse, RewardSigningInfo, SlotInfo, SolutionResponse,
+    DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership, RewardSignatureResponse,
+    RewardSigningInfo, SlotInfo, SolutionResponse,
 };
 
 /// TODO: Node is having a hard time responding for many piece requests, specifically this results
@@ -169,6 +171,52 @@ impl NodeClient for RpcNodeClient {
                 "subspace_acknowledgeArchivedSegmentHeader",
                 rpc_params![&segment_index],
             )
+            .await?)
+    }
+
+    // PoC-2: data-slot RPCs (`subspace_liveSet` and `subspace_liveSetMemberships` are unsafe RPCs:
+    // the node must allow them, e.g. `--rpc-methods unsafe`)
+    async fn data_slots_info(&self, at: Option<BlockHash>) -> anyhow::Result<DataSlotsInfo> {
+        Ok(self
+            .client
+            .request("subspace_dataSlotsInfo", rpc_params![&at])
+            .await?)
+    }
+
+    async fn live_set(
+        &self,
+        version: u32,
+        at: Option<BlockHash>,
+    ) -> anyhow::Result<Option<Vec<DataSegmentIndex>>> {
+        Ok(self
+            .client
+            .request("subspace_liveSet", rpc_params![version, &at])
+            .await?)
+    }
+
+    async fn live_set_memberships(
+        &self,
+        version: u32,
+        live_indexes: Vec<u64>,
+        at: Option<BlockHash>,
+    ) -> anyhow::Result<Option<Vec<Option<LiveSetMembership>>>> {
+        Ok(self
+            .client
+            .request(
+                "subspace_liveSetMemberships",
+                rpc_params![version, &live_indexes, &at],
+            )
+            .await?)
+    }
+
+    async fn data_segment(
+        &self,
+        index: DataSegmentIndex,
+        at: Option<BlockHash>,
+    ) -> anyhow::Result<Option<DataSegmentState>> {
+        Ok(self
+            .client
+            .request("subspace_dataSegment", rpc_params![&index, &at])
             .await?)
     }
 }
