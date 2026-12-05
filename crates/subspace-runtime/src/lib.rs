@@ -1388,6 +1388,7 @@ mod benches {
         [pallet_subspace_extension, SubspaceExtensionBench::<Runtime>]
         [pallet_rewards, Rewards]
         [pallet_balances, Balances]
+        [pallet_bitcoin_timestamps, BitcoinTimestamps]
         [balance_transfer_check_extension, BalanceTransferCheckBench::<Runtime>]
         // pallet_transaction_fees uses a default over-estimated weight
         [pallet_transaction_payment, TransactionPayment]

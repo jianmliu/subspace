@@ -41,6 +41,8 @@
 
 extern crate alloc;
 
+#[cfg(feature = "runtime-benchmarks")]
+mod benchmarking;
 #[cfg(test)]
 mod mock;
 // The tests call `validate_unsigned`, deprecated in favour of `#[pallet::authorize]`
