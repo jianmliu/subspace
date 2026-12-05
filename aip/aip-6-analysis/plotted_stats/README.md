@@ -18,6 +18,8 @@
 
 ## Findings
 
+"Current" below means AIP-6's rule before it split `Plotted` from `Recoverable`. AIP-6 now keeps that blob-wide rule for `Plotted`, which shows replication only, and adopted rule A's per-segment condition as `Recoverable`, which value-bearing data waits for.
+
 1. **The current rule lets an unrecoverable segment become `Plotted`.**
    - With one segment 129/256 withheld, blobs of 8 or 64 segments became `Plotted` in **100% of trials**, after a median of 5–46 days.
    - The blob-level bound barely moves, because one segment of 8 or 64 is missing about half its hits. `h_seg` = 1 is met long before.
@@ -27,7 +29,7 @@
 2. **A per-segment bound fixes it but needs about 40 expected hits per segment.**
    - Rule A never accepted the partially withheld blob for `n` ≥ 8, and did so in at most 0.3% for `n` = 1.
    - But honest blobs take much longer: for 64 segments at `N` = 10,000, 29 days at fast filling and 160 days at the realized low, against 5 and 29 days under the current rule.
-   - **At `N` = 541,000 (AIP-3 capacity), honest 8- and 64-segment blobs essentially never reach `Plotted` within a year under A or B.** A segment receives only 0.13 hits a day at `f` = 1.
+   - **At `N` = 541,000 (AIP-3 capacity), honest 8- and 64-segment blobs essentially never reach `Recoverable` (rule A), or pass rule B, within a year.** A segment receives only 0.13 hits a day at `f` = 1.
 3. **Demotion of a partially withholding blob** needs a per-segment rule (B). It then took about 160 days at fast filling, and did not happen within a year when filling was slow.
 4. **Full withholding is demoted** in 2–106 days, except for single-segment blobs at `N` = 541,000, where evidence is too slow. Stage 2 sampling (AIP-7) is what stops fully withheld blobs, before `Live`.
 5. **Honest blobs were never demoted** in any scenario. The demotion side is safe.

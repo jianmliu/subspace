@@ -20,11 +20,11 @@ AIP-6 confirms blobs in two steps: `Pending → Live` detects withholding, and `
 - **Custody.** While a segment is `Pending`, each of its 256 rows (pieces) is held by `r_c` = 4 custodians: the nodes closest in the DSN to a key derived from the row and the segment's stratum. The number of strata grows with the network, so each node custodies about one to two rows of one segment in `n / 1,024`. Samples go to the row's custodians, not to the writer, so the serving load is spread over all nodes and no longer grows with the number of samplers.
 - **Proofs from the writer.** The writer computes all coset proofs with FK20 and publishes them with the pieces, as in Ethereum's PeerDAS. Servers only look them up. Computing proofs on demand would cost a 2^15-point MSM per sample, which does not scale with the number of samplers (measured).
 - **Fork choice.** A block that marks a blob `Live` is valid, for a given node, only once that node's own samples of the blob have succeeded. No on-chain attestation is needed, as in Ethereum's Danksharding.
-- **Effect on trust.** After AIP-7, no stake is needed for availability. Availability then rests on storage (through AIP-6's `Recoverable`) and on honest samplers, in line with AIP-2 and AIP-3.
+- **Effect on trust.** After AIP-7, no stake is needed for availability. Availability then rests on storage (through AIP-6's `Recoverable`) and on honest samplers, in line with the series principle ([overview](./aip-series-overview.md), Section 3).
 
 ## Motivation
 
-- **Stage 1 depends on stake.** Data Domain attestation bounds ingestion by the operators' bandwidth and makes availability depend on their bonds. AIP-2 and AIP-3 avoid that dependence for consensus.
+- **Stage 1 depends on stake.** Data Domain attestation bounds ingestion by the operators' bandwidth and makes availability depend on their bonds. The series principle ([overview](./aip-series-overview.md), Section 3) keeps consensus and data free of that dependence.
 - **Sampling scales.** A node's sampling work per segment is fixed, about 49 KiB, and with custody (Section 5) its serving equals its sampling on average, whatever the number of nodes. A node's total cost is about 0.08% of the write rate for sampling and serving, plus its share of custody, which falls as nodes join. Ingestion is then limited by plotting (AIP-6, Section 6), not by node bandwidth.
 - **The code is already there.** Across records, Subspace's archiver erasure-codes 128 source records to 256 and extends their KZG commitments homomorphically. Within a record, it extends 2^15 chunks to 2^16 positions, at which solutions already open chunks against the record commitment. Sampling needs no new encoding.
 
@@ -67,7 +67,7 @@ The total is 664 bytes for `c` = 16. A sampler checks the multi-proof, which nee
 - **Samples stay private and per segment.** A node's `k` groups of a segment are drawn from its own secret randomness, as before. They are not a public function of the node's identity: public sample sets would let a withholding writer answer exactly the groups each node will ask for. Public assignment applies only to custody (Section 5), which is meant to be found.
 - **Full nodes sample every segment.** Fork choice (Section 4) needs each block author to check every blob it builds on. A full node's sampling therefore grows with the write rate: 48.6 KiB per segment, about 0.04% of the data written, or 2.0 GiB a day at 5 TiB a day of writes. It does not grow with the number of nodes. Writes at that rate already need far more bandwidth for plotting.
 - **Light clients MAY sample a share.** A light client with a budget samples each `Pending` segment with probability `f`, chosen privately per segment. It detects an unrecoverable segment with probability `f (1 − 4.3 × 10^-10)`, not `1 − 4.3 × 10^-10`, and MUST report its availability of a blob as probabilistic at that level. Light clients do not author blocks, so this does not weaken fork choice.
-- **Bursts are bounded.** The runtime makes at most `A_blk` segments `Pending` per block (Section 7), and a node has at least `D_s` blocks to sample each. At AIP-6's quota of early 2025 (130 TiB a day), the worst burst costs about 20 Mbit/s for at most `D_s` blocks; at 5 TiB a day, under 1 Mbit/s ([`aip-7-analysis/custody`](./aip-7-analysis/custody/)).
+- **Bursts are bounded.** The runtime makes at most `A_blk` segments `Pending` per block (Section 7), and a node has at least `D_s` blocks to sample each. At AIP-6's quota at the plotting rate of late 2024 (the fastest 30 days after launch) (130 TiB a day), the worst burst costs about 20 Mbit/s for at most `D_s` blocks; at 5 TiB a day, under 1 Mbit/s ([`aip-7-analysis/custody`](./aip-7-analysis/custody/)).
 
 ### 4. Fork choice
 
@@ -155,13 +155,13 @@ The total is 664 bytes for `c` = 16. A sampler checks the multi-proof, which nee
 |---|---|
 | Writer: proofs | FK20 for 4,096 multi-proofs per record, 8.0 s on one core (2.7 s on four): 0.57 core-hours per segment, 4,829 per TiB of source data (31% of the CPU cost of plotting it at replication 25); 10 cores keep up with AIP-6's target rate at today's plotting (0.05 TiB a day) |
 | Proof sets in caches | 192 KiB per record (19%), only while `Pending` |
-| Sampling bandwidth per node | 75 × 664 B = 48.6 KiB per segment; about 20 MiB a day at AIP-6's target rate at today's plotting; about 401 MiB per TiB, so about 25 GiB a day (2.5 Mbit/s) at the target rate of early 2025's plotting (64 TiB a day) |
-| Sample verification | a multi-proof check (1.55 ms on one core) and a record-witness check per sample: about 0.12 s per segment, under a minute a day at today's target rate, about 18 core-hours a day at early 2025's |
+| Sampling bandwidth per node | 75 × 664 B = 48.6 KiB per segment; about 20 MiB a day at AIP-6's target rate at today's plotting; about 401 MiB per TiB, so about 25 GiB a day (2.5 Mbit/s) at the target rate of late 2024's plotting (64 TiB a day, the fastest 30 days after launch) |
+| Sample verification | a multi-proof check (1.55 ms on one core) and a record-witness check per sample: about 0.12 s per segment, under a minute a day at today's target rate, about 18 core-hours a day at late 2024's |
 | Serving | an FFT of the row (21 ms per record) and a lookup per sample; per node, on average, as much as it samples |
 | Custody per node | about `r_c × 2.4 × W / n` received, and as much again forwarded to other custodians: at 5 TiB a day of writes, 1.0 GiB a day with 100,000 nodes, 10 GiB with 10,000, and 100 GiB with 1,000 ([`aip-7-analysis/custody`](./aip-7-analysis/custody/)) |
 | Chain | one `mark_live` inherent per blob |
 
-The daily costs above scale linearly with AIP-6's quota, which follows the network's measured plotting rate. Custody falls with the number of nodes; sampling and serving do not depend on it. With few nodes and high write rates, custody dominates: at 1,000 nodes and 5 TiB a day it is about 10 Mbit/s per node, so writes 100 times today's need the network to grow too, or nodes to custody less with a smaller `r_c`. At the rates of early 2025, per-node sampling bandwidth becomes the main cost for light clients, who may sample a share (Section 3a).
+The daily costs above scale linearly with AIP-6's quota, which follows the network's measured plotting rate. Custody falls with the number of nodes; sampling and serving do not depend on it. With few nodes and high write rates, custody dominates: at 1,000 nodes and 5 TiB a day it is about 10 Mbit/s per node, so writes 100 times today's need the network to grow too, or nodes to custody less with a smaller `r_c`. At the rates of late 2024, per-node sampling bandwidth becomes the main cost for light clients, who may sample a share (Section 3a).
 
 ## Reference implementation (plan)
 

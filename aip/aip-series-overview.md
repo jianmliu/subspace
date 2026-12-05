@@ -49,7 +49,7 @@ A service secured by stake may serve the data layer only where its failure is bo
 |---|---|---|
 | 5 | Native BTC stake for Data Domain operators, slashed by witness encryption | 3, 4, 6 (`Recoverable`), and verifiable WE; 2 only for the Autonomys slashing path; optionally an independent WE bridge |
 
-The general scheme behind AIP-5, `aigg:staking:we-slash-btc:v1`, also defines a Bitcoin-only slashing path. With that path and the default burn, AIP-5 depends on Bitcoin and the WE scheme alone, and a capped early MVP can run on AIP-4 before AIP-2 and AIP-3 while cross-field verifiable WE is developed jointly with external cryptography teams.
+The general scheme behind AIP-5, `aigg:staking:we-slash-btc:v1`, also defines a Bitcoin-only slashing path. With that path and the default burn, AIP-5 depends on Bitcoin and the WE scheme alone, and a capped early MVP can run on AIP-4 without AIP-3. It ships with or after AIP-4, but not before AIP-2, while cross-field verifiable WE is developed jointly with external cryptography teams.
 
 ### 4.3 Outside the series
 
@@ -67,19 +67,19 @@ AIP-4 ──────┘         └─────────────�
   └────────────────────────────────────────────────┘
 ```
 
-There are no cycles. AIP-2 and AIP-3 are independent of each other and of everything else.
+There are no cycles. AIP-2 and AIP-3 require no other AIP. AIP-5 also requires AIP-3 directly, because its ciphertexts are stored in AIP-3 data segments; the diagram shows this edge only through AIP-6. The capped AIP-5 MVP does not need AIP-3, and it ships after AIP-2 (Section 6).
 
 ## 6. Deployment order
 
 1. **AIP-2**, replacing proof of time, executed first as a standalone consensus hard fork decoupled from the storage changes below.
-2. **AIP-4**, the Data Domain (no consensus hard fork), optionally accompanied by a bounded **AIP-5** MVP on the Bitcoin-only slashing path (Annex A) and the default `Burn` disposition alongside joint R&D on verifiable WE.
+2. **AIP-4**, the Data Domain (no consensus hard fork), optionally accompanied, or followed, by a bounded **AIP-5** MVP, which ships only after AIP-2, on the Bitcoin-only slashing path (Annex A of `aigg:staking:we-slash-btc:v1`) and the default `Burn` disposition alongside joint R&D on verifiable WE.
 3. **AIP-3** with **AIP-6** stage 1: retention predicates, data segments, and blobs confirmed by Data Domain attestation.
 4. **AIP-7**, sampling, after which stage-1 attestation can be retired.
 5. **AIP-5** at full scale (ciphertexts in `Recoverable` AIP-3 data segments, and the Autonomys slashing path on AIP-2), once verifiable WE is ready.
 
 ## 7. What limits scaling, and what is not yet covered
 
-- **Plotting throughput** bounds how fast data can be written. Writing needs re-encoding. The realized rate has ranged from about 1–2 × 10^7 sectors a day while the network grew to 562.5 PiB (late 2024, measured from solutions' `history_size`) to 6,000–14,000 a day at 5–7 PiB (December 2026). AIP-6's quota therefore follows the plotting rate measured on chain: about 0.1 TiB a day today, about 130 TiB a day at the rate of early 2025.
+- **Plotting throughput** bounds how fast data can be written. Writing needs re-encoding. The realized rate has ranged from about 1–1.8 × 10^7 sectors a day while the network grew to 562.5 PiB (late 2024, measured from solutions' `history_size`) to 6,000–14,000 a day at 5–7 PiB (December 2026). AIP-6's quota therefore follows the plotting rate measured on chain: about 0.1 TiB a day today, about 130 TiB a day at the rate of late 2024 (the fastest 30 days after launch).
 - **Capacity** is bounded by the data share of sectors and the replication target: about 64 TiB at `φ` = 0.5 and replication 25 (AIP-3) at today's space, and about 5.6 PiB at the peak space of 562.5 PiB. It grows only with the network's space.
 - **Reads are paid by readers, not by consensus.** A third party cannot verify that data was served, so serving cannot be rewarded at the consensus level. Readers pay per piece off chain; the recovery bounty guarantees reads of PoAS data; AIP-4's publish challenges guarantee reads from Data Domain replicas. Caches stay at 1%, so cold reads are served from plots at about 300 CPU core-hours per TiB, and their price reflects it. The off-chain service protocol is not yet specified (research proposal Section 7.5).
 
@@ -105,7 +105,7 @@ The research proposal (*AI3 WE storage chain*) starts from WE and asks what Auto
   - 主线：AIP-2（去掉 PoT）、AIP-3（保留谓词）、AIP-6（blob 写入，一期）、AIP-7（抽样，二期）、AIP-4（Data Domain）；
   - 押注项：AIP-5（WE 罚没的 BTC 质押）；
   - 体系外：AIP-1（投票奖励，单独的激励问题）、WE 比特币桥（独立应用）。
-- **依赖**：没有循环；AIP-2 和 AIP-3 互相独立。
-- **部署顺序**：先单独执行 AIP-2 共识硬分叉（与存储改动解耦）→ AIP-4（无需共识硬分叉；可同步推进可验证 WE 联合攻关，并视条件用纯比特币路径加默认销毁先行上线受限规模的 AIP-5 MVP）→ AIP-3 + AIP-6 一期 → AIP-7（之后一期退役）→ 可验证 WE 成熟后切换至完整版 AIP-5（密文存入达 Recoverable 的 AIP-3 数据段并启用 Autonomys 路径）。
-- **扩容的真正约束和未覆盖的部分**：绘图吞吐限制写入速度，而它随矿工数量变化很大（主网上线头几个月每天约 1,000–2,000 万个扇区，现在每天 6,000–14,000 个），所以 AIP-6 的配额按链上实测速率自动计算（现在约每天 0.1 TiB，按 2025 年初的速率约每天 130 TiB）；容量现在约 64 TiB，按峰值空间约 5.6 PiB，只随全网空间增长；读取由读者付费而不是共识层奖励（服务无法被第三方验证）：链下按 piece 付费，恢复赏金和 AIP-4 的“公布或罚没”挑战保证必须读到的数据，冷读从 plot 解码约每 TiB 300 核时；链下服务协议尚未规范。
+- **依赖**：没有循环；AIP-2 和 AIP-3 不依赖其他 AIP。AIP-5 直接依赖 AIP-3（密文存入 AIP-3 数据段），图中只画了经过 AIP-6 的那条边。AIP-5 的受限 MVP 不需要 AIP-3，但要在 AIP-2 之后上线。
+- **部署顺序**：先单独执行 AIP-2 共识硬分叉（与存储改动解耦）→ AIP-4（无需共识硬分叉；可同步推进可验证 WE 联合攻关，并视条件与 AIP-4 同时或在其后，用纯比特币路径加默认销毁上线受限规模的 AIP-5 MVP，但不早于 AIP-2）→ AIP-3 + AIP-6 一期 → AIP-7（之后一期退役）→ 可验证 WE 成熟后切换至完整版 AIP-5（密文存入达 Recoverable 的 AIP-3 数据段并启用 Autonomys 路径）。
+- **扩容的真正约束和未覆盖的部分**：绘图吞吐限制写入速度，而它随矿工数量变化很大（主网上线头几个月每天约 1,000–1,800 万个扇区，现在每天 6,000–14,000 个），所以 AIP-6 的配额按链上实测速率自动计算（现在约每天 0.1 TiB，按 2024 年底（上线后最快 30 天）的速率约每天 130 TiB）；容量现在约 64 TiB，按峰值空间约 5.6 PiB，只随全网空间增长；读取由读者付费而不是共识层奖励（服务无法被第三方验证）：链下按 piece 付费，恢复赏金和 AIP-4 的“公布或罚没”挑战保证必须读到的数据，冷读从 plot 解码约每 TiB 300 核时；链下服务协议尚未规范。
 - **与研究提案的关系**：研究提案从 WE 出发，问 Autonomys 需要什么；AIP 系列是它的落地结果，保留能独立成立的部分，把依赖 WE 的部分隔离在 AIP-5。研究提案的出发点不代表本系列押注 WE。

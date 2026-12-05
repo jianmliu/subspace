@@ -35,7 +35,7 @@ python3 -I analyze.py mainnet_solutions_every250.jsonl mainnet_segments_every201
 
 **2. Sectors plotted before the next segment are missed.**
 - Mainnet archived 1,506 segments in its first 10.7 million blocks.
-  - After the first two months, it archived 57–178 segments per million blocks, which is one every 9–28 hours.
+  - After the first two months, it archived 57–178 segments per million blocks, which is one every 9–29 hours.
   - A sector plotted before the next segment carries the window's starting `history_size`, so the test `history_size > h0` does not count it.
 - The fix:
   - start the window at the block that archived segment `h0`;

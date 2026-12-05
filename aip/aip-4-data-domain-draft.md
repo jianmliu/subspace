@@ -129,7 +129,7 @@ A retrieval challenge proves that a replica holds a record, not that it delivers
 
 ### 8. Integration with PoAS
 
-- **Blob availability, interim stage.** For a blob destined for AIP-3 data segments, the Data Domain holds the blob as a Sealed object. While an application value cap does not apply, each attesting replica MUST reserve a protocol availability bond `b_avail` per attested segment until `Recoverable` (or `Dropped` / `Demoted`), so attesting to withheld blobs carries a concrete slashable stake. Once it is `Live` with `r` replicas, the domain sends a consensus-bound attestation naming the data segments. AIP-3's `Pending → Live` transition accepts this attestation until a sampling-based verifier replaces it, without changing the segment format.
+- **Blob availability, interim stage.** For a blob destined for AIP-3 data segments, the Data Domain holds the blob as a Sealed object. While an application value cap does not apply, each attesting replica MUST reserve a protocol availability bond `b_avail` per attested segment until `Recoverable` (or `Dropped` / `Demoted`), so attesting to withheld blobs carries a concrete slashable stake. Once it is `Live` with `r` replicas, the domain sends a consensus-bound attestation naming the data segments. AIP-6's `Pending → Live` transition (stage 1) accepts this attestation until a sampling-based verifier replaces it, without changing the segment format.
 - **Migration (Route C).** An object whose value at risk exceeds its cap, or that its source marks as entering use, migrates.
   - Its records are ingested as AIP-3 data segments; the record format is the same, so no re-encoding of commitments is needed.
   - Once the segments are `Recoverable` (per-segment evidence from solutions on their pieces, AIP-6 Section 5.4), the Data Domain replicas may be released. At large live sets this can take months, so replicas are kept that long.
@@ -160,7 +160,7 @@ A retrieval challenge proves that a replica holds a record, not that it delivers
 ## Backward compatibility
 
 - **No consensus hard fork is needed to operate the domain,** beyond registering the pairing host functions in `sp-domains-fraud-proof` (a consensus client and runtime upgrade) if on-chain pairing disputes are enabled rather than pure hash-based challenges. The domain itself is registered through the existing domains framework.
-- **Hard-fork dependencies:** the consensus-bound attestation used by AIP-3's `Pending → Live`, and release messages from consensus-chain sources, belong to AIP-3 and AIP-6.
+- **Hard-fork dependencies:** the consensus-bound attestation used by AIP-6's `Pending → Live` (stage 1), and release messages from consensus-chain sources, belong to AIP-3 and AIP-6.
 
 ## Security considerations
 
@@ -223,7 +223,7 @@ A retrieval challenge proves that a replica holds a record, not that it delivers
   - 运营者退出前，必须等接替者拿到数据（修复期间若幸存副本拒绝提供数据，可对其发起“公布或罚没”挑战）。
 - **单副本均衡上限跟随质押**：对象能承担的价值 ≤ `r × min_i bond_reserved(object, i) ÷ margin`（建议 `margin = 2`，即每个副本至少保留 `value_at_risk × margin / r` 的可罚没质押），防止大质押节点与极小质押节点混配造成低成本串谋毁灭；同一份质押只担保一个对象；其他资产（如 BTC）通过治理定期设定的系数换算成 AI3，全局系数更新按游标分批重算，共识里不使用价格预言机。超出上限的对象，要么增加质押，要么迁入 PoAS。以 2026-12-05 的数值为例，全部质押约可担保 10.4 万美元；上限会随质押和价格增长。
 - **与 PoAS 的衔接**：
-  - 作为 blob 可用性的一期确认（参与背书的每个副本须按段冻结固定可用性质押 `b_avail` 直至 `Recoverable`），AIP-3 数据段据此从 Pending 进入 Live；
+  - 作为 blob 可用性的一期确认（参与背书的每个副本须按段冻结固定可用性质押 `b_avail` 直至 `Recoverable`），AIP-3 数据段据此按 AIP-6 一期从 Pending 进入 Live；
   - 作为 Route C 的入口，对象需要时迁入数据段，记录格式相同，不必重新计算承诺；达到 Recoverable 后才进入承担价值的阶段。
 - **BTC 质押**：用 WE 罚没的原生 BTC 质押单独写成 AIP-5；按 AIP-5 计入的 BTC 质押视同保留质押，以 BTC 计价的对象由 BTC 质押担保时不需要换算。
 - **兼容性**：运营这个 domain 本身通过既有 domains 框架注册（启用链上配对争议需在共识端 `sp-domains-fraud-proof` 注册配对宿主函数）；与共识相关的确认消息和释放消息属于 AIP-3 和 AIP-6。

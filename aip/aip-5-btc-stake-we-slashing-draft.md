@@ -7,7 +7,7 @@
 | **Author** | Jianming Liu |
 | **Status** | Draft |
 | **Category** | Domains, staking, Bitcoin |
-| **Requires** | AIP-4 (Data Domain) and practical, verifiable witness encryption; AIP-3 (retention predicates) and AIP-6 (`Recoverable`) for full-scale ciphertext storage; AIP-2 only for the Autonomys slashing path (an early bounded MVP can run on AIP-4 + the Bitcoin path + default `Burn`). Optionally, an independent witness-encryption Bitcoin bridge, for confiscation into insurance (Section 6) |
+| **Requires** | AIP-4 (Data Domain) and practical, verifiable witness encryption; AIP-3 (retention predicates) and AIP-6 (`Recoverable`) for full-scale ciphertext storage; AIP-2 only for the Autonomys slashing path (an early bounded MVP can run on AIP-4 + the Bitcoin path + default `Burn`, and ships after AIP-2). Optionally, an independent witness-encryption Bitcoin bridge, for confiscation into insurance (Section 6) |
 | **Position in the series** | The only AIP that depends on general-purpose witness encryption. The rest of the series does not depend on it (see the [series overview](./aip-series-overview.md)) |
 | **Created** | 2026-12-05 |
 | **Specification** | `aigg:staking:we-slash-btc:v1`, the general scheme this AIP deploys |
@@ -21,7 +21,7 @@ The output has two spending paths:
 - a **timelock path** that returns the BTC to the operator when the stake term ends;
 - a **slashing path** that can only spend to one pre-signed **slashing transaction**, which **burns** the stake by default. Where an independent witness-encryption bridge exists, a deployment MAY instead **confiscate** the stake into it, and the bridge credits it to the Data Domain's **insurance account** on Autonomys (Section 6).
 
-The slashing transaction needs a signature for a key `P_slash` that nobody holds after registration. The signature exists only as **witness-encryption ciphertexts**. They can be decrypted by anyone who proves the statement “the Data Domain slashed this operator in the canonical Autonomys history” (or the Bitcoin-only challenge statement of Annex A). At full scale, the ciphertexts are stored in AIP-3 data segments, and the stake counts toward caps only once those segments are `Recoverable`.
+The slashing transaction needs a signature for a key `P_slash` that nobody holds after registration. The signature exists only as **witness-encryption ciphertexts**. They can be decrypted by anyone who proves the statement “the Data Domain slashed this operator in the canonical Autonomys history” (or the Bitcoin-only challenge statement of Annex A of `aigg:staking:we-slash-btc:v1`). At full scale, the ciphertexts are stored in AIP-3 data segments, and the stake counts toward caps only once those segments are `Recoverable`.
 
 AIP-5 is separate from AIP-4 because it depends on things AIP-4 does not:
 - practical, verifiable witness encryption, which makes AIP-5 the series' one bet on general-purpose WE (BitVM-style verification is the fallback);
@@ -53,18 +53,18 @@ AIP-5 is a deployment of the general scheme `aigg:staking:we-slash-btc:v1`. The 
 
 Sections 1–5 below restate the scheme for this deployment. Where they differ, the scheme governs.
 
-**Two slashing paths.** A stake MAY also be registered under the scheme's Bitcoin profile (scheme Annex A), with its own ciphertexts for the same `tx_slash`:
+**Two slashing paths.** A stake MAY also be registered under the scheme's Bitcoin profile (scheme Annex A, that is, Annex A of `aigg:staking:we-slash-btc:v1`; "Annex A" in this AIP always means it), with its own ciphertexts for the same `tx_slash`:
 
 | | Autonomys path (above) | Bitcoin path (scheme Annex A) |
 |---|---|---|
 | Obligation | Data Domain assignment | a receipt signed by the operator |
-| Event | `OperatorDropped` after repeated failed Data Domain challenges | `m` = 3 challenges on Bitcoin unanswered for `Δ` ≥ 144 blocks within 30 days, or two receipts reserving the same stake slots |
+| Event | `OperatorDropped` after repeated failed Data Domain challenges | `m` = 3 challenges on Bitcoin unanswered for `Δ_resp` ≥ 144 blocks within 30 days, or two receipts reserving the same stake slots |
 | Depends on | AIP-2 | Bitcoin alone with `Burn`; with `Bridge`, compensation also depends on the bridge |
-| False slash costs | `θ` of Autonomys space | mining `Δ + d` blocks at half the checkpoint difficulty, about 234 BTC of revenue per window |
+| False slash costs | `θ` of Autonomys space | mining `Δ_resp + d` blocks at half the checkpoint difficulty, about 234 BTC of revenue per window |
 | Covers | every object | objects released by the owner's key or by Bitcoin height |
 | Use | routine | escalation by owners who hold receipts |
 
-Routine retrieval challenges stay in the Data Domain. An owner who believes an operator withholds data escalates to Bitcoin with its receipt. **Early MVP rollout:** before AIP-2 and AIP-3 ship, AIP-5 MAY launch as a bounded MVP using the Bitcoin path (Annex A) and the default `Burn` disposition alone, decoupling early native BTC staking from consensus hard forks, consensus-header SNARK circuits, and external WE bridges. Both paths together double the ciphertexts per stake.
+Routine retrieval challenges stay in the Data Domain. An owner who believes an operator withholds data escalates to Bitcoin with its receipt. **Early MVP rollout:** after AIP-2 ships, and without waiting for AIP-3, AIP-5 MAY launch, with or after AIP-4, as a bounded MVP using the Bitcoin path (Annex A) and the default `Burn` disposition alone. This decouples early native BTC staking from further consensus hard forks, consensus-header SNARK circuits, and external WE bridges. Both paths together double the ciphertexts per stake.
 
 ### 1. Stake output
 
@@ -83,7 +83,7 @@ slashing leaf:   <P_op> OP_CHECKSIGVERIFY <P_slash> OP_CHECKSIG
   
   The operator signs `tx_slash` with `SIGHASH_DEFAULT` at registration, and the signature is published in the Data Domain. `tx_slash` is therefore fully determined. The slashing leaf can spend only to `tx_slash`, unless someone holds `P_slash`'s secret.
 - **Burned or confiscated, never rewarded.** A reward to whoever submits `tx_slash` would let the operator fail on purpose and submit first, recovering its stake. It would also make false slashing profitable. The outputs therefore only burn the stake or, with the `Bridge` option, pay the bridge deposit, which credits only the insurance account (Section 6). Because ciphertexts and chain witnesses are public and the Data Domain pays an AI3 decryption bounty on confirmed inclusion (Section 5), an operator cannot bribe a single challenger into silence under `Burn` without bribing every observer capable of decrypting.
-- **Partial slashing is out of scope.** A single failed challenge is penalised in AIP-4 by forfeited lease income. AIP-5 slashes only when the Data Domain **drops** an operator for repeated failure or for a proven misdeclaration (or when an Annex A challenge goes unanswered on Bitcoin).
+- **Partial slashing is out of scope.** A single failed challenge is penalised in AIP-4 by slashing a fraction `s` of the AI3 reservation. AIP-5 slashes BTC only when the Data Domain **drops** an operator for repeated failure or for a proven misdeclaration (or when an Annex A challenge goes unanswered on Bitcoin).
 
 ### 2. Slashing statement
 
@@ -94,7 +94,7 @@ Under the Autonomys path, the ciphertexts are encrypted to the statement `S(op, 
 3. **The event.** The chain contains a Data Domain event `OperatorDropped(op, stake_id)`:
    - it is in a domain execution receipt confirmed on the consensus chain, beyond the domain challenge period;
    - it is in the domain block's event root, with a Merkle proof.
-4. **Space weight.** For every era `e` from `cp` to the event plus `W` blocks, the space implied by the era's solution range, block count `blocks(e)`, and elapsed beacon slots `Δs(e)` (measured between the era-boundary drand rounds, which are verified 30 s wall-clock ticks under AIP-2) is at least `θ` times the space implied at `cp`:
+4. **Space weight.** For every era `e` from `cp` to the event plus `W` blocks, the space implied by the era's solution range, block count `blocks(e)`, and elapsed beacon slots `Δs(e)` (measured between the era-boundary drand rounds, which are verified 3 s wall-clock rounds, three 1 s slots each, under AIP-2) is at least `θ` times the space implied at `cp`:
 
    ```text
    implied_space(e) = (blocks(e) / (Δs(e) · SLOT_PROBABILITY)) · space_from_solution_range(solution_range(e)) ≥ θ · space(cp)
@@ -131,7 +131,7 @@ Under the Autonomys path, the ciphertexts are encrypted to the statement `S(op, 
 6. **Fund.** The operator broadcasts the stake transaction.
 
 **When the stake counts toward caps.** The Data Domain counts the stake only once all of the following hold:
-- the stake output is confirmed on Bitcoin at depth `k` (proposed 6). Under AIP-2 it is checked against the Bitcoin header chain that consensus already tracks; in a pre-AIP-2 Annex A MVP it is checked against a light Bitcoin header relay in the Data Domain;
+- the stake output is confirmed on Bitcoin at depth `k_stake` (proposed 6; not AIP-2's anchor depth `k`). Under AIP-2 it is checked against the Bitcoin header chain that consensus already tracks; in the early Annex A MVP, which does not use the Autonomys path, it is checked against a light Bitcoin header relay in the Data Domain;
 - the operator's signature on `tx_slash` and every verifiable-encryption proof have verified;
 - the ciphertexts' data segments are `Recoverable`, which proves they can be recovered (AIP-3, AIP-6; or mirrored across all genesis storage operators with passed retrieval challenges in the capped pre-AIP-3 MVP);
 - with the `Bridge` option, the bridge deposit for `tx_slash` is prepared, and its ciphertext segments are `Recoverable` too (Section 6).
@@ -202,7 +202,7 @@ If `tx_slash` confirms, the bridge credits `V − a` as bridged BTC (pBTC) to th
 | Handoff window `T_handoff` | 2 eras (4,032 blocks) | renew or complete replica handoff after `θ_count` is breached, else drop |
 | Space window `W` | one era after the event (2,016 blocks) | |
 | Ceremony parties `n` | ≥ 3 | at least one honest |
-| Stake confirmation depth `k` | 6 | |
+| Stake confirmation depth `k_stake` | 6 | |
 | Anchor output `a` | 240 sats | P2A on v3 TRUC `tx_slash` (zero base fee) |
 | Decryption bounty | fixed, in AI3, small next to `V` | paid on proof of `tx_slash` confirmed |
 
@@ -212,7 +212,7 @@ If `tx_slash` confirms, the bridge credits `V − a` as bridged BTC (pBTC) to th
 - **Why not stake through a bridge or as wrapped BTC?** While staked, BTC stays in the operator's own output and depends on no bridge. Only confiscated BTC enters a bridge, and only under the optional disposition.
 - **Why not BitVM?** BitVM-style fraud proofs can enforce general conditions on Bitcoin, but need an operator set, interactive challenges, and large on-chain disputes. WE does the work off chain: anyone who proves the statement can slash, without an interactive game on Bitcoin. Which path is more mature should be re-assessed when AIP-5 moves forward (Open question 6).
 - **Why encrypt partial signatures rather than `P_slash`'s key?** A decrypted key could sign any transaction. A decrypted signature authorises only `tx_slash`. The relation is also algebraic, which suits verifiable encryption.
-- **Why data segments rather than blocks?** Writing the ciphertexts into block history would keep them forever. Because data segments' size would then count toward `history_size`, ciphertexts of many GiB per operator would also make a large share of all sectors expire early at each registration (research proposal Section 7.4). AIP-3 data segments do not count toward `history_size`, and `OnRelease` frees them when the stake ends.
+- **Why data segments rather than blocks?** Writing the ciphertexts into block history would keep them forever. Because their size would then count toward `history_size`, ciphertexts of many GiB per operator would also make a large share of all sectors expire early at each registration (research proposal Section 7.4). AIP-3 data segments do not count toward `history_size`, and `OnRelease` frees them when the stake ends.
 - **Why burn by default, and confiscate only as an option?** Burning deters and depends on nothing but Bitcoin. Confiscation also compensates those who lose data, but it needs a bridge, an independent application with its own trust. An AIP should not depend on it. Rewarding the submitter or the operator is excluded in both cases, because it would let the operator recover its own stake. Paying only actual losses, from an account spent by rule, keeps that property under the option. A fixed AI3 bounty for decryption keeps honest slashing live.
 
 ## Backward compatibility
@@ -255,9 +255,9 @@ If `tx_slash` confirms, the bridge credits `V − a` as bridged BTC (pBTC) to th
 ## Reference implementation (plan)
 
 1. **Joint cryptography R&D (external cryptography partner):** cross-field verifiable witness encryption proving that a ciphertext (e.g. Praxis over BN254) encrypts a valid `secp256k1` MuSig2 partial signature `s_i` satisfying `s_i · G = R_i' + c · a_i · P_i`.
-2. **Early MVP (Annex A + `Burn`):** Annex A Bitcoin challenge circuit, two-nonce BIP-327 MuSig2 ceremony tooling, v3 TRUC + Taproot-burn `tx_slash` builder, Data Domain BTC stake registry and decryption bounty, and a slashing watcher/broadcaster — launched with a capped operator set and low total BTC cap before AIP-2 and AIP-3.
+2. **Early MVP (Annex A + `Burn`):** Annex A Bitcoin challenge circuit, two-nonce BIP-327 MuSig2 ceremony tooling, v3 TRUC + Taproot-burn `tx_slash` builder, Data Domain BTC stake registry and decryption bounty, and a slashing watcher/broadcaster — launched with a capped operator set and low total BTC cap after AIP-2 and before AIP-3.
 3. **Full-scale upgrade:** recursive AIP-2 consensus-header statement circuit (`Valid`, `Timely`, elapsed-slot `Weight`, and domain receipt inclusion), ciphertext storage in `Recoverable` AIP-3 data segments, and (only if an independent WE bridge is later adopted) optional `Bridge` confiscation into the insurance account.
-4. **Rollout:** Bitcoin signet and an Autonomys testnet with synthetic challenges, drops, and forged forks; external cryptography and protocol audits; capped Annex A + `Burn` mainnet MVP; then full AIP-2 + AIP-3/6 integration.
+4. **Rollout:** Bitcoin signet and an Autonomys testnet with synthetic challenges, drops, and forged forks; external cryptography and protocol audits; capped Annex A + `Burn` mainnet MVP after AIP-2; then full AIP-2 + AIP-3/6 integration.
 
 ## Open questions
 
@@ -265,7 +265,7 @@ If `tx_slash` confirms, the bridge credits `V − a` as bridged BTC (pBTC) to th
 2. **Ciphertext size and proving/decryption time.** Praxis measures `7.88 GiB` ciphertexts and ~2 s encryption/decryption at 100-bit security; end-to-end SNARK proving times for the Annex A and AIP-2 statements still bound `M`.
 3. **Where the drop decision lives:** in the Data Domain (current text) or in a consensus pallet, trading statement size against consensus scope.
 4. **Calibrating `θ`, `θ_count`, `T_handoff`, and `W`** against historical space fluctuations on mainnet.
-5. **The Bitcoin path (scheme Annex A) as MVP.** Specified, and its costliest step is measured: proving that a full block holds no response costs `3.0 × 10^7` SP1 gas (`analysis/btc_slash/`), about `4.3 × 10^9` per one-day window. Open: finalizing the full Annex A circuit with pairing checks and calibrating `Δ` against observed Bitcoin fee spikes for the early `Annex A + Burn` launch.
+5. **The Bitcoin path (scheme Annex A) as MVP.** Specified, and its costliest step is measured: proving that a full block holds no response costs `3.0 × 10^7` SP1 gas (`analysis/btc_slash/`), about `4.3 × 10^9` per one-day window. Open: finalizing the full Annex A circuit with pairing checks and calibrating `Δ_resp` against observed Bitcoin fee spikes for the early `Annex A + Burn` launch.
 6. **BitVM2 and Babylon's progress.** (Also scheme Open issue 6, a shared output with Babylon's double-signing leaf.) Re-assess whether a BitVM-style or Babylon-style slashing path would be simpler if verifiable WE is delayed.
 7. **Delegated BTC stake**, and how rewards in AI3 are split.
 8. **Pre-AIP-3 MVP ciphertext mirroring.** Sizing the genesis operator cap for mirroring ciphertexts in the Data Domain prior to AIP-3 data segments (avoiding permanent consensus-block bloat and early sector expiry; research proposal Section 7.4).
@@ -289,7 +289,7 @@ If `tx_slash` confirms, the bridge credits `V − a` as bridged BTC (pBTC) to th
 
 **AIP-5：Data Domain 运营者的原生 BTC 质押，用见证加密执行罚没（草案）**
 
-- **定位**：原来设想的 AIP-4 二期，单独成为一个提案；它是通用规范 `aigg:staking:we-slash-btc:v1` 在 Data Domain 上的部署，本提案只固定各项配置。AIP-4 不依赖它就能运行。它是整个系列中唯一押注通用 WE 的 AIP（后备是 BitVM 类验证）：完整形态依赖可验证 WE、AIP-3 与 AIP-6（`Recoverable` 数据段存放密文），只有 Autonomys 路径才依赖 AIP-2；在早期可采用**附录 A 纯比特币挑战路径 + 默认 Burn 销毁模式**作为受限规模 MVP 先行上线，并与外部密码学团队联合攻关跨曲线可验证 WE。
+- **定位**：原来设想的 AIP-4 二期，单独成为一个提案；它是通用规范 `aigg:staking:we-slash-btc:v1` 在 Data Domain 上的部署，本提案只固定各项配置。AIP-4 不依赖它就能运行。它是整个系列中唯一押注通用 WE 的 AIP（后备是 BitVM 类验证）：完整形态依赖可验证 WE、AIP-3 与 AIP-6（`Recoverable` 数据段存放密文），只有 Autonomys 路径才依赖 AIP-2；在早期可采用**通用规范附录 A 的纯比特币挑战路径 + 默认 Burn 销毁模式**作为受限规模 MVP，在 AIP-2 之后（与 AIP-4 同时或在其后，不必等 AIP-3）先行上线，并与外部密码学团队联合攻关跨曲线可验证 WE。
 - **质押输出与防钉死交易结构**：BTC 留在运营者自己的 Taproot 输出里，有两条路径：
   - 期满后由运营者取回的时间锁路径（期限约 6 个月）；
   - 罚没路径，需要运营者签名加 `P_slash` 签名，且只能花到注册时预签的 `tx_slash`。`tx_slash` 强制采用 **`nVersion = 3`（BIP-431 TRUC）** 与零基础手续费以免疫 CPFP 交易包钉死（package pinning）：输出一是默认的可证明不可花费 Taproot 销毁输出（NUMS 内部密钥挂 `OP_RETURN` 脚本叶，规避比特币标准策略对带金额裸 `OP_RETURN` 的拒收；若已有独立 WE 桥，治理可选择改为没收进桥存入地址），输出二是标准 P2A 锚点（240 sats）供单个 v3 子交易追加手续费。
@@ -304,7 +304,7 @@ If `tx_slash` confirms, the bridge credits `V − a` as bridged BTC (pBTC) to th
   - **带槽跨度的空间权重**：每个 era 结合出块数、经过的 drand 时隙跨度 `Δs(e)` 与 `solution_range` 推算的隐含空间 ≥ `θ`（0.5）× cp 时的空间（堵死少数算力分叉在首个未重定标 era 慢速凑满区块的漏洞），挡住“实时构建并加盖时间戳的少数分叉”。
 - **两条罚没路径与分阶段演进**：
   - Autonomys 路径：由 Data Domain 判定剔除，依赖 AIP-2，覆盖所有对象，用于日常；
-  - 比特币路径（通用规范附录 A）：运营者签名的收据加上比特币上的挑战与响应，30 天内有 3 次挑战在 Δ（≥ 144 块）内未被响应，或者两张收据重复占用同一份质押额度，就满足罚没条件。配合默认 `Burn` 时完全只依赖比特币，适合早期脱离共识硬分叉与跨链桥独立做 MVP 先行验证；
+  - 比特币路径（通用规范附录 A）：运营者签名的收据加上比特币上的挑战与响应，30 天内有 3 次挑战在 `Δ_resp`（≥ 144 块）内未被响应，或者两张收据重复占用同一份质押额度，就满足罚没条件。配合默认 `Burn` 时完全只依赖比特币，适合在 AIP-2 上线后、不需要更多共识硬分叉与跨链桥，独立做 MVP 先行验证；
   - 两条路径同时启用时，密文数量翻倍。
 - **计入上限与强制交接**：
   - 比特币上确认 6 块；运营者签名和可验证加密证明均已验证；密文所在的数据段已达到 `Recoverable`（早期受限 MVP 在 AIP-3 前由创世运营者集合镜像托管并通过取回挑战）；若选没收，桥存入及相应密文段也已 `Recoverable`；
@@ -313,4 +313,4 @@ If `tx_slash` confirms, the bridge credits `V − a` as bridged BTC (pBTC) to th
   - WE 桥是独立应用，不属于本系列；默认销毁只依赖比特币，有可用的桥时，治理可以为之后登记的质押启用没收进 Data Domain 保险账户，且仅在对象真正丢失时按规则赔付；
   - 诚实罚没靠固定的少量 AI3 解密赏金维持活性。
 - **成本**：每个质押期 n 个罚没密文（以 Praxis 100-bit 安全参数计每个约 `7.88 GiB`），选择没收时另加桥存入所需的密文；完整形态放在 AIP-3 数据段，期满且未被罚没时通过 `OnRelease` 释放。
-- **待定**：跨曲线可验证 WE（如 BN254 Praxis 与 `secp256k1` MuSig2 部分签名的衔接，正联合外部密码学团队攻关）；端到端证明与解密耗时（决定 M）；罚没判定放在 domain 还是共识层；`θ`、`θ_count`、`T_handoff` 与 W 的校准；附录 A 完整电路与 `Δ` 校准；BitVM2 和 Babylon 的进展；委托质押；MVP 创世镜像规模上限；保险能否计入上限或降低余量；启用没收的条件及桥容量限制。
+- **待定**：跨曲线可验证 WE（如 BN254 Praxis 与 `secp256k1` MuSig2 部分签名的衔接，正联合外部密码学团队攻关）；端到端证明与解密耗时（决定 M）；罚没判定放在 domain 还是共识层；`θ`、`θ_count`、`T_handoff` 与 W 的校准；附录 A 完整电路与 `Δ_resp` 校准；BitVM2 和 Babylon 的进展；委托质押；MVP 创世镜像规模上限；保险能否计入上限或降低余量；启用没收的条件及桥容量限制。

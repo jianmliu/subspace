@@ -73,11 +73,11 @@ The first block after posting arrived after a median of 7.2 minutes, at most 56.
 
 - **PoT slots are not 1 s.** Since block 1 (759 days) a slot has averaged 1.0173 s, and over the last 42,840 blocks 1.0159 s. Between samples it varied from 1.0065 to 1.0261 s. Blocks came every 6.12 s.
 - **Wall-clock slots would run 1.6% faster.** At unchanged solution range, block production would rise by about 1.6% until the per-era adjustment absorbs it.
-- **Finding: slot numbering at activation.** If slots were wall-clock from block 1, the head would be at slot 65,583,239 rather than 64,471,047, an offset of 1,112,192 slots (12.9 days). AIP-2's `t(s) = chain_genesis_time + s` would make slot numbers jump forward by that much at the fork. AIP-2 should instead anchor wall-clock slots at activation: `t(s) = t_fork + (s − s_fork)`, with `s_fork` the last PoT slot plus one. Slot numbers then stay continuous.
+- **Finding: slot numbering at activation.** If slots were wall-clock from block 1, the head would be at slot 65,583,239 rather than 64,471,047, an offset of 1,112,192 slots (12.9 days). AIP-2's `t(s) = chain_genesis_time + s` would make slot numbers jump forward by that much at the fork. AIP-2 should instead anchor wall-clock slots at activation: `t(s) = t_fork + (s − s_fork)`, with `s_fork` the last PoT slot plus one. Slot numbers then stay continuous. (Since adopted in AIP-2, Section 2.)
 
 ### Minor: round-time convention
 
-drand emits round `r` at `g + 3·(r − 1)`, with round 1 at genesis `g`. AIP-2 writes `T(r) = g + 3·r`, which is when round `r + 1` is emitted. The slot mapping `r(s) = ⌊(t(s) − g)/3⌋` is still correct, and it leaves at least 3 s between a round's emission and the first slot that uses it. The definition of `T(r)` in AIP-2 Section 1 should say which instant it means. The anchor rule uses it only as a reference time.
+drand emits round `r` at `g + 3·(r − 1)`, with round 1 at genesis `g`. AIP-2 writes `T(r) = g + 3·r`, which is when round `r + 1` is emitted. The slot mapping `r(s) = ⌊(t(s) − g)/3⌋` is still correct, and it leaves at least 3 s between a round's emission and the first slot that uses it. The definition of `T(r)` in AIP-2 Section 1 should say which instant it means. The anchor rule uses it only as a reference time. (Since adopted in AIP-2, Section 1: `T(r)` is the start of the first slot that uses round `r`.)
 
 ## Limitations
 

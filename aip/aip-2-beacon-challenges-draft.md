@@ -149,7 +149,7 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 | `Δ` | 4 h | anchor lag; bounds colluding lookahead (3.92 h on real headers) |
 | `k` | 3 Bitcoin blocks | anchor confirmations before use; about 2.6 × 10^-4 of rounds wait |
 | `S` | 6 h | timestamp timeliness slack; at least 24 inclusion chances per era on real headers |
-| Timestamp period | one era (2,016 blocks) | about 8 Bitcoin transactions a day |
+| Timestamp period | one era (2,016 blocks) | about 7 Bitcoin transactions a day |
 | Fork weight | `(2^96 − 1) / max(solution_range, 1)` in `u128` | proportional to implied space; at least 2^32 blocks before the `u128` sum can saturate |
 
 ## Rationale
@@ -162,7 +162,7 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
   - The anchor bounds that foreknowledge to about four hours.
   - Chain-internal entropy would bound it too, but it reopens grinding for anyone who builds the fork's blocks. Bitcoin hashes are fixed for everyone, and producing alternatives costs Bitcoin proof of work.
 - **Why Bitcoin timestamps.** Beacon challenges of past slots are public. Without timestamps, a forger of history needs no collusion at all: plot the space once, audit each sector against every past challenge, and discard it.
-  - At the network's current size, about 6.4 PiB by the current solution range, half of it plots in about 4,800–10,000 high-end GPU-hours, against about 3,600 TB of disks to hold it.
+  - At the network's current size, about 6.4 PiB by the solution range read on 2026-12-05 (a single reading; space varied between 5 and 7 PiB in December 2026), half of it plots in about 4,800–10,000 high-end GPU-hours, against about 3,600 TB of disks to hold it.
   - Timestamps force forks to be built in real time. That restores the storage requirement, as PoT did, without a VDF.
   - This is the device Babylon uses to protect proof-of-stake chains against long-range attacks. Here it is applied without a signing quorum, as a timeliness check.
 - **Why no stake.**
@@ -191,7 +191,7 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
   - These figures scale with the network.
 - **Offline forgery of history.** It is defeated by timeliness (Section 6) together with difficulty-proportional fork weight (Section 5): an after-the-fact fork cannot be timely, and a real-time minority fork that eases its `solution_range` accumulates proportionately less fork weight than the honest chain.
 - **Three-slot round sharing.** Three consecutive 1 s slots share one drand signature `σ_r`. When `σ_r` arrives, farmers learn whether they win any of those three slots at once, giving up to 2 s of intra-round lookahead and a 3 s cadence in solution traffic; across rounds challenges remain unpredictable.
-- **Bitcoin miners and shallow anchors.** A majority of miners can shift timestamps, and therefore MTP, within Bitcoin's rules, moving anchors by a few blocks. Steering challenges would need both beacon collusion and mining power. In rare slow-block tails where fewer than seven blocks were mined in `Δ`, the crossing anchor sits near the Bitcoin tip and can flip under a 1-block Bitcoin stale race, orphaning the affected Autonomys slots.
+- **Bitcoin miners and shallow anchors.** A majority of miners can shift timestamps, and therefore MTP, within Bitcoin's rules, moving anchors by a few blocks. Steering challenges would need both beacon collusion and mining power. In rare slow-block tails where fewer than seven blocks were mined in `Δ`, the crossing anchor sits near the Bitcoin tip. With `k` = 3 a slot then waits until the anchor is 3 blocks deep, so only a Bitcoin reorganization of 3 or more blocks could change it; the cost is a short wait in about 2.6 × 10^-4 of rounds.
 - **Liveness.**
   - **drand outage:** block production halts, as in Filecoin. Governance can rotate the beacon key or trigger an emergency fallback via runtime upgrade if quicknet is retired.
   - **Bitcoin stall:** if fewer than about six Bitcoin blocks are mined over four hours (`3.1 × 10^-6` analytic probability), rounds wait for the crossing Bitcoin header rather than falling back to `⊥`, preserving determinism across live and historical verifiers.
@@ -206,7 +206,7 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 |---|---|
 | Node verification per block | one BLS12-381 signature check (milliseconds) |
 | Header size change | +48 bytes signature, +round and anchor height; minus PoT outputs and justifications |
-| Bitcoin | about 8 `OP_RETURN` transactions a day; relayer rewards from the treasury |
+| Bitcoin | about 7 `OP_RETURN` transactions a day; relayer rewards from the treasury |
 | SNARK or light-client verification of an era's beacons | `9.8 × 10^8` SP1 prover gas, measured with BLS12-381 precompiles (23–39 s on one 16-GPU cluster); Bitcoin headers and Merkle proofs add a few dozen double SHA-256 per era (estimated) |
 | Removed | timekeeper hardware; re-execution of about 206.6 million AES iterations per slot on every node |
 

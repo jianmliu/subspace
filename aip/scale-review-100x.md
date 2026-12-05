@@ -63,7 +63,7 @@ The chain produces about 157,000 solutions a day: 14,400 blocks, each with about
 - `h_seg = 1` requires every segment to be hit at least once, so at 100× a blob of any size takes years to become `Plotted`.
 - Demotion requires positive evidence of under-replication. With so few hits, the upper bound of `ρ_b` stays above `ρ_D`, and withholding goes undetected.
 - The problem exists already at today's size: `f_b` grows only 0.1–0.2% a day at the current plotting rate, so most blobs sit near the `f_b` = 0.1 column for months.
-- **AIP-5** counts a stake only once its ciphertext segments are `Plotted`, so it inherits the delay.
+- **AIP-5** counts a stake only once its ciphertext segments are `Recoverable`, so it inherits the delay, and worse: `Recoverable` needs per-segment evidence, which accumulates more slowly than blob-wide evidence.
 
 **AIP-6 plotting-rate estimator.** Unaffected. If plotting grows with space, the share of solutions from fresh sectors stays the same, and so does the estimator's precision.
 
@@ -104,7 +104,7 @@ AIP-2 sets each block's weight to `u128::MAX / u128::from(solution_range)`. `Blo
 |---|---|---|---|
 | 0.1 TiB/day (today's quota) | 0.004 GiB | 0.01× | under 1 KiB |
 | 10 TiB/day (100× today's quota) | 0.48 GiB | 0.98× | 35 KiB |
-| 130 TiB/day (early 2025 plotting) | 6.29 GiB | 12.7× | 458 KiB |
+| 130 TiB/day (late 2024 plotting) | 6.29 GiB | 12.7× | 458 KiB |
 
 - At 10 TiB a day, block history grows twice as fast as today; at 130 TiB a day, more than 13 times as fast.
 - Sector expiry is measured in segments of block history (`min_sector_lifetime`, `derive_expiration_history_size`). Faster history growth makes every sector expire sooner and forces the network to replot.
@@ -118,10 +118,11 @@ AIP-2 sets each block's weight to `u128::MAX / u128::from(solution_range)`. `Blo
 
 | Space | Capacity (source data) | Live segments | Hard expiry at 10% per era |
 |---|---|---|---|
-| 6.4 PiB (today) | about 66 TiB | 554,000 | 55,000 segments |
+| 6.4 PiB (today) | about 64 TiB | 541,000 | 54,000 segments |
 | 562.5 PiB (2025 peak) | about 5,760 TiB | 48.7 million | 4.9 million segments |
 | 640 PiB (100×) | about 6,550 TiB | 55.4 million | 5.5 million segments |
 
+- Today's row uses the drafts' figures (64 TiB, 541,000 segments). `scale_check.py` computes the rows from space rounded to the values shown, so it prints about 66 TiB and 554,000 for exactly 6.4 PiB; the difference is rounding of today's space.
 - 100× data needs about 100× space, more than the network's peak.
 - Raising `1 − φ` gains at most about 1.8×, and lowering `ρ` lowers the replication that makes the data safe.
 - So 100× data depends on the network's space returning beyond its peak. No protocol change can provide it.
@@ -155,7 +156,7 @@ Arithmetic: [`aip-3-analysis/runtime_work`](./aip-3-analysis/runtime_work/).
 |---|---|
 | 0.05 TiB/day (today's target) | 0.02 GiB |
 | 5 TiB/day (100×) | 1.96 GiB |
-| 64 TiB/day (early 2025 target) | 25.1 GiB |
+| 64 TiB/day (late 2024 target) | 25.1 GiB |
 
 **Load on servers grows with the number of samplers.** FK20 by the writer removed the compute cost of serving. The bandwidth cost remains, and the writer and piece caches carry it:
 
@@ -232,9 +233,9 @@ The cost of the precomputation attacks it discusses grows with the network, whic
 
 **结论：作为整体，AIP 系列目前扩不到 100 倍；卡点集中在少数几处，多数有直接的修法。**“100 倍”分三个方向看：空间和农民、数据量、参与者（抽样节点、运营者、质押者）。所有数字都可以用 `scale-review/scale_check.py` 复现。
 
-1. **出块解作为测量工具，带宽是固定的（AIP-6 已用“存储票据”修正：按 era 设定更宽的审计范围、只对未 Plotted 的段计数，每段证据量与网络规模无关，总量只随写入速率增长；票据只能促成 Plotted，降级仍看共识解。AIP-1 不适用：票据是自愿提交的，少报反而提高权重，所以 AIP-1 仍用有报酬的投票，窗口随网络规模调整）。** 全网每天约 15.7 万个解，其中数据槽约 7.2 万，不随空间或数据量增长。
+1. **出块解作为测量工具，带宽是固定的（AIP-6 已用“存储票据”修正：按 era 设定更宽的审计范围、只对未 Recoverable 的 blob 计数，每段证据量与网络规模无关，总量只随写入速率增长；票据只能促成 Plotted 和 Recoverable，降级仍看共识解。AIP-1 不适用：票据是自愿提交的，少报反而提高权重，所以 AIP-1 仍用有报酬的投票，窗口随网络规模调整）。** 全网每天约 15.7 万个解，其中数据槽约 7.2 万，不随空间或数据量增长。
    - AIP-6：活跃段数 ×100 后，每段平均要约 751 天（`f_b` = 1）才命中一次。Plotted 基本达不到，降级也查不出扣留。今天在 `f_b` 很低时就已经要几十天。
-   - AIP-5 要等 Plotted 才计入质押，同样被拖住。
+   - AIP-5 要等 Recoverable 才计入质押，同样被拖住，而且更慢：Recoverable 需要逐段证据，比整块证据积累得更慢。
    - AIP-1 的 `V(p)`：农民 ×100 后，小农民每天只有约 0.07 票，EMA 窗口和 `V_min` 要随网络规模调整。
    - 修法：在共识之外增加一条低难度、不计分叉权重、可批量提交的存储证明通道，让证据量随数据量增长。
 2. **AIP-2 的分叉权重会溢出 u128（已在 AIP-2 草案中修正为 `(2^96 − 1) / max(solution_range, 1)`）。** 空间到 2025 年峰值或 ×100 时，每块权重约 2^105，从硬分叉起累加约 1.7–1.9 年就溢出。修法：用 256 位累计权重，或先整体缩放再相除。
