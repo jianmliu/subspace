@@ -225,6 +225,8 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 
 ## Reference implementation (plan)
 
+A code-level design of the fork, with the affected crates and functions, activation, anchor checkpoints, the timestamp relayer, a test plan, and proposed answers to open question 4, is in [`aip-2-analysis/poc-3-fork-design.md`](./aip-2-analysis/poc-3-fork-design.md).
+
 1. Prototype in a fork of `autonomys/subspace` (shipped as a standalone consensus hard fork before data-segment changes):
    - beacon client and gossip;
    - challenge derivation and `1 / solution_range` fork weight in `subspace-verification`;
