@@ -103,10 +103,10 @@ Sources:
 
 ### 3. Writing
 
-- A blob-ingestion extrinsic carries:
-  - the blob's length and the KZG commitments of its records;
+- Blob-ingestion extrinsics carry:
+  - the blob's length and one segment commitment per data segment, computed by the writer over the 256 record commitments with `extend_commitments`, as the archiver does for history segments;
   - its predicate, `object` identifier and refund account.
-- The archiver builds data segments from blob bytes. Parity commitments are derived from source commitments, as `extend_commitments` does today.
+- Record commitments do not enter blocks. Each piece holds its own, verified against the segment commitment, as for history pieces. AIP-6 specifies how nodes check that a writer's segment commitment is a consistent erasure code.
 - A data segment starts as `Pending`. It becomes `Live` once data availability is confirmed. A `Pending` segment is not selectable for plotting.
 - The submission extrinsics, publication, and the availability mechanism (stage 1 Data Domain attestation, stage 2 sampling, `Plotted`, demotion) are specified in AIP-6.
 
@@ -249,7 +249,7 @@ A write into the data class pays two parts.
    - the data-slot check (prototyped in PoC-1).
 2. **`subspace-archiving`:**
    - data segments built from blobs;
-   - padding by predicate instance; data segments built from commitments alone (PoC-1).
+   - padding by predicate instance; data segments built from commitments alone (PoC-1), used by writers and by AIP-6's consistency check.
 3. **`pallet-subspace`:**
    - segment status;
    - live-set versions, roots, `D_v` activation delay, and paged rank-select bitvectors;

@@ -28,13 +28,13 @@ All figures use the drafts' own parameters and the mainnet snapshot they quote. 
 | 3 (retention predicates) | fine | **no** | fine | capacity bound; per-segment runtime work |
 | 4 (Data Domain) | — | bounded by stake | conditional | per-object challenges; domain state |
 | 5 (BTC stake) | — | — | **no** | ciphertexts fill the data class |
-| 6 (blob ingestion) | **evidence stalls** | **no** | fine | `Plotted` evidence rate; commitments in history |
+| 6 (blob ingestion) | **evidence stalls** | **no** | fine | `Plotted` evidence rate (commitments in history: fixed, Section 5) |
 | 7 (sampling) | fine | conditional | **no** | every node samples every segment |
 
 Recommended order of work:
 
 1. ~~Change the AIP-2 fork-weight type (Section 4).~~ Done: AIP-2 now uses `(2^96 − 1) / max(solution_range, 1)`.
-2. Move AIP-6 record commitments out of block history (Section 5).
+2. ~~Move AIP-6 record commitments out of block history (Section 5).~~ Done: blocks carry segment commitments only, with a consistency check and a fraud proof.
 3. Give AIP-6, and AIP-1's `V(p)`, a measurement channel whose rate grows with the data (Section 3).
 4. Add sample assignment and column custody to AIP-7 (Section 7).
 5. State how AIP-3 and AIP-6 spread their per-era work (Section 6).
@@ -85,6 +85,8 @@ AIP-2 sets each block's weight to `u128::MAX / u128::from(solution_range)`. `Blo
 **Fix.** Use a 256-bit cumulative weight. Alternatively, scale before dividing, for example `(u128::MAX >> 32) / solution_range`; that keeps weight proportional to implied space and leaves about 2^32 times more headroom.
 
 ## 5. AIP-6: record commitments enter block history
+
+**Status: fixed in the AIP-6 draft.** Blocks now carry one 48-byte segment commitment per segment (`add_segments`); record commitments stay in pieces and a DSN manifest; availability verifiers check that each segment commitment is a consistent erasure code, and a fraud proof removes inconsistent blobs later (AIP-6, Sections 2–4 and 5.1a). At 130 TiB a day this adds about 0.05 GiB a day to block history, a tenth of today's growth. The analysis below is kept as the reason for the change.
 
 `add_records` carries 6,144 bytes of commitments per segment, in ordinary extrinsics. They are archived with the blocks, so they join permanent block history and raise `history_size`.
 
@@ -204,7 +206,7 @@ The cost of the precomputation attacks it discusses grows with the network, whic
    - AIP-1 的 `V(p)`：农民 ×100 后，小农民每天只有约 0.07 票，EMA 窗口和 `V_min` 要随网络规模调整。
    - 修法：在共识之外增加一条低难度、不计分叉权重、可批量提交的存储证明通道，让证据量随数据量增长。
 2. **AIP-2 的分叉权重会溢出 u128（已在 AIP-2 草案中修正为 `(2^96 − 1) / max(solution_range, 1)`）。** 空间到 2025 年峰值或 ×100 时，每块权重约 2^105，从硬分叉起累加约 1.7–1.9 年就溢出。修法：用 256 位累计权重，或先整体缩放再相除。
-3. **AIP-6 的记录承诺进了区块历史。** 每天写 10 TiB 时，区块历史增长速度翻倍；每天 130 TiB 时约为今天的 13 倍。扇区随之更快过期、被迫重绘，这正是 AIP-3 想避免的。修法：承诺放到数据段链或 DSN，区块里只放每个 blob 的根。
+3. **AIP-6 的记录承诺进了区块历史（已在 AIP-6 草案中修正：区块只放每段 48 字节的段承诺，记录承诺留在 piece 和 DSN 清单里，Live 前检查一致性，事后可提交欺诈证明）。** 每天写 10 TiB 时，区块历史增长速度翻倍；每天 130 TiB 时约为今天的 13 倍。扇区随之更快过期、被迫重绘，这正是 AIP-3 想避免的。修法：承诺放到数据段链或 DSN，区块里只放每个 blob 的根。
 4. **AIP-3/6 的容量由空间决定。** 数据 ×100 需要约 640 PiB 空间，高于历史峰值。到数千万段时，状态记录、活跃集合的根、硬过期队列（×100 时每 era 约 550 万段）和 Plotted 测试都要写明分摊或增量做法。`μ_hits` 用全局前缀和计算。
 5. **AIP-7 让每个节点抽样每一段。** 每个节点的负担随总写入量增长，服务方带宽随抽样节点数增长：10 万个节点时，每段要服务的数据约是数据本身的 38 倍。修法：像 PeerDAS 一样固定分配子集，并让节点托管列。
 6. **AIP-4：**
@@ -218,4 +220,4 @@ The cost of the precomputation attacks it discusses grows with the network, whic
    - era 结算时，α 部分在投票被打包时就可以支付，(1−α) 部分按账户累计、事后领取；
    - PoC 里 u128 乘法在权重超过约 90 AI3 时就饱和，v0.2 要改用定比例乘法。
 
-**建议顺序：** 修 AIP-2 的权重类型（已完成）→ 承诺移出区块历史 → 可扩展的证据通道 → AIP-7 的抽样分片和列托管 → 写明 AIP-3/6 每个 era 工作的分摊方式。
+**建议顺序：** 修 AIP-2 的权重类型（已完成）→ 承诺移出区块历史（已完成）→ 可扩展的证据通道 → AIP-7 的抽样分片和列托管 → 写明 AIP-3/6 每个 era 工作的分摊方式。

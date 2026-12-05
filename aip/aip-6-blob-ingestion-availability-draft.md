@@ -15,7 +15,7 @@
 
 AIP-3 adds data segments to Autonomys but leaves open how their bytes enter the network and how the network learns that they are available. AIP-6 specifies both.
 
-**Writing.** A writer submits a **blob**: a byte string with a retention predicate. Blocks carry only the KZG commitments of the blob's source records. The bytes never enter blocks. The archiver derives parity commitments and builds the data segments' headers from commitments alone. The writer publishes the segments' pieces to the DSN.
+**Writing.** A writer submits a **blob**: a byte string with a retention predicate. Blocks carry only one 48-byte segment commitment per data segment. The bytes and the record commitments never enter blocks. Every node derives the data segment headers from these extrinsics. The writer publishes the segments' pieces, each holding its record commitment, and a commitment manifest to the DSN. Before a blob goes `Live`, the availability verifier checks that each segment commitment is a consistent erasure code, and a fraud proof removes any blob shown to be inconsistent later.
 
 **Availability.** A data segment moves `Pending → Live → Plotted`, and the roles are split:
 - **`Pending → Live` detects withholding.** It is decided by a replaceable verifier: attestation by Data Domain operators in stage 1, and data availability sampling on the segment's native two-dimensional code in stage 2, which is specified separately in AIP-7.
@@ -46,30 +46,32 @@ Plotters never wait for unavailable pieces: a data slot whose piece cannot be fe
 A blob is written by these extrinsics:
 
 ```text
-open_blob   { blob_id, predicate, object, owner_refund, segments: u32, length: u64, availability_stage }
-add_records { blob_id, segment: u32, record_commitments: [KzgCommitment; 128] }   // one per segment
-close_blob  { blob_id }
+open_blob    { blob_id, predicate, object, owner_refund, segments: u32, length: u64, availability_stage }
+add_segments { blob_id, first_segment: u32, segment_commitments: [KzgCommitment] }   // up to 1,024 per call
+close_blob   { blob_id }
 ```
 
 - `open_blob` reserves quota (Section 6), charges the fees of Section 7, and fixes the predicate, object, and refund account. The blob is then `Open`.
-- `add_records` carries the source record commitments of one segment, 128 × 48 = 6,144 bytes. Commitments are 0.0047% of the data they commit to. One TiB of source data needs about 52 MB of commitments over its 8,457 segments.
-- `close_blob` checks that every segment has its commitments. After `close_blob` the blob's content is fixed. A blob not closed within `T_open` blocks is dropped, and its fees, minus the cost of the block space used, are refunded.
+- `add_segments` carries the segment commitment of each segment, 48 bytes per 124 MiB segment. The writer computes it as the archiver does for history segments: it extends the 128 source record commitments to 256 with `extend_commitments` and commits to the 256 record commitments. The runtime checks only that each value is a valid compressed G1 point. One TiB of source data needs about 406 KB of segment commitments over its 8,457 segments.
+- `close_blob` checks that every segment has its commitment. After `close_blob` the blob's content is fixed. A blob not closed within `T_open` blocks is dropped, and its fees, minus the cost of the block space used, are refunded.
+- **The record commitments stay out of blocks.** An earlier draft put all 128 source record commitments in blocks, 6,144 bytes per segment. Blocks are archived forever and raise `history_size`, so at a write rate of 130 TiB a day that would grow block history 12.7 times faster than today (0.5 GiB a day) and make every sector expire sooner. At 48 bytes per segment, the same rate adds about 0.05 GiB a day, a tenth of today's growth ([scale review](./scale-review-100x.md), Section 5).
 
-### 3. Data segments from commitments
+### 3. Data segment headers
 
-At the next archiving point after `close_blob`, the archiver builds one data segment per segment of the blob:
+At the next archiving point after `close_blob`, every node derives one data segment header per segment of the blob:
 
-- it extends the 128 source record commitments to 256 with `extend_commitments`, as for history segments;
-- it computes the segment commitment over the 256 record commitments, as for history segments;
-- it assigns the next contiguous `data_index` and emits a `DataSegmentHeader { segment_index: data_index, segment_commitment, prev_segment_header_hash, retention, object, owner_refund }` in the data segment chain (AIP-3, Section 1), with status `Pending`.
+- it assigns the next contiguous `data_index`;
+- it forms `DataSegmentHeader { segment_index: data_index, segment_commitment, prev_segment_header_hash, retention, object, owner_refund }` in the data segment chain (AIP-3, Section 1), taking `segment_commitment` from `add_segments` and the other fields from `open_blob`;
+- the segment's status is `Pending`, and its segment commitment is kept in runtime state for verifying pieces and solutions, as for history segments.
 
-No node needs the blob's bytes to archive it. Archiving is deterministic, and every node derives the same headers.
+No node needs the blob's bytes or its record commitments to do this. The header is a deterministic function of extrinsics already in block history, so it is not emitted into blocks again.
 
 ### 4. Publication
 
 - **The writer publishes the pieces.** After `close_blob`, the writer computes the 128 parity records by erasure coding across records, as the archiver does for history segments. It builds the 256 pieces of each segment (record, record commitment, record witness) and publishes them to the DSN under the data segment's piece indices in the high-bit (`bit 63 = 1`) data `PieceIndex` namespace `(1 << 63) | (data_index * 256 + position)` (AIP-3, Section 1).
 - **Sample proofs (stage 2).** For a blob opened with `availability_stage = 2`, the writer also computes and publishes a proof set per record for sampling, as specified in AIP-7: FK20 multi-proofs of 16-cell groups, 192 KiB per record, kept only while the blob is `Pending`.
-- **Checking pieces.** Any node can check a piece against the segment header, as for history pieces today. Parity records that are inconsistent with the extended commitments fail this check.
+- **Commitment manifest.** The writer also publishes, for each segment, the 128 source record commitments (6,144 bytes) under a key derived from `data_index`. The manifest is a convenience for checkers. Its content is also in the source pieces, because every piece holds its own record commitment.
+- **Checking pieces.** Any node can check a piece against the segment header, as for history pieces today: the piece's record commitment against the segment commitment by its witness, and the record against its record commitment.
 - **DSN caching.** Piece caches partition capacity between history pieces and data pieces (`Pending` bounded by `Q · T_live`, plus `Live`). Caches drop pieces of `Dropped`, `Demoted`, and hard-expired segments (AIP-3, Section 4).
 
 ### 5. Availability
@@ -85,15 +87,32 @@ Open → Pending → Live → Plotted
 - `Pending`: archived but not confirmed. **Not selectable for plotting** (AIP-3, Section 3).
 - `Live`: confirmed by the stage's verifier. Selectable for data slots.
 - `Plotted`: recoverability shown by solutions (5.4). Applications that rely on the data for value, such as WE ciphertexts or AIP-5 slashing ciphertexts, MUST wait for `Plotted`.
-- `Dropped`: not confirmed within `T_live`. It never entered the live set. The storage escrow is refunded, and the replication charge is kept.
+- `Dropped`: not confirmed within `T_live`, or shown to be inconsistent while `Pending` (5.1a). It never entered the live set. The storage escrow is refunded, except after a proof of inconsistency, when it is forfeited; the replication charge is kept.
 - `Demoted`: shown to be under-replicated at its deadline (5.5). It leaves the live set.
 
 Status is tracked per blob. Every segment of a blob shares its status. Predicate expiry (AIP-3 `SoftExpired`, `HardExpired`) applies from `Live` onward.
 
+#### 5.1a Consistent segment commitments
+
+Because the writer computes the segment commitment, nodes must check that it describes a consistent two-dimensional code. A segment is **consistent** when its segment commitment is the commitment to 256 record commitments whose last 128 are `extend_commitments` of the first 128. Pieces of an inconsistent segment can each pass the piece check, but erasure recovery from them fails, which breaks AIP-7's guarantee that any 3/4 of the cells recover the segment.
+
+- **The check.** Fetch the manifest, or collect the record commitments from the 128 source pieces. Extend them with `extend_commitments` and compute the segment commitment. Compare it with the header. This is the computation the archiver performs for every history segment.
+- **Before `Live`.** The check is part of what the availability verifier confirms:
+  - in stage 1, each attesting replica checks every segment before it attests (5.2);
+  - in stage 2, every sampling node checks every segment before it treats the blob as available (AIP-7, Section 3).
+  
+  A segment whose manifest cannot be obtained, or does not match, counts as unavailable. A segment commitment that no set of record commitments opens to has no valid pieces, so it fails the same way.
+- **After `Live`: fraud proof.** The extrinsic `prove_inconsistent { blob_id, segment, record_commitments: [KzgCommitment; 256] }` (12 KiB) is valid when the 256 record commitments produce the header's segment commitment and the last 128 are not `extend_commitments` of the first 128. The runtime recomputes both, which is the archiver's per-segment work, paid here only on dispute.
+  - Anyone may submit it until the blob hard-expires. The record commitments can always be collected from pieces, or recomputed from the records while the segment is recoverable.
+  - Effects: a `Pending` blob becomes `Dropped` and a `Live` or `Plotted` blob is `Demoted`; in both cases the storage escrow is forfeited, not refunded. In stage 1, the attesting replicas' `b_avail` is slashed as for a failed availability duty.
+  - The first valid proof for a segment receives a share `b_fp` of the forfeited escrow. The share is smaller than the escrow, so a writer gains nothing by proving against its own blob.
+- **Why the commitments cannot be lost.** Only the segment commitment must last, and it is in runtime state and derivable from block history. Each record commitment is held in its own pieces and verified against the segment commitment by their witnesses. While a segment is recoverable, its missing records can be decoded and their commitments recomputed. When it is not, its data is lost, and the commitments would not help. The record commitments therefore last as long as the data, under the same guarantees: replication by plotting, `Plotted`, and demotion. Block history already works this way: the chain keeps segment headers, and record commitments live in pieces.
+
 #### 5.2 Stage 1: Data Domain attestation
 
 - `open_blob` with `availability_stage = 1` names a Data Domain object. The writer creates it in the Data Domain as a Sealed object with the same record commitments, so no re-encoding is needed (AIP-4, Section 8).
-- When the object is `Live` in the Data Domain, with `r` replicas each holding it and each having passed a retrieval challenge, the Data Domain sends a consensus-bound attestation naming the blob and the root of its record commitments.
+- Each replica checks that every segment of the blob is consistent (5.1a) before it attests.
+- When the object is `Live` in the Data Domain, with `r` replicas each holding it and each having passed a retrieval challenge, the Data Domain sends a consensus-bound attestation naming the blob and its segment commitments.
 - The attestation is accepted once the domain's execution receipt is final on the consensus chain. The blob becomes `Live`.
 - **What it rests on.** Each attesting replica reserves the per-segment availability bond `b_avail` of AIP-4 Section 8 until `Plotted` (or `Dropped` / `Demoted`). Operators who attest to data they do not hold fail retrieval challenges and have that bond slashed under AIP-4 (or under AIP-5 for BTC stake). Withholding from the DSN while holding the data is caught by 5.4 and 5.5, which likewise slashes `b_avail`.
 - **Application value caps do not apply** to the attestation, because a blob's risk before `Plotted` is bounded per segment by `b_avail`, not by an application's value at risk. The writer pays the Data Domain lease until `Plotted`, after which the Data Domain object MAY be released.
@@ -200,9 +219,9 @@ A blob pays, at `open_blob`:
 
 | Part | Amount | Refund |
 |---|---|---|
-| Storage escrow `P` (AIP-3, Section 8) | per-byte storage fee × padded size | streamed to farmers; remainder refunded at hard expiry; refunded in full if `Dropped`; forfeited if `Demoted` |
+| Storage escrow `P` (AIP-3, Section 8) | per-byte storage fee × padded size | streamed to farmers; remainder refunded at hard expiry; refunded in full if `Dropped` by timeout; forfeited if `Dropped` by a proof of inconsistency or `Demoted` |
 | Replication charge `μ · E` (AIP-3, Section 8) | target replication × encoding cost × records × `μ` | never; funds the replotting pool |
-| Block space | ordinary transaction fees for the commitments (6 KB per segment) | never |
+| Block space | ordinary transaction fees for the segment commitments (48 bytes per segment) | never |
 | Stage 1 only: Data Domain lease | at the operators' prices until `Plotted` | per AIP-4 |
 
 ### 8. Parameters
@@ -222,10 +241,12 @@ A blob pays, at `open_blob`:
 | `Q` step limit | ±12.5% per era | about ×2.3 a day |
 | `Q_min` | 0.05 TiB of source data per day, as a per-era share | governance parameter; the only fixed part of the quota |
 | `ρ` for `e(ρ)` | 25 | the replication target of AIP-3 |
+| `b_fp` (fraud-proof reward) | 10% of the forfeited storage escrow | paid to the first valid `prove_inconsistent` per segment |
 
 ## Rationale
 
 - **Commitments on chain, bytes off chain.** The archiver needs only commitments to build segment headers, and pieces verify against them. Keeping bytes out of blocks is what lets ingestion scale beyond one node's bandwidth.
+- **Segment commitments on chain, record commitments in pieces.** Pieces carry their record commitments, so putting all of them in blocks as well stored them twice and made block history grow with writes. Keeping one segment commitment per segment in blocks preserves what verification needs. The one thing lost is that every node used to compute the parity commitments itself; the consistency check of 5.1a and the fraud proof replace it.
 - **Detection and recoverability are different jobs.** Sampling cheaply detects withholding that would make a segment unrecoverable. It cannot ensure that plotters get whole pieces. Solutions can, because only a farmer that holds the piece can win with it. Splitting `Live` from `Plotted` gives each job to the mechanism that can do it.
 - **Indistinguishable sampling was considered and set aside.** Samples (664 bytes in AIP-7) and plotting fetches (1 MiB pieces) differ in size and pattern. Hiding the difference needs either sampling whole pieces (about a quarter of all data, per node) or fetching pieces cell by cell through relays (4.25 times the plotting traffic), on top of an anonymity network. Demotion with fee forfeiture achieves the same deterrence without it.
 - **Staged availability.** Stage 1 depends on stake, against the principle of AIP-2 and AIP-3. But the Data Domain is needed anyway, and stage 1 lets AIP-3 ship before a sampling network exists. The verifier is replaceable without changing the segment format, so AIP-7 can follow independently.
@@ -244,6 +265,7 @@ A blob pays, at `open_blob`:
 - **Withholding before `Live`.**
   - In stage 1, the attesting operators are slashable.
   - In stage 2 (AIP-7), an unrecoverable segment, with at least a quarter of its cells withheld, passes a node's sampling with probability at most `4.3 × 10^-10`, and an honest node does not follow a chain that marks it `Live`.
+- **Inconsistent segment commitments.** A writer could commit to parity rows that are not the extension of its source rows. Each piece would still verify, but the segment could not be recovered from any 3/4 of its cells. Availability verifiers check consistency before `Live` (5.1a), and the fraud proof removes such a blob at any later point and forfeits its escrow.
 - **Answering samplers while withholding from plotters.** Plotters time out and leave slots empty, so the blob's hits fall below expectation. It is demoted, and the withholder loses its storage escrow. Capacity lost meanwhile is bounded by the per-era quota and the hard-expiry rate limit.
 - **Partial withholding of a segment.** The per-segment test catches hit rates well below expectation once evidence suffices. Below that, a partially withheld segment may stay `Live` longer, but it never becomes `Plotted`, so applications that wait for `Plotted` are unaffected.
 - **Griefing honest writers.** Demotion needs strong statistical evidence (`ε_D` = 10^-6) of under-replication. Farmers cannot cause it cheaply: they would have to refuse to plot a blob's pieces, and then lose those slots' rewards.
@@ -260,7 +282,9 @@ A blob pays, at `open_blob`:
 
 | Item | Cost |
 |---|---|
-| Block space | 6 KB of commitments per 124 MiB segment (0.0047%) |
+| Block space | 48 bytes of segment commitment per 124 MiB segment (0.00004%); about 0.05 GiB a day at 130 TiB a day of writes |
+| Consistency check (5.1a) | per checking node, a 6 KiB manifest and the archiver's per-segment `extend_commitments` and segment commitment |
+| Fraud proof (rare) | 12 KiB extrinsic; the same computation in the runtime |
 | Archiver | `extend_commitments` and a segment commitment per data segment, as for history segments |
 | Writer | erasure coding and piece witnesses for its segments; DSN upload of 2 × its data; in stage 2, FK20 sample proofs, 0.57 core-hours per segment (31% of the CPU cost of plotting the data at replication 25), and 19% more upload while `Pending` (AIP-7) |
 | Sampling (stage 2, AIP-7) | about 48.6 KiB per segment per sampling node: about 400 MiB per TiB of source data |
@@ -271,15 +295,15 @@ A blob pays, at `open_blob`:
 ## Reference implementation (plan)
 
 1. **`pallet-subspace` (or a new `pallet-blobs`):**
-   - `open_blob`, `add_records`, `close_blob`;
+   - `open_blob`, `add_segments`, `close_blob`, and `prove_inconsistent`;
    - blob status and per-segment hit counters;
    - the Plotted and demotion tests;
    - the plotting-rate estimator, the quota `Q_e`, and `μ`;
    - the stage 1 attestation handler, and a verifier interface for AIP-7.
-2. **`subspace-archiving`:** data segments from commitments alone.
+2. **`subspace-archiving`:** data segment headers from writer-supplied segment commitments; the consistency check shared by attesters, samplers, and the fraud-proof verifier.
 3. **Node:** DSN publication and caching of data pieces.
 4. **Farmer:** fetch timeouts, empty slots, refills.
-5. **Writer tooling:** erasure coding, piece and witness generation, publication, Data Domain object creation for stage 1, and FK20 sample proofs for stage 2.
+5. **Writer tooling:** erasure coding, segment commitments, piece and witness generation, publication of pieces and manifests, Data Domain object creation for stage 1, and FK20 sample proofs for stage 2.
 6. **Rollout:** stage 1 on a testnet with synthetic writers, including withholding writers; then an audit; then mainnet. Stage 2 follows with AIP-7.
 
 ## Open questions
@@ -308,8 +332,10 @@ A blob pays, at `open_blob`:
 - **定位**：AIP-3 定义了数据段，但没有规定数据怎么写进来、网络怎么确认它可用。AIP-6 补上这两件事。依赖 AIP-3；一期还依赖 AIP-4；二期见 AIP-7。不依赖 AIP-2 和 AIP-5。
 - **写入**：
   - blob 是一段带保留谓词的字节，按 `RawRecord` 规则每 31 字节装入一个规范 BLS12-381 `Fr` 标量 chunk（切成 1,015,808 字节的源记录），每 128 条组成一个数据段，一个 blob 占用整数个数据段；
-  - 区块里只放源记录的 KZG 承诺（每段 6 KB，占数据量的 0.0047%），字节本身不上链；
-  - 归档器只用承诺就能扩展出校验承诺、按独立的 `data_index` 生成段头；
+  - 区块里每个数据段只放一个 48 字节的段承诺（写入者用 `extend_commitments` 算出），字节和记录承诺都不进区块；早先每段 6 KB 的记录承诺进区块，在每天 130 TiB 的写入量下会让区块历史增速变为今天的 12.7 倍、使扇区提前过期，改后约为十分之一；
+  - 各节点按独立的 `data_index` 从这些交易推导出段头，段头不再重复写进区块；
+  - 记录承诺不会丢：每个 piece 都带着自己的记录承诺和对段承诺的见证；段可恢复时，缺失记录的承诺能解码后重算；段不可恢复时，数据本身已经丢失。区块历史本来就是这样（链上只存段头）；
+  - 段承诺由写入者计算，所以 Live 之前必须检查它对应一个一致的二维编码（校验行是源行的扩展）：一期由背书副本检查，二期由每个抽样节点检查，承诺清单（每段 6 KiB）取不到或对不上就算不可用；Live 之后任何人都可以提交 12 KiB 的欺诈证明，Pending 的 blob 变为 Dropped、Live 的 blob 被降级，押金没收（首个有效证明者得 10%），一期同时罚没背书副本的 `b_avail`；
   - 写入者自己做纠删编码，把 256 个 piece 发布到高位命名空间（`bit 63 = 1`）的 DSN 索引下（二期另附每条记录 192 KiB 的 16 格陪集 FK20 证明集，仅在 `Pending` 期间保留）；
   - 小数据应当打包成同一谓词的 bundle，或者放进区块历史或 Data Domain。
 - **可用性**（检测扣留与证明可恢复分开）：
@@ -324,5 +350,5 @@ A blob pays, at `open_blob`:
   - Q = 2β·Ŵ（Ŵ 只计数据槽，即乘以 1 − φ；β = 0.5，目标用量 Q/2），每个 era 最多变化 ±12.5%（约每天 2.3 倍），下限 Q_min（每天 0.05 TiB）；按现在的速率 Q 约为每天 0.06–0.13 TiB，按 2025 年初的速率约为每天 130 TiB；
   - 复制费 E 再乘以按 EIP-1559 方式调整的系数 μ；无论 Q 和 μ 是多少，超出 AIP-3 剩余容量的写入都会被拒绝（现在约 64 TiB，按峰值空间约 5.6 PiB）；
   - 抬高实测速率需要真的绘图，压低速率需要放弃新扇区的奖励，所以都难以操纵。
-- **费用**：存储押金 P（Dropped 时全额退还，Demoted 时没收）、复制费 μ·E、承诺占用的区块空间，一期另加 Data Domain 租约；读取由读者在链下按 piece 付费。
+- **费用**：存储押金 P（Dropped 时全额退还，但因段承诺不一致被丢弃时没收；Demoted 时没收）、复制费 μ·E、段承诺占用的区块空间，一期另加 Data Domain 租约；读取由读者在链下按 piece 付费。
 - **待定**：Plotted 和降级的统计参数；段内部分扣留；β、K_R 和 μ 的校准（估计量已用主网历史 solution 抽样检验，精确检验留给 PoC-2）；链下读取服务协议；小数据打包。

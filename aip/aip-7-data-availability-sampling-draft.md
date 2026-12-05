@@ -57,7 +57,8 @@ The total is 664 bytes for `c` = 16. A sampler checks the multi-proof, which nee
 - **Which segments.** Every node that follows the chain with DAS enabled samples every segment of every blob in `Pending` status.
 - **How many groups.** A node draws `k` cell groups per segment uniformly, from randomness it keeps secret until the samples have been requested. Rows and groups are drawn independently.
 - **Retries.** Each request is sent to a random peer that advertises the segment (Section 5) and is retried at other peers for up to `T_s`.
-- **Outcome.** A segment is *available to the node* when all `k` samples have verified. A blob is available to the node when all its segments are.
+- **Consistency.** A node also checks that each segment's commitment is a consistent erasure code, from the segment's 6 KiB commitment manifest (AIP-6, Section 5.1a). The writer, not the archiver, computes segment commitments, so without this check a writer could commit to parity rows that are not the extension of its source rows, and the 3/4 recovery bound below would not hold.
+- **Outcome.** A segment is *available to the node* when all `k` samples have verified and the segment is consistent. A blob is available to the node when all its segments are.
 - **Detection.** For an unrecoverable segment, each sampled group is available with probability at most 3/4. All `k` samples then succeed with probability at most `(3/4)^k`, which is `4.3 × 10^-10` for `k = 75`.
 
 ### 4. Fork choice
@@ -67,7 +68,7 @@ The total is 664 bytes for `c` = 16. A sampler checks the multi-proof, which nee
 - **Validity for a node.** A node treats a block containing `mark_live(blob_id)` as **pending validity** until the blob is available to it.
   - The node neither builds on such a block, nor counts its weight in fork choice, nor advances local irreversible archiving (`K = 100` blocks) past it until all `mark_live` blobs in its ancestry are available to the node.
   - `T_retry` MUST be strictly smaller than the confirmation/archiving depth `K = 100` (proposed `T_retry = 60` blocks), so a pending branch resolves before any convinced peer could irreversibly archive across it. If the blob does not become available to the node within `T_retry`, the node treats the block as invalid.
-- **Light clients** that enable DAS apply the same rule to headers, and MUST verify that the segment commitment derives from `extend_commitments` over the 128 source record commitments (6 KiB per segment, or a succinct validity proof thereof) so a malicious header author cannot commit to inconsistent parity rows. Light clients that do not enable DAS trust the chain's weight as today, plus AIP-6's `Plotted` for value-bearing data.
+- **Light clients** that enable DAS apply the same rule to headers, and MUST verify that the segment commitment derives from `extend_commitments` over the 128 source record commitments (the 6 KiB manifest per segment, or a succinct validity proof thereof) so a malicious writer cannot commit to inconsistent parity rows; AIP-6's fraud proof removes such a blob if one is found later. Light clients that do not enable DAS trust the chain's weight as today, plus AIP-6's `Plotted` for value-bearing data.
 - **Dropped blobs.** A blob not marked `Live` by `T_live` becomes `Dropped` (AIP-6, Section 5.1).
 
 ### 5. Serving samples
@@ -175,11 +176,12 @@ The daily costs above scale linearly with AIP-6's quota, which follows the netwo
   - 至少 3/4 的组可用就能恢复，所以要让一个段无法恢复，至少得扣留约 1/4。
 - **抽样**：
   - 每个节点对每个 Pending 段（按 `data_index` 寻址）随机抽 75 组，每组附带对行承诺的多点证明、行承诺对段承诺的见证，共 664 字节；
+  - 段承诺由写入者计算，所以节点还要用每段 6 KiB 的承诺清单检查校验行确实是源行的扩展（AIP-6 第 5.1a 节），否则“取到 3/4 就能恢复”不成立；
   - 无法恢复的段骗过一个节点的概率不超过 (3/4)^75 = 4.3 × 10^-10。
 - **分叉选择与归档深度安全边界**：
   - blob 由区块里的 `mark_live` 标为 Live；
   - 节点自己的抽样没通过之前，这个区块处于“有效性待定”，节点不在它之上出块、不计入它的权重，也不越过它推进本地不可逆归档（`K = 100` 块）；`T_retry` 设为 60 块（严格小于 `K = 100`），避免选择性投喂造成不可逆归档分叉；超过 `T_retry` 仍未通过就视为无效；
-  - 启用 DAS 的轻客户端须同时校验 128 个源记录承诺（每段 6 KiB）经 `extend_commitments` 导出的段承诺一致性；不需要链上可用性投票，做法与 Danksharding 相同。
+  - 启用 DAS 的轻客户端同样须校验 128 个源记录承诺（每段 6 KiB 的承诺清单）经 `extend_commitments` 导出的段承诺一致性，事后发现不一致可由 AIP-6 的欺诈证明移除；不需要链上可用性投票，做法与 Danksharding 相同。
 - **证明由写入者预先计算**：
   - 写入者用 FK20 为每条记录算出全部 4,096 个组证明（单核 8.0 秒，每段 0.57 核时，约为按复制度 25 绘图所需 CPU 的 31%），随 piece 一起发布，每条记录 192 KiB，只在 Pending 期间保留；
   - 提供样本的节点只需对行做一次 FFT 再查表，不做昂贵计算；
