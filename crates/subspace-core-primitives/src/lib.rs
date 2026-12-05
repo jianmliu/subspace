@@ -6,6 +6,8 @@
 #![feature(const_trait_impl, portable_simd, step_trait)]
 
 pub mod checksum;
+// PoC-2: data slots and live-set commitments (AIP-3), shared by farmer and verifier
+pub mod data_slots;
 pub mod ed25519;
 pub mod hashes;
 pub mod objects;

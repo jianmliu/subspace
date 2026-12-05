@@ -307,6 +307,14 @@ impl pallet_subspace::Config for Runtime {
     type WeightInfo = weights::pallet_subspace::WeightInfo<Runtime>;
     type BlockSlotCount = BlockSlotCount;
     type ExtensionWeightInfo = weights::pallet_subspace_extension::WeightInfo<Runtime>;
+    // PoC-2: D_v, live-set version activation delay (AIP-3 proposes 100 blocks)
+    type LiveSetActivationDelay = ConstU32<100>;
+    // PoC-2: B_max and T_open (AIP-6 Section 8)
+    type MaxBlobSegments = ConstU32<4096>;
+    type BlobOpenTimeout = EraDuration;
+    // PoC-2: G and x (AIP-3 Section 9: one era, 10% per era)
+    type HardExpiryGracePeriod = EraDuration;
+    type HardExpiryRatePermille = ConstU32<100>;
 }
 
 impl pallet_timestamp::Config for Runtime {
@@ -1506,6 +1514,36 @@ impl_runtime_apis! {
 
         fn block_weight() -> Weight {
             System::block_weight().total()
+        }
+
+        // PoC-2: the φ split and data slots (AIP-3, AIP-6)
+        fn history_slots() -> u16 {
+            Subspace::history_slots()
+        }
+
+        fn data_slot_piece_check_params(
+            witness: subspace_core_primitives::solutions::DataSlotWitness,
+        ) -> sp_consensus_subspace::DataSlotPieceCheckParams {
+            Subspace::data_slot_piece_check_params_for_next_block(&witness)
+        }
+
+        fn active_live_set_version() -> Option<u32> {
+            Subspace::active_live_set_version_for_next_block()
+        }
+
+        fn live_set(
+            version: u32,
+        ) -> Option<Vec<subspace_core_primitives::segments::DataSegmentIndex>> {
+            Subspace::live_set(version)
+        }
+
+        fn data_segment(
+            index: subspace_core_primitives::segments::DataSegmentIndex,
+        ) -> Option<(
+            SegmentCommitment,
+            subspace_core_primitives::data_slots::DataSegmentStatus,
+        )> {
+            Subspace::data_segment(index)
         }
     }
 

@@ -170,6 +170,35 @@ sp_api::impl_runtime_apis! {
         fn block_weight() -> Weight {
             unreachable!()
         }
+
+        fn history_slots() -> u16 {
+            unreachable!()
+        }
+
+        fn data_slot_piece_check_params(
+            _witness: subspace_core_primitives::solutions::DataSlotWitness,
+        ) -> sp_consensus_subspace::DataSlotPieceCheckParams {
+            unreachable!()
+        }
+
+        fn active_live_set_version() -> Option<u32> {
+            unreachable!()
+        }
+
+        fn live_set(
+            _version: u32,
+        ) -> Option<Vec<subspace_core_primitives::segments::DataSegmentIndex>> {
+            unreachable!()
+        }
+
+        fn data_segment(
+            _index: subspace_core_primitives::segments::DataSegmentIndex,
+        ) -> Option<(
+            SegmentCommitment,
+            subspace_core_primitives::data_slots::DataSegmentStatus,
+        )> {
+            unreachable!()
+        }
     }
 
     impl sp_domains::DomainsApi<Block, DomainHeader> for Runtime {

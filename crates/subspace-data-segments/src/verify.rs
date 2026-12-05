@@ -17,31 +17,9 @@ use subspace_core_primitives::segments::SegmentCommitment;
 use subspace_kzg::{Kzg, Scalar};
 use subspace_verification::is_record_commitment_hash_valid;
 
-/// Status of a data segment (AIP-3 Section 4, AIP-6 Section 5.1).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-pub enum SegmentStatus {
-    /// Archived, not confirmed available
-    Pending,
-    /// Confirmed available
-    Live,
-    /// Recoverability shown by solutions
-    Plotted,
-    /// Predicate fired; still counts for solutions
-    SoftExpired,
-    /// Left the live set
-    HardExpired,
-    /// Shown under-replicated; left the live set
-    Demoted,
-    /// Never confirmed
-    Dropped,
-}
-
-impl SegmentStatus {
-    /// Whether pieces of a segment in this status count for solutions
-    pub fn counts_for_solutions(self) -> bool {
-        matches!(self, Self::Live | Self::Plotted | Self::SoftExpired)
-    }
-}
+/// Status of a data segment (AIP-3 Section 4, AIP-6 Section 5.1). PoC-2: one definition, shared
+/// with the runtime and the `no_std` verifier.
+pub use subspace_core_primitives::data_slots::DataSegmentStatus as SegmentStatus;
 
 /// What a data-slot solution carries in addition to the history-slot fields; PoC-2 moved it into
 /// `Solution::data_slot`.

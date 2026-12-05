@@ -153,6 +153,9 @@ pub enum Error<Header: HeaderT> {
     /// Piece verification failed
     #[error("Piece verification failed for slot {0}")]
     InvalidPiece(Slot),
+    /// PoC-2: invalid data-slot solution (slot kind against the offset, live set, data segment)
+    #[error("Invalid data-slot solution at slot {0}: {1}")]
+    InvalidDataSlot(Slot, VerificationPrimitiveError),
     /// Block has invalid associated solution range
     #[error("Invalid solution range for block {0}")]
     InvalidSolutionRange(Header::Hash),
@@ -239,12 +242,20 @@ where
                     Error::FutureHistorySize { current, solution }
                 }
                 VerificationPrimitiveError::InvalidPiece => Error::InvalidPiece(slot),
-                // PoC-2: slot kind does not match the offset, or a data-slot piece that this
-                // check cannot verify yet; stage A gives data slots their own import errors
-                VerificationPrimitiveError::DataSlotPieceCheckUnavailable
+                // PoC-2: slot kind does not match the offset, or the data-slot piece check failed
+                error @ (VerificationPrimitiveError::DataSlotPieceCheckUnavailable
                 | VerificationPrimitiveError::HistoryPieceAtDataOffset { .. }
-                | VerificationPrimitiveError::DataSlotWitnessAtHistoryOffset { .. } => {
-                    Error::InvalidPiece(slot)
+                | VerificationPrimitiveError::DataSlotWitnessAtHistoryOffset { .. }
+                | VerificationPrimitiveError::InvalidHistorySlots { .. }
+                | VerificationPrimitiveError::DataSlotParamsMismatch
+                | VerificationPrimitiveError::EmptyDataSlot
+                | VerificationPrimitiveError::DataSlotVersionNotActive { .. }
+                | VerificationPrimitiveError::UnknownLiveSetVersion(_)
+                | VerificationPrimitiveError::EmptyLiveSet
+                | VerificationPrimitiveError::NotInLiveSet
+                | VerificationPrimitiveError::UnknownDataSegment(_)
+                | VerificationPrimitiveError::DataSegmentNotCounting(_)) => {
+                    Error::InvalidDataSlot(slot, error)
                 }
                 VerificationPrimitiveError::OutsideSolutionRange {
                     half_solution_range,
@@ -508,20 +519,36 @@ where
             .client
             .runtime_api()
             .max_pieces_in_sector(parent_hash)?;
-        let piece_index = sector_id.derive_piece_index(
-            pre_digest.solution().piece_offset,
-            pre_digest.solution().history_size,
-            max_pieces_in_sector,
-            chain_constants.recent_segments(),
-            chain_constants.recent_history_fraction(),
-        );
-        let segment_index = piece_index.segment_index();
+        // PoC-2: `H` and the data-slot chain state come from the runtime, the one source that
+        // `pallet-subspace` also uses for votes (AIP-3 Sections 5 and 7)
+        let history_slots = self.client.runtime_api().history_slots(parent_hash)?;
+        let solution = pre_digest.solution();
+        let data_slot = match &solution.data_slot {
+            Some(witness) => Some(
+                self.client
+                    .runtime_api()
+                    .data_slot_piece_check_params(parent_hash, witness.clone())?,
+            ),
+            None => None,
+        };
+        // Offsets from `H` up are data slots: their piece is checked against its data segment
+        let segment_commitment = if u16::from(solution.piece_offset) >= history_slots {
+            subspace_core_primitives::segments::SegmentCommitment::default()
+        } else {
+            let piece_index = sector_id.derive_piece_index(
+                solution.piece_offset,
+                solution.history_size,
+                history_slots,
+                chain_constants.recent_segments(),
+                chain_constants.recent_history_fraction(),
+            );
+            let segment_index = piece_index.segment_index();
 
-        let segment_commitment = self
-            .segment_headers_store
-            .get_segment_header(segment_index)
-            .map(|segment_header| segment_header.segment_commitment())
-            .ok_or(Error::SegmentCommitmentNotFound(segment_index))?;
+            self.segment_headers_store
+                .get_segment_header(segment_index)
+                .map(|segment_header| segment_header.segment_commitment())
+                .ok_or(Error::SegmentCommitmentNotFound(segment_index))?
+        };
 
         let sector_expiration_check_segment_commitment = self
             .segment_headers_store
@@ -547,14 +574,15 @@ where
                 solution_range: subspace_digest_items.solution_range,
                 piece_check_params: Some(PieceCheckParams {
                     max_pieces_in_sector,
-                    // PoC-2: no data slots until the φ split is wired in stage A
-                    history_slots: max_pieces_in_sector,
+                    history_slots,
                     segment_commitment,
                     recent_segments: chain_constants.recent_segments(),
                     recent_history_fraction: chain_constants.recent_history_fraction(),
                     min_sector_lifetime: chain_constants.min_sector_lifetime(),
                     current_history_size: self.client.runtime_api().history_size(parent_hash)?,
                     sector_expiration_check_segment_commitment,
+                    // PoC-2: chain state the data-slot witness names (AIP-3 Section 7)
+                    data_slot,
                 }),
             },
             &self.subspace_link.kzg,

@@ -5,29 +5,12 @@
 //! length in the root makes that unambiguous.
 
 use crate::header::DataSegmentIndex;
-use subspace_core_primitives::hashes::{Blake3Hash, blake3_hash};
+use subspace_core_primitives::hashes::Blake3Hash;
 
-fn leaf(index: DataSegmentIndex) -> Blake3Hash {
-    let mut b = Vec::with_capacity(22);
-    b.extend_from_slice(b"aip3-live-leaf");
-    b.extend_from_slice(&index.0.to_le_bytes());
-    blake3_hash(&b)
-}
-
-fn node(a: &Blake3Hash, b: &Blake3Hash) -> Blake3Hash {
-    let mut x = [0u8; 64];
-    x[..32].copy_from_slice(a.as_ref());
-    x[32..].copy_from_slice(b.as_ref());
-    blake3_hash(&x)
-}
-
-fn root_with_len(len: u64, merkle_root: &Blake3Hash) -> Blake3Hash {
-    let mut b = Vec::with_capacity(14 + 8 + 32);
-    b.extend_from_slice(b"aip3-live-root");
-    b.extend_from_slice(&len.to_le_bytes());
-    b.extend_from_slice(merkle_root.as_ref());
-    blake3_hash(&b)
-}
+// PoC-2: the hashing has one definition, shared with the `no_std` verifier
+use subspace_core_primitives::data_slots::{
+    live_set_leaf as leaf, live_set_node as node, live_set_root_with_len as root_with_len,
+};
 
 /// An ordered list of live data segments at one version.
 #[derive(Debug, Clone)]
@@ -100,23 +83,6 @@ pub fn verify_membership(
     segment: DataSegmentIndex,
     proof: &[Blake3Hash],
 ) -> bool {
-    if index >= len {
-        return false;
-    }
-    // Expected depth for a tree of `len` leaves
-    let depth = if len <= 1 { 0 } else { 64 - (len - 1).leading_zeros() } as usize;
-    if proof.len() != depth {
-        return false;
-    }
-    let mut h = leaf(segment);
-    let mut i = index;
-    for sibling in proof {
-        h = if i % 2 == 0 {
-            node(&h, sibling)
-        } else {
-            node(sibling, &h)
-        };
-        i /= 2;
-    }
-    &root_with_len(len, &h) == root
+    // PoC-2: one definition, shared with the `no_std` verifier
+    subspace_core_primitives::data_slots::verify_live_set_membership(root, len, index, segment, proof)
 }
