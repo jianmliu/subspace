@@ -191,6 +191,12 @@ sp_api::impl_runtime_apis! {
             unreachable!()
         }
 
+        fn live_set_version_info(
+            _version: u32,
+        ) -> Option<(subspace_core_primitives::hashes::Blake3Hash, u64)> {
+            unreachable!()
+        }
+
         fn data_segment(
             _index: subspace_core_primitives::segments::DataSegmentIndex,
         ) -> Option<(

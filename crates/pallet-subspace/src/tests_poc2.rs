@@ -178,6 +178,12 @@ fn live_set_versions_and_activation() {
             (info.root, info.len, info.created_at),
             (live_set_root(&list_2), 2, 11)
         );
+        // The runtime API serves root and length without the list (farmer RPC)
+        assert_eq!(
+            Subspace::live_set_version_info(2),
+            Some((live_set_root(&list_2), 2))
+        );
+        assert_eq!(Subspace::live_set_version_info(3), None);
         System::assert_has_event(RuntimeEvent::Subspace(Event::LiveSetVersionCreated {
             version: 2,
             root: live_set_root(&list_2),

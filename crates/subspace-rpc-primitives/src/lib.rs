@@ -178,6 +178,8 @@ pub struct DataSlotsInfo {
     pub active_live_set_version: Option<u32>,
     /// Length of the active version's live list: the modulus of data-slot targets
     pub active_live_set_len: Option<u64>,
+    /// Root of the active version's live list, to check a list fetched or a tree built locally
+    pub active_live_set_root: Option<Blake3Hash>,
     /// Block these values were read at
     pub at: BlockHash,
 }
@@ -222,6 +224,7 @@ mod poc2_tests {
             history_slots: 500,
             active_live_set_version: Some(3),
             active_live_set_len: Some(9),
+            active_live_set_root: Some(Blake3Hash::default()),
             at: [7; 32],
         };
         assert_eq!(

@@ -152,6 +152,11 @@ impl<T: Config> Pallet<T> {
         LiveSetLists::<T>::get(version)
     }
 
+    /// Root and length of a version's live list, without reading the list.
+    pub fn live_set_version_info(version: u32) -> Option<(Blake3Hash, u64)> {
+        LiveSetVersions::<T>::get(version).map(|info| (info.root, info.len))
+    }
+
     pub(crate) fn do_set_history_slots(history_slots: u16) -> DispatchResult {
         ensure!(
             HistorySlots::<T>::get().is_none(),

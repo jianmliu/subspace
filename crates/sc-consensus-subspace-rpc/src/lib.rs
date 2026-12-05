@@ -111,11 +111,13 @@ fn live_set_membership(
     }))
 }
 
-/// PoC-2: runtime API failures are logged and reported as an internal error, as
-/// `get_farmer_app_info` does.
+/// PoC-2: runtime API failures of the data-slot RPCs. A client can cause them (for example with
+/// an `at` whose state was pruned), so they are logged at debug level and reported as such.
 fn runtime_api_error(error: ApiError) -> Error {
-    error!("Failed to get data from runtime API: {}", error);
-    Error::StringError("Internal error".to_string())
+    debug!("Data-slot RPC: runtime API call failed: {}", error);
+    Error::StringError(
+        "Runtime API call failed (state pruned, or runtime without data slots?)".to_string(),
+    )
 }
 
 impl From<Error> for ErrorObjectOwned {
@@ -423,6 +425,18 @@ where
                     return Err(Error::StringError("Unsupported block hash size".to_string()));
                 }
                 hash.as_mut().copy_from_slice(&at);
+                // A clear client error for an unknown block, rather than a runtime API failure
+                if self
+                    .client
+                    .header(hash)
+                    .map_err(|error| Error::StringError(format!("Header lookup failed: {error}")))?
+                    .is_none()
+                {
+                    return Err(Error::StringError(format!(
+                        "Unknown block {:?}",
+                        H256::from(at)
+                    )));
+                }
                 hash
             }
             None => self.client.info().best_hash,
@@ -945,24 +959,31 @@ where
     fn data_slots_info(&self, at: Option<BlockHash>) -> Result<DataSlotsInfo, Error> {
         let at = self.data_slots_block(at)?;
         let runtime_api = self.client.runtime_api();
-        let info: Result<DataSlotsInfo, ApiError> = try {
+        let info: Result<_, ApiError> = try {
             let active_live_set_version = runtime_api.active_live_set_version(at)?;
-            let active_live_set_len = match active_live_set_version {
-                Some(version) => runtime_api
-                    .live_set(at, version)?
-                    .map(|list| list.len() as u64),
+            // Root and length only: the list itself can be megabytes
+            let active_live_set_info = match active_live_set_version {
+                Some(version) => runtime_api.live_set_version_info(at, version)?,
                 None => None,
             };
-            DataSlotsInfo {
-                max_pieces_in_sector: runtime_api.max_pieces_in_sector(at)?,
-                history_slots: runtime_api.history_slots(at)?,
+            (
+                runtime_api.max_pieces_in_sector(at)?,
+                runtime_api.history_slots(at)?,
                 active_live_set_version,
-                active_live_set_len,
-                at: BlockHash::try_from(at.as_ref())
-                    .expect("Block hashes are 32 bytes in Subspace; qed"),
-            }
+                active_live_set_info,
+            )
         };
-        info.map_err(runtime_api_error)
+        let (max_pieces_in_sector, history_slots, active_live_set_version, active_live_set_info) =
+            info.map_err(runtime_api_error)?;
+        Ok(DataSlotsInfo {
+            max_pieces_in_sector,
+            history_slots,
+            active_live_set_version,
+            active_live_set_len: active_live_set_info.map(|(_root, len)| len),
+            active_live_set_root: active_live_set_info.map(|(root, _len)| root),
+            at: BlockHash::try_from(at.as_ref())
+                .map_err(|_| Error::StringError("Unsupported block hash size".to_string()))?,
+        })
     }
 
     fn live_set(

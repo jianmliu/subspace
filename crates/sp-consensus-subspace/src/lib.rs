@@ -703,6 +703,11 @@ sp_api::decl_runtime_apis! {
         /// PoC-2: live list of a live-set version.
         fn live_set(version: u32) -> Option<Vec<DataSegmentIndex>>;
 
+        /// PoC-2: root and length of a live-set version's list, without decoding the list.
+        fn live_set_version_info(
+            version: u32,
+        ) -> Option<(subspace_core_primitives::hashes::Blake3Hash, u64)>;
+
         /// PoC-2: commitment and status of a data segment.
         fn data_segment(index: DataSegmentIndex) -> Option<(SegmentCommitment, DataSegmentStatus)>;
     }

@@ -1537,6 +1537,12 @@ impl_runtime_apis! {
             Subspace::live_set(version)
         }
 
+        fn live_set_version_info(
+            version: u32,
+        ) -> Option<(subspace_core_primitives::hashes::Blake3Hash, u64)> {
+            Subspace::live_set_version_info(version)
+        }
+
         fn data_segment(
             index: subspace_core_primitives::segments::DataSegmentIndex,
         ) -> Option<(
