@@ -8,9 +8,8 @@
 //! place, which writes the same number of items as copy-on-write would.
 
 use crate::pallet::{Config, LiveTreeBands, LiveTreeLeaves, LiveTreeNodes, LiveTreeRoot};
-#[cfg(not(feature = "std"))]
-use alloc::vec::Vec;
-use alloc::collections::BTreeMap;
+use sp_std::collections::btree_map::BTreeMap;
+use sp_std::vec::Vec;
 use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
 use subspace_core_primitives::hashes::blake3_hash;
@@ -164,7 +163,7 @@ pub fn apply_updates<T: Config>(updates: &[(u64, Word)], bands: u8) -> UpdateSta
     }
     if let Some(root) = changed.get(&0) {
         debug_assert_eq!(changed.len(), 1);
-        LiveTreeRoot::<T>::put(root);
+        LiveTreeRoot::<T>::put(*root);
         stats.writes += 1;
     }
     stats
