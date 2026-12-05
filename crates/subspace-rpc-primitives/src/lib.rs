@@ -8,7 +8,7 @@ use subspace_core_primitives::hashes::Blake3Hash;
 use subspace_core_primitives::objects::GlobalObjectMapping;
 use subspace_core_primitives::segments::{DataSegmentIndex, SegmentCommitment};
 use subspace_core_primitives::solutions::{LiveSetProof, RewardSignature, Solution, SolutionRange};
-use subspace_core_primitives::{BlockNumber, PublicKey, SlotNumber};
+use subspace_core_primitives::{BlockHash, BlockNumber, PublicKey, SlotNumber};
 use subspace_farmer_components::FarmerProtocolInfo;
 use subspace_networking::libp2p::Multiaddr;
 
@@ -156,7 +156,15 @@ pub struct ObjectMappingResponse {
     pub objects: GlobalObjectMapping,
 }
 
+/// PoC-2: most live-set memberships returned by one `subspace_liveSetMemberships` request: more
+/// than the data slots of one sector at `M = 1000`, `φ = 0.5`.
+pub const MAX_LIVE_SET_MEMBERSHIPS_PER_REQUEST: usize = 1024;
+
 /// PoC-2: what a farmer needs to plot data slots (AIP-3 Section 5), at the node's best block.
+///
+/// Farmers fill data slots only at `active_live_set_version` (a newer version fails
+/// verification), fetch each version's live list or memberships once (a version's list never
+/// changes), and pass `at` to later data-slot RPCs so that all reads see one state.
 #[derive(Debug, Clone, Eq, PartialEq, Encode, Decode, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DataSlotsInfo {
@@ -170,6 +178,8 @@ pub struct DataSlotsInfo {
     pub active_live_set_version: Option<u32>,
     /// Length of the active version's live list: the modulus of data-slot targets
     pub active_live_set_len: Option<u64>,
+    /// Block these values were read at
+    pub at: BlockHash,
 }
 
 /// PoC-2: a data segment's place in a live list, with its Merkle proof: everything a data-slot
@@ -212,6 +222,7 @@ mod poc2_tests {
             history_slots: 500,
             active_live_set_version: Some(3),
             active_live_set_len: Some(9),
+            at: [7; 32],
         };
         assert_eq!(
             DataSlotsInfo::decode(&mut info.encode().as_slice()).unwrap(),

@@ -15,6 +15,8 @@ use crate::pieces::PieceOffset;
 use crate::sectors::{EMPTY_DATA_SLOT_VERSION, SectorId};
 use crate::segments::DataSegmentIndex;
 #[cfg(not(feature = "std"))]
+use alloc::vec;
+#[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
 use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
@@ -152,25 +154,62 @@ pub fn live_set_root(segments: &[DataSegmentIndex]) -> Blake3Hash {
 /// Merkle path of the segment at `index` of an ordered live list, as
 /// [`verify_live_set_membership`] checks it. `None` if `index` is out of range.
 pub fn live_set_proof(segments: &[DataSegmentIndex], index: u64) -> Option<Vec<Blake3Hash>> {
-    let mut i = usize::try_from(index).ok()?;
-    if i >= segments.len() {
-        return None;
+    LiveSetTree::new(segments).proof(index)
+}
+
+/// PoC-2: every level of a live-set tree, built once to serve many proofs (one sector's data
+/// slots, or a batch RPC), with the same proofs as [`live_set_proof`].
+#[derive(Debug, Clone)]
+pub struct LiveSetTree {
+    /// Leaves first; the last level holds the Merkle root (or is empty for an empty list)
+    levels: Vec<Vec<Blake3Hash>>,
+}
+
+impl LiveSetTree {
+    /// Build the tree of an ordered list of live data segments
+    pub fn new(segments: &[DataSegmentIndex]) -> Self {
+        let mut levels = vec![
+            segments
+                .iter()
+                .copied()
+                .map(live_set_leaf)
+                .collect::<Vec<_>>(),
+        ];
+        while let Some(level) = levels.last()
+            && level.len() > 1
+        {
+            let next = level
+                .chunks(2)
+                .map(|c| live_set_node(&c[0], c.get(1).unwrap_or(&c[0])))
+                .collect();
+            levels.push(next);
+        }
+        Self { levels }
     }
-    let mut level = segments
-        .iter()
-        .copied()
-        .map(live_set_leaf)
-        .collect::<Vec<_>>();
-    let mut path = Vec::new();
-    while level.len() > 1 {
-        path.push(*level.get(i ^ 1).unwrap_or(&level[i]));
-        level = level
-            .chunks(2)
-            .map(|c| live_set_node(&c[0], c.get(1).unwrap_or(&c[0])))
-            .collect();
-        i /= 2;
+
+    /// Number of leaves
+    pub fn len(&self) -> u64 {
+        self.levels[0].len() as u64
     }
-    Some(path)
+
+    /// Whether the list is empty
+    pub fn is_empty(&self) -> bool {
+        self.levels[0].is_empty()
+    }
+
+    /// Merkle path of the leaf at `index`, or `None` if out of range
+    pub fn proof(&self, index: u64) -> Option<Vec<Blake3Hash>> {
+        let mut i = usize::try_from(index).ok()?;
+        if i >= self.levels[0].len() {
+            return None;
+        }
+        let mut path = Vec::with_capacity(self.levels.len() - 1);
+        for level in &self.levels[..self.levels.len() - 1] {
+            path.push(*level.get(i ^ 1).unwrap_or(&level[i]));
+            i /= 2;
+        }
+        Some(path)
+    }
 }
 
 /// Depth of a live-set tree with `len` leaves.
@@ -209,6 +248,23 @@ pub fn verify_live_set_membership(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PoC-2: a tree built once serves the same proofs as building it per proof, and they verify
+    #[test]
+    fn live_set_tree_proofs_verify() {
+        for len in 0..=17u64 {
+            let list = (0..len).map(|i| DataSegmentIndex(i * 7 + 3)).collect::<Vec<_>>();
+            let tree = LiveSetTree::new(&list);
+            let root = live_set_root(&list);
+            assert_eq!(tree.len(), len);
+            for index in 0..len {
+                let proof = tree.proof(index).unwrap();
+                assert_eq!(proof.len(), live_set_depth(len));
+                assert!(verify_live_set_membership(&root, len, index, list[index as usize], &proof));
+            }
+            assert_eq!(tree.proof(len), None);
+        }
+    }
 
     #[test]
     fn empty_and_single_roots() {
