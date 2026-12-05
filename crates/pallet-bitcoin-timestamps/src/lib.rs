@@ -36,7 +36,6 @@
 
 extern crate alloc;
 
-pub mod bitcoin;
 #[cfg(test)]
 mod mock;
 // The tests call `validate_unsigned`, deprecated in favour of `#[pallet::authorize]`
@@ -44,18 +43,17 @@ mod mock;
 #[allow(deprecated)]
 mod tests;
 
-use crate::bitcoin::{
-    BlockHeader, Commitment, HEADER_SIZE, Hash256, MEDIAN_TIME_SPAN, Network, ParentContext,
-    RETARGET_INTERVAL, check_header, has_proof_of_work, median_time_past, merkle_root_from_branch,
-    parse_transaction, target_from_compact, work_from_target,
-};
 use frame_support::pallet_prelude::*;
 use frame_support::traits::UnixTime;
 use frame_system::pallet_prelude::*;
 pub use pallet::*;
 use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
-use sp_core::U256;
+pub use sp_bitcoin_anchor::{BlockHash, BtcHeader, Network, TimestampCommitment, U256};
+use sp_bitcoin_anchor::{
+    HeaderError, MTP_SPAN, ParentContext, RETARGET_INTERVAL, Transaction, check_header,
+    header_work, median_time_past, merkle_root_from_branch,
+};
 use sp_runtime::traits::{One, SaturatedConversion, Saturating, Zero};
 use sp_runtime::transaction_validity::{
     InvalidTransaction, TransactionSource, TransactionValidity, ValidTransaction,
@@ -75,12 +73,12 @@ use sp_std::vec::Vec;
     TypeInfo,
     MaxEncodedLen,
 )]
-pub struct RawHeader(pub [u8; HEADER_SIZE]);
+pub struct RawHeader(pub [u8; BtcHeader::SIZE]);
 
 impl RawHeader {
     /// Parsed fields.
-    pub fn header(&self) -> BlockHeader {
-        BlockHeader::decode_raw(&self.0)
+    pub fn header(&self) -> BtcHeader {
+        BtcHeader::from_bytes(&self.0)
     }
 }
 
@@ -130,7 +128,7 @@ pub struct Checkpoint {
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, TypeInfo, MaxEncodedLen)]
 pub struct StoredHeader {
     /// Fields
-    pub header: BlockHeader,
+    pub header: BtcHeader,
     /// Height
     pub height: u32,
     /// Work of this header and its ancestors since the checkpoint's base
@@ -138,7 +136,7 @@ pub struct StoredHeader {
     /// Timestamp of the first block of its retarget period
     pub epoch_start_time: u32,
     /// Timestamps of this block and the ten before it, oldest first
-    pub recent_times: [u32; MEDIAN_TIME_SPAN],
+    pub recent_times: [u32; MTP_SPAN],
 }
 
 impl StoredHeader {
@@ -156,11 +154,11 @@ impl StoredHeader {
         }
     }
 
-    fn child(&self, header: BlockHeader) -> Self {
+    fn child(&self, header: BtcHeader) -> Self {
         let height = self.height + 1;
-        let mut recent_times = [0; MEDIAN_TIME_SPAN];
-        recent_times[..MEDIAN_TIME_SPAN - 1].copy_from_slice(&self.recent_times[1..]);
-        recent_times[MEDIAN_TIME_SPAN - 1] = header.time;
+        let mut recent_times = [0; MTP_SPAN];
+        recent_times[..MTP_SPAN - 1].copy_from_slice(&self.recent_times[1..]);
+        recent_times[MTP_SPAN - 1] = header.time;
         Self {
             header,
             height,
@@ -173,12 +171,6 @@ impl StoredHeader {
             recent_times,
         }
     }
-}
-
-fn header_work(header: &BlockHeader) -> U256 {
-    target_from_compact(header.bits)
-        .map(work_from_target)
-        .unwrap_or_default()
 }
 
 /// The end of an era, recorded at the start of the next block.
@@ -198,26 +190,26 @@ pub struct EraEnd<BlockNumber, Hash> {
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
 pub struct TimestampProof {
     /// Hash of the Bitcoin block
-    pub block_hash: Hash256,
+    pub block_hash: BlockHash,
     /// The transaction, serialized with or without witnesses
     pub transaction: Vec<u8>,
     /// Its index in the block
     pub index: u32,
     /// Merkle branch from the transaction to the block's Merkle root, siblings from the leaf up
-    pub merkle_branch: Vec<Hash256>,
+    pub merkle_branch: Vec<[u8; 32]>,
 }
 
 /// An era's recorded Bitcoin timestamp.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, TypeInfo, MaxEncodedLen)]
 pub struct TimestampRecord {
     /// Bitcoin block that includes the commitment
-    pub bitcoin_block_hash: Hash256,
+    pub bitcoin_block_hash: BlockHash,
     /// Its height
     pub bitcoin_height: u32,
     /// Its median time past
     pub median_time_past: u32,
     /// The transaction that carries the commitment
-    pub txid: Hash256,
+    pub txid: [u8; 32],
     /// Whether the median time past is at most the era's end plus the slack
     pub timely: bool,
     /// The reward recipient's key named by the transaction, if any
@@ -240,22 +232,6 @@ impl<AccountId> TimestampReward<AccountId> for () {
     fn reward(_era: u32, _recipient: &AccountId) -> bool {
         false
     }
-}
-
-/// The reward recipient named by a transaction: the x-only key of the first Taproot output
-/// (`OP_1 <32 bytes>`) after the commitment output.
-pub fn reward_key(outputs: &[bitcoin::TxOut], commitment_index: usize) -> Option<[u8; 32]> {
-    outputs
-        .iter()
-        .skip(commitment_index + 1)
-        .find_map(|output| {
-            let script = &output.script_pubkey;
-            (script.len() == 34 && script[0] == 0x51 && script[1] == 0x20).then(|| {
-                let mut key = [0u8; 32];
-                key.copy_from_slice(&script[2..]);
-                key
-            })
-        })
 }
 
 impl ArchivedHistory for () {
@@ -322,19 +298,19 @@ pub mod pallet {
 
     /// Every stored header by height, canonical or not, for pruning.
     #[pallet::storage]
-    pub type HashesAtHeight<T> = StorageDoubleMap<_, Twox64Concat, u32, Identity, Hash256, ()>;
+    pub type HashesAtHeight<T> = StorageDoubleMap<_, Twox64Concat, u32, Identity, BlockHash, ()>;
 
     /// Every relayed header, by hash.
     #[pallet::storage]
-    pub type Headers<T> = StorageMap<_, Identity, Hash256, StoredHeader>;
+    pub type Headers<T> = StorageMap<_, Identity, BlockHash, StoredHeader>;
 
     /// Tip of the canonical chain: the stored header with the most work.
     #[pallet::storage]
-    pub type BestHeader<T> = StorageValue<_, Hash256>;
+    pub type BestHeader<T> = StorageValue<_, BlockHash>;
 
     /// Canonical chain by height.
     #[pallet::storage]
-    pub type CanonicalChain<T> = StorageMap<_, Twox64Concat, u32, Hash256>;
+    pub type CanonicalChain<T> = StorageMap<_, Twox64Concat, u32, BlockHash>;
 
     /// Recorded ends of eras.
     #[pallet::storage]
@@ -352,16 +328,19 @@ pub mod pallet {
         Initialized {
             network: Network,
             height: u32,
-            hash: Hash256,
+            hash: BlockHash,
         },
         /// Headers were stored; `best` is the canonical tip after them.
         HeadersStored {
             count: u32,
-            best: Hash256,
+            best: BlockHash,
             best_height: u32,
         },
         /// The canonical chain switched to another branch, replacing blocks above `fork_height`.
-        Reorganized { fork_height: u32, new_best: Hash256 },
+        Reorganized {
+            fork_height: u32,
+            new_best: BlockHash,
+        },
         /// The end of an era was recorded.
         EraEnded {
             era: u32,
@@ -380,7 +359,7 @@ pub mod pallet {
         /// An era's Bitcoin timestamp was recorded.
         Timestamped {
             era: u32,
-            bitcoin_block_hash: Hash256,
+            bitcoin_block_hash: BlockHash,
             bitcoin_height: u32,
             median_time_past: u32,
             timely: bool,
@@ -442,14 +421,14 @@ pub mod pallet {
         AlreadyTimestamped,
     }
 
-    impl<T> From<bitcoin::HeaderError> for Error<T> {
-        fn from(error: bitcoin::HeaderError) -> Self {
+    impl<T> From<HeaderError> for Error<T> {
+        fn from(error: HeaderError) -> Self {
             match error {
-                bitcoin::HeaderError::BadVersion => Error::BadVersion,
-                bitcoin::HeaderError::BadBits => Error::BadBits,
-                bitcoin::HeaderError::InsufficientWork => Error::InsufficientWork,
-                bitcoin::HeaderError::TimeTooOld => Error::TimeTooOld,
-                bitcoin::HeaderError::TimeTooNew => Error::TimeTooNew,
+                HeaderError::BadVersion => Error::BadVersion,
+                HeaderError::InvalidBits | HeaderError::BadBits => Error::BadBits,
+                HeaderError::InsufficientWork => Error::InsufficientWork,
+                HeaderError::TimeTooOld => Error::TimeTooOld,
+                HeaderError::TimeTooNew => Error::TimeTooNew,
             }
         }
     }
@@ -593,22 +572,19 @@ impl<T: Config> Pallet<T> {
             BitcoinNetwork::<T>::get().is_none(),
             Error::<T>::AlreadyInitialized
         );
-        let headers: Vec<BlockHeader> = checkpoint.headers.iter().map(RawHeader::header).collect();
-        ensure!(
-            headers.len() >= MEDIAN_TIME_SPAN,
-            Error::<T>::CheckpointTooShort
-        );
+        let headers: Vec<BtcHeader> = checkpoint.headers.iter().map(RawHeader::header).collect();
+        ensure!(headers.len() >= MTP_SPAN, Error::<T>::CheckpointTooShort);
         for pair in headers.windows(2) {
             ensure!(
-                pair[1].prev_block_hash == pair[0].hash(),
+                pair[1].prev_blockhash == pair[0].block_hash(),
                 Error::<T>::CheckpointNotLinked
             );
         }
         for header in &headers {
-            ensure!(
-                has_proof_of_work(checkpoint.network, header),
-                Error::<T>::InsufficientWork
-            );
+            checkpoint
+                .network
+                .check_pow(header)
+                .map_err(Error::<T>::from)?;
         }
         let base = headers.last().expect("at least 11; qed");
         let base_height = checkpoint.height + headers.len() as u32 - 1;
@@ -620,14 +596,14 @@ impl<T: Config> Pallet<T> {
                 .epoch_start_time
                 .ok_or(Error::<T>::MissingEpochStartTime)?
         };
-        let mut recent_times = [0; MEDIAN_TIME_SPAN];
+        let mut recent_times = [0; MTP_SPAN];
         for (slot, header) in recent_times
             .iter_mut()
-            .zip(&headers[headers.len() - MEDIAN_TIME_SPAN..])
+            .zip(&headers[headers.len() - MTP_SPAN..])
         {
             *slot = header.time;
         }
-        let hash = base.hash();
+        let hash = base.block_hash();
         Headers::<T>::insert(
             hash,
             StoredHeader {
@@ -652,7 +628,9 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Check a submission without writing: the new headers, in order, with what to store.
-    pub fn check_headers(headers: &[RawHeader]) -> Result<Vec<(Hash256, StoredHeader)>, Error<T>> {
+    pub fn check_headers(
+        headers: &[RawHeader],
+    ) -> Result<Vec<(BlockHash, StoredHeader)>, Error<T>> {
         let network = BitcoinNetwork::<T>::get().ok_or(Error::<T>::NotInitialized)?;
         ensure!(
             !headers.is_empty() && headers.len() as u32 <= T::MaxHeadersPerSubmission::get(),
@@ -661,16 +639,16 @@ impl<T: Config> Pallet<T> {
         let now = Self::now_secs();
         let first = headers[0].header();
         let mut parent =
-            Headers::<T>::get(first.prev_block_hash).ok_or(Error::<T>::UnknownParent)?;
-        let mut parent_hash = first.prev_block_hash;
+            Headers::<T>::get(first.prev_blockhash).ok_or(Error::<T>::UnknownParent)?;
+        let mut parent_hash = first.prev_blockhash;
         let mut new = Vec::new();
         for raw in headers {
             let header = raw.header();
             ensure!(
-                header.prev_block_hash == parent_hash,
+                header.prev_blockhash == parent_hash,
                 Error::<T>::HeadersNotLinked
             );
-            let hash = header.hash();
+            let hash = header.block_hash();
             let stored = if let Some(known) = Headers::<T>::get(hash) {
                 known
             } else {
@@ -739,7 +717,7 @@ impl<T: Config> Pallet<T> {
 
     /// Make `tip` the canonical tip: drop canonical entries above it, and rewrite them from it
     /// back to the common ancestor with the old canonical chain.
-    fn set_best(tip_hash: Hash256, tip: &StoredHeader, old_best_height: u32) {
+    fn set_best(tip_hash: BlockHash, tip: &StoredHeader, old_best_height: u32) {
         let mut reorganized = tip.height < old_best_height;
         for height in tip.height + 1..=old_best_height {
             CanonicalChain::<T>::remove(height);
@@ -752,7 +730,7 @@ impl<T: Config> Pallet<T> {
             hash = Headers::<T>::get(hash)
                 .expect("branches above the base are stored; qed")
                 .header
-                .prev_block_hash;
+                .prev_blockhash;
             height -= 1;
         }
         BestHeader::<T>::put(tip_hash);
@@ -784,25 +762,21 @@ impl<T: Config> Pallet<T> {
             Error::<T>::BadTransaction
         );
         let transaction =
-            parse_transaction(&proof.transaction).ok_or(Error::<T>::BadTransaction)?;
+            Transaction::parse(&proof.transaction).ok_or(Error::<T>::BadTransaction)?;
         // 64 bytes is the size of an inner Merkle node: such a "transaction" could be one
         ensure!(
-            transaction.stripped_size != 64,
+            !transaction.is_ambiguous(),
             Error::<T>::AmbiguousTransaction
         );
-        let root = merkle_root_from_branch(&transaction.txid, proof.index, &proof.merkle_branch)
+        let root = merkle_root_from_branch(transaction.txid, proof.index, &proof.merkle_branch)
             .ok_or(Error::<T>::BadMerkleProof)?;
         ensure!(
             root == header.header.merkle_root,
             Error::<T>::BadMerkleProof
         );
 
-        let (commitment_index, commitment) = transaction
-            .outputs
-            .iter()
-            .enumerate()
-            .find_map(|(i, output)| Commitment::from_script(&output.script_pubkey).map(|c| (i, c)))
-            .ok_or(Error::<T>::NoCommitment)?;
+        let (commitment_index, commitment) =
+            transaction.commitment().ok_or(Error::<T>::NoCommitment)?;
         let genesis = frame_system::Pallet::<T>::block_hash(BlockNumberFor::<T>::zero());
         ensure!(
             genesis.as_ref()[..4] == commitment.genesis_prefix[..],
@@ -850,7 +824,7 @@ impl<T: Config> Pallet<T> {
                 median_time_past,
                 txid: transaction.txid,
                 timely: u64::from(median_time_past) <= deadline,
-                reward_key: reward_key(&transaction.outputs, commitment_index),
+                reward_key: transaction.reward_key(commitment_index),
             },
         ))
     }
@@ -883,7 +857,7 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Canonical tip: hash and height.
-    pub fn best() -> Option<(Hash256, u32)> {
+    pub fn best() -> Option<(BlockHash, u32)> {
         let hash = BestHeader::<T>::get()?;
         Some((hash, Headers::<T>::get(hash)?.height))
     }
