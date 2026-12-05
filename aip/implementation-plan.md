@@ -131,15 +131,32 @@ Today's index space (5,300 leaves) costs 1.1% of normal dispatch at 512 updates.
   - The live set is now the sum tree. The version commitment is the tree's root, and `live_v[i]` is the `i`-th live segment in increasing order.
   - A data-slot witness carries the leaf word and the sibling nodes, 32 + 40 bytes per level: 832 bytes at 100×.
   - Status changes are queued and applied in `on_initialize` under `B_live`. The PoC's root call `advance_live_set_version` stands for the era boundary: it applies what is still queued and seals the working tree.
-  - Tree items are keyed by the hash of their node, so every sealed version stays readable without copying.
+  - Tree items are copied on write once per version, so every sealed version stays readable without copying the tree (next bullet but one).
   - `SubspaceApi::live_set_memberships(version, indexes)` returns each index's segment and proof by reading one path of the tree. The RPCs `subspace_liveSetMembership` and `subspace_liveSetMemberships` use it in one runtime call per request, at most 1,024 indexes, so they no longer fetch the whole list and are no longer unsafe. `subspace_liveSet` still returns the whole list and stays unsafe.
   - Rerun on this version, the cost is the same: 1,022 reads and writes per block at 512 updates, 59 ms of weight, 4% of normal dispatch.
-- **Superseded items are not deleted yet.** At a saturated `B_live` that is about 0.6 MB a block. Pruning needs either reference counts, or farmers that keep the proof of each slot from when they filled it (a version's proofs never change), so that only versions within the activation window need their items.
+- **Superseded items are now deleted.** Before this they were kept forever: about 0.6 MB a block at a saturated `B_live`.
+  - Items are keyed by their position and their *birth*, the version they were written for. A node item also stores its entries' births.
+  - Within a version, a changed item is overwritten in place, so the many updates between two seals leave nothing behind.
+  - The first change to an item after a seal writes a new item. The old item is recorded as retired at the last version that holds it.
+  - Equal subtrees at different positions are separate items, so no reference counts are needed: each item has one position and one lifetime.
+  - Each block, `on_initialize` deletes up to 512 retired items of versions before the kept window: the active version and the one before it, plus every newer version.
+  - Older versions keep their root and length, so slots filled at them stay valid (AIP-3 Section 5). Their memberships are no longer served, so a farmer keeps the proof of each slot from when it filled it.
+  - Tests check that storage holds exactly the items of the kept versions and the working tree, both before and after pruning, and that the kept versions' proofs still verify.
+
+| Block at 100× | Reads | Writes | Deletes | Weight | Share of normal dispatch |
+|---|---|---|---|---|---|
+| 512 updates, same version as the last block | 1,023 | 1,022 | 0 | 59 ms | 4.0% |
+| 512 updates, first block after a seal | 1,022 | 2,041 | 0 | 110 ms | 7.3% |
+| 2,742 updates, first block after a seal | 3,824 | 7,645 | 0 | 413 ms | 27.5% |
+| Pruning 512 retired items | 513 | 1 | 1,023 | 55 ms | 3.7% |
+
+- Each delete is charged as a write. The "after seal" rows seal before every block, so they are the worst case.
+  - Over one version, the extra writes are at most one retirement per item of the tree. At 100× the tree has 22,473 items, about 1.1 s of weight per version, and pruning those items takes 44 blocks.
+  - Right after a seal, `B_live` costs up to twice as much. A production runtime should either budget for that or apply fewer leaves in the first blocks of a version.
 - **Not measured:**
   - Wasm execution, which slows hashing.
   - ParityDb itself.
   - A larger surrounding state.
-  - Copy-on-write versions, which write the same number of items but keep old ones.
   - The tree recomputes all 15 inner nodes of a changed item, so the hash count is about four times the minimum. It is still under 7 ms.
 
 ## 6. AIP-6 estimator check (done)

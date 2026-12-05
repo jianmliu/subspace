@@ -701,12 +701,14 @@ sp_api::decl_runtime_apis! {
         fn active_live_set_version() -> Option<u32>;
 
         /// PoC-2: live list of a live-set version, in increasing order. Reads the version's whole
-        /// tree; prefer `live_set_memberships`.
+        /// tree; prefer `live_set_memberships`. `None` as there.
         fn live_set(version: u32) -> Option<Vec<DataSegmentIndex>>;
 
         /// PoC-2: the data segments at `live_indexes` of a live-set version and their proofs,
         /// each read along one path of the version's tree (AIP-3 Section 4a), in request order
-        /// (`None` for an index out of range). `None` if the version is unknown.
+        /// (`None` for an index out of range). `None` if the version is unknown or its tree is no
+        /// longer kept: the runtime keeps the items of the active version, the one before it and
+        /// newer ones, and only the root and length of older versions.
         fn live_set_memberships(
             version: u32,
             live_indexes: Vec<u64>,

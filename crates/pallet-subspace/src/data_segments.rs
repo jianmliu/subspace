@@ -14,7 +14,7 @@
 use crate::pallet::{
     BlobHits, Blobs, Config, CountingDataSegments, CurrentLiveSetVersion, DataSegments,
     DataSlotSolutionsPerVersion, Error, Event, HardExpiryQueue, HistorySlots, LiveSetAdded,
-    LiveSetChanges, LiveSetVersions, LiveWorkingTree, NextDataSegmentIndex, Pallet, SegmentHits,
+    LiveSetChanges, LiveSetVersions, LiveTreeKeptFrom, LiveWorkingTree, NextDataSegmentIndex, Pallet, SegmentHits,
     SoftExpiryAt,
 };
 #[cfg(not(feature = "std"))]
@@ -27,8 +27,9 @@ use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
 use sp_runtime::{SaturatedConversion, Saturating};
 use subspace_core_primitives::data_slots::{
-    DataSegmentStatus, LIVE_SET_LEAF_BITS, LiveSetNode, live_set_commitment,
+    DataSegmentStatus, LIVE_SET_LEAF_BITS, live_set_commitment,
 };
+use crate::live_sum_tree::LiveTreeRoot;
 use subspace_core_primitives::solutions::LiveSetProof;
 use subspace_core_primitives::hashes::Blake3Hash;
 use subspace_core_primitives::pieces::RecordCommitment;
@@ -53,17 +54,16 @@ pub struct DataSegmentInfo<BlockNumber> {
     pub blob: Option<BlobId>,
 }
 
-/// A live-set version (AIP-3 Section 4). Every version's root is kept.
+/// A live-set version (AIP-3 Section 4). Every version's root is kept; the items of its tree only
+/// while it is at or after `LiveTreeKeptFrom`.
 #[derive(Debug, Clone, Eq, PartialEq, Encode, Decode, TypeInfo, MaxEncodedLen)]
 pub struct LiveSetVersionInfo<BlockNumber> {
     /// Commitment to the live set: the root of its sum tree (AIP-3 Section 4a)
     pub root: Blake3Hash,
     /// Number of live segments
     pub len: u64,
-    /// Bands of the version's tree
-    pub tree_bands: u8,
-    /// Root node of the version's tree, from which its items are read
-    pub tree_root: LiveSetNode,
+    /// The version's tree, from which its items are read while the version is kept
+    pub tree: LiveTreeRoot,
     /// Block at which the version was created; it applies to verification `D_v` blocks later
     pub created_at: BlockNumber,
 }
@@ -155,15 +155,19 @@ impl<T: Config> Pallet<T> {
         DataSegments::<T>::get(index).map(|info| (info.commitment, info.status))
     }
 
+    /// The tree of a version, if the version is known and its items are kept.
+    fn kept_live_tree(version: u32) -> Option<LiveTreeRoot> {
+        if version < LiveTreeKeptFrom::<T>::get() {
+            return None;
+        }
+        LiveSetVersions::<T>::get(version).map(|info| info.tree)
+    }
+
     /// Live segments of a version in increasing order, read from its tree: `live_v[i]` is the
     /// `i`-th. For farmers and tests; it reads the whole tree, so prefer
-    /// [`Self::live_set_membership`].
+    /// [`Self::live_set_membership`]. `None` if the version is unknown or no longer kept.
     pub fn live_set(version: u32) -> Option<Vec<DataSegmentIndex>> {
-        let info = LiveSetVersions::<T>::get(version)?;
-        Some(crate::live_sum_tree::members::<T>(
-            info.tree_bands,
-            &info.tree_root,
-        ))
+        Some(crate::live_sum_tree::members::<T>(&Self::kept_live_tree(version)?))
     }
 
     /// The `index`-th live segment of a version and its proof, reading one path of its tree.
@@ -171,25 +175,41 @@ impl<T: Config> Pallet<T> {
         version: u32,
         index: u64,
     ) -> Option<(DataSegmentIndex, LiveSetProof)> {
-        let info = LiveSetVersions::<T>::get(version)?;
-        crate::live_sum_tree::membership::<T>(info.tree_bands, &info.tree_root, index)
+        crate::live_sum_tree::membership::<T>(&Self::kept_live_tree(version)?, index)
     }
 
     /// Memberships for many indexes of one version, reading its record once and one path per
-    /// index. `None` if the version is unknown.
+    /// index. `None` if the version is unknown or its tree is no longer kept.
     pub fn live_set_memberships(
         version: u32,
         live_indexes: &[u64],
     ) -> Option<Vec<Option<(DataSegmentIndex, LiveSetProof)>>> {
-        let info = LiveSetVersions::<T>::get(version)?;
+        let tree = Self::kept_live_tree(version)?;
         Some(
             live_indexes
                 .iter()
-                .map(|index| {
-                    crate::live_sum_tree::membership::<T>(info.tree_bands, &info.tree_root, *index)
-                })
+                .map(|index| crate::live_sum_tree::membership::<T>(&tree, *index))
                 .collect(),
         )
+    }
+
+    /// Oldest version whose tree items are kept: the one before the active version
+    /// (`LIVE_SET_TREE_VERSIONS_BEFORE_ACTIVE`), or every version while none is active.
+    pub fn live_set_tree_kept_from() -> u32 {
+        LiveTreeKeptFrom::<T>::get()
+    }
+
+    /// Advance the kept window to the active version and delete retired items of versions before
+    /// it, at most `max_deletions` (AIP-3 Section 4a).
+    pub(crate) fn prune_live_set_trees(
+        max_deletions: u32,
+    ) -> crate::live_sum_tree::UpdateStats {
+        if let Some(active) = Self::active_live_set_version() {
+            let target = active
+                .saturating_sub(crate::live_sum_tree::LIVE_SET_TREE_VERSIONS_BEFORE_ACTIVE);
+            LiveTreeKeptFrom::<T>::mutate(|kept_from| *kept_from = (*kept_from).max(target));
+        }
+        crate::live_sum_tree::prune::<T>(LiveTreeKeptFrom::<T>::get(), max_deletions)
     }
 
     /// Apply queued live-set changes, up to `max_leaves` distinct leaves (AIP-3 Section 4a).
@@ -319,16 +339,15 @@ impl<T: Config> Pallet<T> {
                 }
             });
         }
-        let (tree_bands, tree_root) = LiveWorkingTree::<T>::get();
-        let root = live_set_commitment(tree_bands, &tree_root);
-        let len = tree_root.count;
+        let tree = LiveWorkingTree::<T>::get();
+        let root = live_set_commitment(tree.bands, &tree.node);
+        let len = tree.node.count;
         LiveSetVersions::<T>::insert(
             version,
             LiveSetVersionInfo {
                 root,
                 len,
-                tree_bands,
-                tree_root,
+                tree,
                 created_at: frame_system::Pallet::<T>::block_number(),
             },
         );
