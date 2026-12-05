@@ -10,6 +10,8 @@ use subspace_core_primitives::hashes::Blake3Hash;
 use subspace_core_primitives::pieces::{Piece, PieceOffset};
 use subspace_data_segments::builder::{SEGMENT_SOURCE_BYTES, build_from_bytes};
 use subspace_data_segments::header::{DataSegmentIndex, DataSegmentMeta, RetentionPredicate};
+use subspace_core_primitives::pos::PosSeed;
+use subspace_data_segments::slots::pos_seed_data;
 use subspace_farmer_components::replacement::replace_records;
 use subspace_kzg::Kzg;
 use subspace_proof_of_space::Table;
@@ -43,8 +45,13 @@ fn main() {
     let mut generator = PosTable::generator();
     for pct in [10u16, 25, 50, 100] {
         let k = p * pct / 100;
-        let replacements: Vec<(PieceOffset, Piece)> = (0..k)
-            .map(|i| (PieceOffset::from(p - k + i), Piece::from(&pieces[usize::from(i % 256)])))
+        let replacements: Vec<(PieceOffset, Piece, PosSeed)> = (0..k)
+            .map(|i| {
+                let offset = PieceOffset::from(p - k + i);
+                let piece = Piece::from(&pieces[usize::from(i % 256)]);
+                let seed = pos_seed_data(&plotted.sector_id, offset, 1, piece.commitment());
+                (offset, piece, seed)
+            })
             .collect();
         let mut out = Vec::new();
         let t = Instant::now();

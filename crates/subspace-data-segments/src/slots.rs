@@ -1,10 +1,11 @@
 //! The `φ` split of a sector into history slots and data slots (AIP-3 Section 5).
 //!
-//! PoC rule: offsets `0 … H − 1` are history slots, with `H = ⌈φ · M⌉`, and use today's
+//! Offsets `0 … H − 1` are history slots, with `H = ⌊φ · M⌋` (AIP-3 Section 5), and use today's
 //! `derive_piece_index` with `max_pieces_in_sector = H`. Offsets `H … M − 1` are data slots.
 
-use subspace_core_primitives::hashes::blake3_hash_with_key;
-use subspace_core_primitives::pieces::{PieceIndex, PieceOffset};
+use subspace_core_primitives::hashes::{blake3_hash, blake3_hash_with_key};
+use subspace_core_primitives::pieces::{PieceIndex, PieceOffset, RecordCommitment};
+use subspace_core_primitives::pos::PosSeed;
 use subspace_core_primitives::sectors::SectorId;
 use subspace_core_primitives::segments::HistorySize;
 
@@ -23,9 +24,29 @@ pub enum SlotKind {
     Data,
 }
 
-/// Number of history slots `H = ⌈φ · M⌉`, with `φ` in thousandths.
+/// Number of history slots `H = ⌊φ · M⌋`, with `φ` in thousandths (AIP-3 Section 5).
 pub fn history_slots(max_pieces_in_sector: u16, phi_permille: u16) -> u16 {
-    ((u32::from(max_pieces_in_sector) * u32::from(phi_permille)).div_ceil(1000)) as u16
+    (u32::from(max_pieces_in_sector) * u32::from(phi_permille) / 1000) as u16
+}
+
+/// Proof-of-space seed of a data slot (AIP-3 Section 6):
+/// `blake3("autonomys-data-slot-v1" ‖ sector_id ‖ piece_offset ‖ v ‖ record_commitment)`.
+///
+/// Binding the version and record commitment stops a farmer from plotting seed-only masks once
+/// and XOR-ing any piece in at audit time. History slots keep `derive_evaluation_seed`.
+pub fn pos_seed_data(
+    sector_id: &SectorId,
+    offset: PieceOffset,
+    version: u32,
+    record_commitment: &RecordCommitment,
+) -> PosSeed {
+    let mut input = Vec::with_capacity(22 + 32 + 2 + 4 + RecordCommitment::SIZE);
+    input.extend_from_slice(b"autonomys-data-slot-v1");
+    input.extend_from_slice(sector_id.as_ref());
+    input.extend_from_slice(&u16::from(offset).to_le_bytes());
+    input.extend_from_slice(&version.to_le_bytes());
+    input.extend_from_slice(record_commitment.as_ref());
+    PosSeed::from(*blake3_hash(&input))
 }
 
 /// Kind of the slot at `offset` given `H` history slots.

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use subspace_core_primitives::ScalarBytes;
 use subspace_core_primitives::hashes::blake3_hash;
 use subspace_core_primitives::pieces::{Piece, PieceIndex, PieceOffset, Record};
+use subspace_core_primitives::pos::PosSeed;
 use subspace_core_primitives::sectors::{SBucket, SectorId};
 use subspace_erasure_coding::ErasureCoding;
 use subspace_proof_of_space::Table;
@@ -41,13 +42,17 @@ fn err(msg: impl Into<String>) -> PlottingError {
 
 /// Replace the records at the given offsets with new pieces and rewrite the sector.
 ///
+/// Each replacement carries the proof-of-space seed its record is encoded with. For AIP-3 data
+/// slots that is `pos_seed_data`, which binds the live-set version and record commitment, so that a
+/// farmer cannot plot seed-only masks once and XOR any piece in at audit time.
+///
 /// `sector` is the full sector as written by [`write_sector`] (contents map, s-buckets, record
 /// metadata, checksum). Returns the new sector metadata.
 pub fn replace_records<PosTable>(
     sector: &[u8],
     sector_metadata: &SectorMetadataChecksummed,
     sector_id: &SectorId,
-    replacements: &[(PieceOffset, Piece)],
+    replacements: &[(PieceOffset, Piece, PosSeed)],
     table_generator: &mut PosTable::Generator,
     erasure_coding: &ErasureCoding,
     sector_output: &mut Vec<u8>,
@@ -117,7 +122,7 @@ where
             .iter_record_bitfields_mut()
             .map(Some)
             .collect::<Vec<_>>();
-        for (offset, piece) in replacements {
+        for (offset, piece, pos_seed) in replacements {
             let o = usize::from(*offset);
             if o >= n {
                 return Err(err("offset out of range"));
@@ -130,7 +135,7 @@ where
             }
             records[o].copy_from_slice(piece.record().as_slice());
             record_encoding::<PosTable>(
-                &sector_id.derive_evaluation_seed(*offset),
+                pos_seed,
                 &mut records[o],
                 used,
                 table_generator,

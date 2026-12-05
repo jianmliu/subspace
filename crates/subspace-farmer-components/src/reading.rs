@@ -20,6 +20,7 @@ use std::{fmt, io};
 use subspace_core_primitives::ScalarBytes;
 use subspace_core_primitives::hashes::blake3_hash;
 use subspace_core_primitives::pieces::{Piece, PieceOffset, Record};
+use subspace_core_primitives::pos::PosSeed;
 use subspace_core_primitives::sectors::{SBucket, SectorId};
 use subspace_erasure_coding::ErasureCoding;
 use subspace_kzg::Scalar;
@@ -439,6 +440,37 @@ where
     S: ReadAtSync,
     A: ReadAtAsync,
 {
+    read_piece_with_pos_seed::<PosTable, S, A>(
+        piece_offset,
+        sector_id,
+        sector_metadata,
+        sector,
+        erasure_coding,
+        mode,
+        table_generator,
+        None,
+    )
+    .await
+}
+
+/// PoC-1 (AIP-3 Section 6): [`read_piece`] with an explicit proof-of-space seed for data slots
+/// (`pos_seed_data`). With `None`, the seed is derived from the sector and piece offset as today.
+#[allow(clippy::too_many_arguments)]
+pub async fn read_piece_with_pos_seed<PosTable, S, A>(
+    piece_offset: PieceOffset,
+    sector_id: &SectorId,
+    sector_metadata: &SectorMetadataChecksummed,
+    sector: &ReadAt<S, A>,
+    erasure_coding: &ErasureCoding,
+    mode: ReadSectorRecordChunksMode,
+    table_generator: &mut PosTable::Generator,
+    pos_seed: Option<PosSeed>,
+) -> Result<Piece, ReadingError>
+where
+    PosTable: Table,
+    S: ReadAtSync,
+    A: ReadAtAsync,
+{
     let pieces_in_sector = sector_metadata.pieces_in_sector;
 
     let sector_contents_map = {
@@ -461,7 +493,8 @@ where
         pieces_in_sector,
         &sector_metadata.s_bucket_offsets(),
         &sector_contents_map,
-        &table_generator.generate(&sector_id.derive_evaluation_seed(piece_offset)),
+        &table_generator
+            .generate(&pos_seed.unwrap_or_else(|| sector_id.derive_evaluation_seed(piece_offset))),
         sector,
         mode,
     )

@@ -10,7 +10,8 @@ use subspace_data_segments::builder::{DataSegment, build_from_commitments};
 use subspace_data_segments::header::{DataSegmentIndex, DataSegmentMeta, RetentionPredicate};
 use subspace_data_segments::live_set::{LiveSet, verify_membership};
 use subspace_data_segments::slots::{
-    EMPTY_SLOT, SlotKind, derive_data_slot, derive_history_piece, history_slots, slot_kind,
+    EMPTY_SLOT, SlotKind, derive_data_slot, derive_history_piece, history_slots, pos_seed_data,
+    slot_kind,
 };
 use subspace_data_segments::verify::{
     DataSlotCheckParams, DataSlotError, DataSlotWitness, SegmentStatus, verify_data_slot_piece,
@@ -34,6 +35,9 @@ fn phi_split_and_recent_history() {
     assert_eq!(h, 500);
     assert_eq!(history_slots(M, 250), 250);
     assert_eq!(history_slots(M, 1000), 1000);
+    // Rounded down, as AIP-3 specifies
+    assert_eq!(history_slots(20, 330), 6);
+    assert_eq!(history_slots(7, 500), 3);
     assert_eq!(slot_kind(PieceOffset::from(499), h), SlotKind::History);
     assert_eq!(slot_kind(PieceOffset::from(500), h), SlotKind::Data);
 
@@ -263,4 +267,19 @@ fn data_slot_verification() {
         }
     }
     assert!(accepted >= 1);
+}
+
+#[test]
+fn pos_seed_data_binds_version_and_commitment() {
+    let id = sector(5);
+    let o = PieceOffset::from(700);
+    let c1 = RecordCommitment::from([1u8; RecordCommitment::SIZE]);
+    let c2 = RecordCommitment::from([2u8; RecordCommitment::SIZE]);
+    let base = pos_seed_data(&id, o, 3, &c1);
+    assert_eq!(base, pos_seed_data(&id, o, 3, &c1));
+    assert_ne!(base, pos_seed_data(&id, o, 4, &c1), "version");
+    assert_ne!(base, pos_seed_data(&id, o, 3, &c2), "record commitment");
+    assert_ne!(base, pos_seed_data(&id, PieceOffset::from(701), 3, &c1), "offset");
+    assert_ne!(base, pos_seed_data(&sector(6), o, 3, &c1), "sector");
+    assert_ne!(base, id.derive_evaluation_seed(o), "differs from the history-slot seed");
 }

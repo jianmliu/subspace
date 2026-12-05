@@ -15,17 +15,21 @@ use subspace_core_primitives::pot::PotOutput;
 use subspace_data_segments::builder::{SEGMENT_SOURCE_BYTES, build_from_bytes};
 use subspace_data_segments::header::{DataSegmentIndex, DataSegmentMeta, RetentionPredicate};
 use subspace_data_segments::live_set::LiveSet;
-use subspace_data_segments::slots::{derive_data_slot, history_slots};
+use subspace_data_segments::slots::{derive_data_slot, history_slots, pos_seed_data};
 use subspace_data_segments::verify::{
     DataSlotCheckParams, DataSlotError, DataSlotWitness, SegmentStatus, verify_data_slot_piece,
 };
 use subspace_farmer_components::ReadAt;
 use subspace_farmer_components::auditing::audit_plot_sync;
-use subspace_farmer_components::reading::{ReadSectorRecordChunksMode, read_piece};
+use subspace_farmer_components::reading::{ReadSectorRecordChunksMode, read_piece_with_pos_seed};
 use subspace_farmer_components::replacement::replace_records;
 use subspace_kzg::{Kzg, Scalar};
 use subspace_proof_of_space::{Table, TableGenerator};
-use subspace_verification::{VerifySolutionParams, is_record_commitment_hash_valid, verify_solution};
+use subspace_verification::{
+    Error as VerificationError, VerifySolutionParams, is_record_commitment_hash_valid,
+    verify_solution_with_pos_seed,
+};
+use std::collections::HashMap;
 
 #[test]
 fn replace_data_slots_then_read_prove_verify() {
@@ -49,11 +53,20 @@ fn replace_data_slots_then_read_prove_verify() {
     let (data_segment, data_pieces) =
         build_from_bytes(&kzg, &ec, &random_bytes(SEGMENT_SOURCE_BYTES, 9), meta).unwrap();
     let live = LiveSet::new(1, vec![DataSegmentIndex(0)]);
-    let replacements: Vec<(PieceOffset, Piece)> = (h..P)
+    // Data slots are encoded with the version- and commitment-bound seed (AIP-3 Section 6)
+    let replacements: Vec<(PieceOffset, Piece, PosSeed)> = (h..P)
         .map(|o| {
-            let t = derive_data_slot(&sector_id, PieceOffset::from(o), 1, live.len()).unwrap();
-            (PieceOffset::from(o), Piece::from(&data_pieces[usize::from(t.position)]))
+            let offset = PieceOffset::from(o);
+            let t = derive_data_slot(&sector_id, offset, 1, live.len()).unwrap();
+            let piece = Piece::from(&data_pieces[usize::from(t.position)]);
+            let seed = pos_seed_data(&sector_id, offset, 1, piece.commitment());
+            (offset, piece, seed)
         })
+        .collect();
+    let data_seed = |o: u16| (o >= h).then(|| replacements[usize::from(o - h)].2);
+    // The prover regenerates tables from today's per-offset seed; map those to data seeds
+    let seed_map: HashMap<[u8; 32], PosSeed> = (h..P)
+        .map(|o| (*sector_id.derive_evaluation_seed(PieceOffset::from(o)), data_seed(o).unwrap()))
         .collect();
 
     let mut generator = PosTable::generator();
@@ -75,7 +88,7 @@ fn replace_data_slots_then_read_prove_verify() {
 
     // Reading: history slots return their history pieces, data slots the new pieces
     for o in 0..P {
-        let read = block_on(read_piece::<PosTable, _, _>(
+        let read = block_on(read_piece_with_pos_seed::<PosTable, _, _>(
             PieceOffset::from(o),
             &sector_id,
             &new_metadata,
@@ -83,6 +96,7 @@ fn replace_data_slots_then_read_prove_verify() {
             &ec,
             ReadSectorRecordChunksMode::ConcurrentChunks,
             &mut generator,
+            data_seed(o),
         ))
         .unwrap();
         if o < h {
@@ -144,7 +158,7 @@ fn replace_data_slots_then_read_prove_verify() {
                     &kzg,
                     &ec,
                     ReadSectorRecordChunksMode::ConcurrentChunks,
-                    |seed: &PosSeed| generator.generate_parallel(seed),
+                    |seed: &PosSeed| generator.generate_parallel(seed_map.get(&**seed).unwrap_or(seed)),
                 )
                 .unwrap();
             for solution in solutions {
@@ -153,17 +167,26 @@ fn replace_data_slots_then_read_prove_verify() {
                 if !seen.insert(o) {
                     continue;
                 }
-                verify_solution::<PosTable, _>(
-                    &solution,
-                    slot,
-                    &VerifySolutionParams {
-                        proof_of_time,
-                        solution_range: u64::MAX,
-                        piece_check_params: None,
-                    },
-                    &kzg,
-                )
-                .unwrap();
+                let verify_params = VerifySolutionParams {
+                    proof_of_time,
+                    solution_range: u64::MAX,
+                    piece_check_params: None,
+                };
+                verify_solution_with_pos_seed::<PosTable, _>(&solution, slot, &verify_params, &kzg, data_seed(o))
+                    .unwrap();
+                if o >= h {
+                    // A data-slot proof of space does not verify under today's per-offset seed,
+                    // nor under the seed of another version
+                    assert!(matches!(
+                        verify_solution_with_pos_seed::<PosTable, _>(&solution, slot, &verify_params, &kzg, None),
+                        Err(VerificationError::InvalidProofOfSpace)
+                    ));
+                    let other = pos_seed_data(&sector_id, solution.piece_offset, 2, &solution.record_commitment);
+                    assert!(matches!(
+                        verify_solution_with_pos_seed::<PosTable, _>(&solution, slot, &verify_params, &kzg, Some(other)),
+                        Err(VerificationError::InvalidProofOfSpace)
+                    ));
+                }
                 if o < h {
                     let index = plotted.piece_indexes[usize::from(o)];
                     assert!(is_record_commitment_hash_valid(

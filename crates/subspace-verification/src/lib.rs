@@ -24,6 +24,8 @@ use subspace_core_primitives::hashes::blake3_254_hash_to_scalar;
 use subspace_core_primitives::hashes::{Blake3Hash, blake3_hash_list, blake3_hash_with_key};
 #[cfg(feature = "kzg")]
 use subspace_core_primitives::pieces::{PieceArray, Record, RecordWitness};
+#[cfg(feature = "kzg")]
+use subspace_core_primitives::pos::PosSeed;
 use subspace_core_primitives::pot::PotOutput;
 #[cfg(feature = "kzg")]
 use subspace_core_primitives::sectors::SectorId;
@@ -219,6 +221,23 @@ pub fn verify_solution<'a, PosTable, RewardAddress>(
 where
     PosTable: Table,
 {
+    verify_solution_with_pos_seed::<PosTable, RewardAddress>(solution, slot, params, kzg, None)
+}
+
+/// PoC-1 (AIP-3 Section 6): [`verify_solution`] with an explicit proof-of-space seed, for data
+/// slots whose seed binds the live-set version and record commitment (`pos_seed_data`). With
+/// `None`, the seed is derived from the sector and piece offset as today.
+#[cfg(feature = "kzg")]
+pub fn verify_solution_with_pos_seed<'a, PosTable, RewardAddress>(
+    solution: &'a Solution<RewardAddress>,
+    slot: SlotNumber,
+    params: &'a VerifySolutionParams,
+    kzg: &'a Kzg,
+    pos_seed: Option<PosSeed>,
+) -> Result<SolutionRange, Error>
+where
+    PosTable: Table,
+{
     use subspace_core_primitives::solutions::SolutionPotVerifier;
 
     let VerifySolutionParams {
@@ -240,7 +259,7 @@ where
 
     // Check that proof of space is valid
     if !<PosTable as SolutionPotVerifier>::is_proof_valid(
-        &sector_id.derive_evaluation_seed(solution.piece_offset),
+        &pos_seed.unwrap_or_else(|| sector_id.derive_evaluation_seed(solution.piece_offset)),
         s_bucket_audit_index.into(),
         &solution.proof_of_space,
     ) {
