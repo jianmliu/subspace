@@ -1,0 +1,26 @@
+
+== 1. Live-set sum tree: size and proofs (data_index space incl. two years of expired writes)
+                     today: live      554,189, index space    1,356,688, depth 13, proof of live_v[i] 560 B, tree    0.4 MiB
+                      100x: live   55,418,933, index space   86,284,275, depth 19, proof of live_v[i] 800 B, tree   25.7 MiB
+
+== 2. Rebuilding the live-set root each era vs. updating it
+                     today: rebuild over the live list     0.6 s of hashing in one block; incremental: only changed leaves
+                      100x: rebuild over the live list    55.4 s of hashing in one block; incremental: only changed leaves
+
+== 3. Changes per era, and per block when spread over the era
+                     today: hard-expiry cap      55,419/era, additions       154/era ->       28 segment changes per block at the cap
+                      100x: hard-expiry cap   5,541,893/era, additions     5,919/era ->    2,752 segment changes per block at the cap
+
+== 4. Cost per block of B_LIVE leaf updates (simulated: distinct nodes and storage items touched)
+                     today: 512 leaf updates -> 2,413 hashes ( 2.4 ms), 292 storage items written; capacity 1,032,192 leaf updates per era = 186.25% of live segments if every change is a separate leaf
+                      100x: 512 leaf updates -> 5,374 hashes ( 5.4 ms), 1,022 storage items written; capacity 1,032,192 leaf updates per era =  1.86% of live segments if every change is a separate leaf
+
+== 5. Blobs awaiting Recoverable: per-segment counters kept only until then
+                     today,  1 days to Recoverable:       1,099 segments with counters,      0.0 MiB at 16 B each (vs      8.5 MiB for every live segment)
+                     today, 55 days to Recoverable:      60,462 segments with counters,      0.9 MiB at 16 B each (vs      8.5 MiB for every live segment)
+                      100x,  1 days to Recoverable:      42,281 segments with counters,      0.6 MiB at 16 B each (vs    845.6 MiB for every live segment)
+                      100x, 55 days to Recoverable:   2,325,471 segments with counters,     35.5 MiB at 16 B each (vs    845.6 MiB for every live segment)
+
+== 6. Demotion checks: every Live blob each era vs. threshold queues
+                     today: scan of all blobs     69,274/era (    34/block); queued: O(log) per hit, plus one check per blob whose threshold is crossed
+                      100x: scan of all blobs  6,927,367/era (  3436/block); queued: O(log) per hit, plus one check per blob whose threshold is crossed

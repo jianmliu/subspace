@@ -95,7 +95,7 @@ Code: crate `crates/subspace-data-segments` and module `crates/subspace-farmer-c
 - **Goal:** run the data segment lifecycle end to end on a single-node development chain, and measure block import and vote verification with data slots.
 - **Scope:**
   - blob extrinsics (AIP-6 Section 2), with `Live` set by sudo in place of attestation;
-  - data segment status, live-set versions and roots, the rate limiter, and the grace period in `pallet-subspace`;
+  - data segment status per blob, live-set versions as a copy-on-write sum tree with queued changes under `B_live`, the rate limiter, and the grace period in `pallet-subspace`, with the storage-write cost per block benchmarked (AIP-3 Section 4a);
   - `Solution` carrying the data-slot witness (about 660 bytes);
   - data-slot checks in block import and for votes;
   - farmer plotting with the `φ` split, per-slot versions, empty slots, and refills of dead slots;

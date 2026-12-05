@@ -216,6 +216,21 @@ Each bound is evaluated in the `no_std` runtime by an exact integer/fixed-point 
 - **Empty slots.** If the fetch fails, the slot stays **empty**: to preserve the fixed per-offset layout of `SectorContentsMap` (`Record::NUM_S_BUCKETS` s-buckets across all `pieces_in_sector` offsets so later record replacement and s-bucket chunk offsets never shift), the farmer skips Table encoding for that offset, writes zero-filled dummy chunks, and records a sentinel version `v = EMPTY` (`u32::MAX`) in `RecordMetadata`. Solutions from `EMPTY` offsets are never generated (and are invalid on chain), so the slot cannot win until the farmer refills it at a later version (AIP-3, Section 6). The slot is not refilled from another segment, because a choice of replacement would let farmers grind which data they replicate.
 - **Bounded loss.** A farmer loses only the empty slots' share of the sector's value, until it refills them (AIP-3, Section 6).
 
+#### 5.7 Runtime work
+
+The tests of 5.4 and 5.5 are stated per era over every `Live` blob. At 100 times today's space that is about 7 million blobs an era. The runtime instead does work only when evidence arrives or a threshold is crossed, and gets the same outcomes as the per-era scan ([`aip-3-analysis/runtime_work`](./aip-3-analysis/runtime_work/)).
+
+- **Per-segment counters only until `Recoverable`.** Ticket and hit counters per segment are kept while a blob is `Live` and not yet `Recoverable`, and then deleted; the blob keeps its totals. Consensus solutions on segments of `Recoverable` blobs update no per-segment counter. The counters then cover the writes of the last weeks, not the whole live set: about 2.3 million segments, 36 MiB, at 5 TiB a day of writes and 55 days to `Recoverable`, against 850 MiB for every live segment at 100 times.
+- **One number decides each per-segment rule.** All segments of a blob share the same expectation, `μ / n_b`, and a Poisson confidence bound is monotone in the count. So "every segment passes" is the test on the segment with the fewest tickets, and "some segment fails" is the test on the segment with the fewest hits. Each blob keeps a histogram of its segments' counts, capped at `2 E_P`, so the minimum is updated in `O(1)` per ticket or hit.
+- **Promotion only after new tickets.** Without new tickets, the lower bounds of `ρ_b`, `ρ_j` and `R̄_b` can only fall, because their expectations keep growing. At each era boundary the runtime therefore tests only blobs that received tickets during the era, once each, as the full scan would have. These are at most the number of tickets in the era.
+- **Demotion by thresholds, not scans.**
+  - For fixed counts, the upper bound of `ρ_b` falls below `ρ_D` exactly when `μ_hits(b)` exceeds a threshold, and the same holds for the segment with the fewest hits against `ρ_D,seg`. Write `μ_hits(b) = n_b × S(v_b)`, where `S(v)` is the sum of `1 / |live_{v_s}|` over consensus data-slot solutions with `v_s ≥ v`, kept in a second Fenwick tree beside that of 5.4.2. `S(v)` only grows, so both thresholds are reached when `S(v_b)` passes a value `T_b` computed from the blob's counts.
+  - Blobs are kept in one priority queue per entry version, keyed by `T_b`, and re-keyed in `O(log)` when they receive a hit. At each era boundary the runtime reads `S(v)` for each version that still has queued blobs, from the Fenwick tree, and pops the blobs whose `T_b` it has passed. A popped blob before `T_min` waits until `T_min`.
+  - Versions with queued blobs are the eras since the oldest blob not yet `Recoverable`: a few hundred at most.
+  - A blob that becomes `Recoverable` or `Dropped`, or is demoted, leaves the queue.
+- **Same outcomes as the scan.** A blob is promoted or demoted at the first era boundary at which the scan would have done so, with the counts and expectations of that boundary. Tests are no more frequent than once per era per blob, so the error rates measured in [`plotted_stats`](./aip-6-analysis/plotted_stats/) still apply.
+- **Deadlines are queued.** `T_open` and `T_live` deadlines, promotions and demotions are processed at up to `B_test` blobs per block from the era boundary, each taking effect as of that boundary. Demotions then enter AIP-3's queue of live-set changes (AIP-3, Section 4a).
+
 ### 6. Quota and congestion price
 
 - **Why a quota.** Writing needs plotting. At replication `ρ`, one TiB of source data needs `e(ρ) = 2ρ × 2^40 / 1,015,808` record encodings: about 1.08 million source records, doubled by parity, times `ρ`. That is about 54 million at `ρ` = 25.
@@ -293,6 +308,7 @@ A blob pays, at `open_blob`:
 | `Q` step limit | ±12.5% per era | about ×2.3 a day |
 | `Q_min` | 0.05 TiB of source data per day, as a per-era share | governance parameter; the only fixed part of the quota |
 | `ρ` for `e(ρ)` | 25 | the replication target of AIP-3 |
+| `B_test` | 1,024 blobs per block | promotions, demotions and deadlines processed per block from the era boundary |
 | `b_fp` (fraud-proof reward) | 10% of the forfeited storage escrow | paid to the first valid `prove_inconsistent` per segment |
 
 ## Rationale
@@ -345,7 +361,8 @@ A blob pays, at `open_blob`:
 | Sampling (stage 2, AIP-7) | about 48.6 KiB per segment per sampling node: about 400 MiB per TiB of source data |
 | Data Domain (stage 1) | `r` replicas until `Recoverable`, at operators' prices; value-bearing blobs in stage 2 keep custody until `Recoverable` by choice |
 | Farmers | fetching and encoding pieces for data slots (AIP-3 record replacement); bounded fetch time |
-| Runtime state | per blob: status, hit counters per segment, quota accounting; per era: counts of all and of fresh-sector solutions over the last `K_R` eras, and `Q_e` |
+| Runtime state | per blob: status, totals, histograms of segment counts, quota accounting; per segment, only until `Recoverable`: ticket and hit counters; per entry version: a priority queue of demotion thresholds; per era: counts of all and of fresh-sector solutions over the last `K_R` eras, and `Q_e` |
+| Runtime work | `O(1)` per ticket and per hit, `O(log)` to re-key a blob, and at each era boundary one test per blob with new tickets and one per crossed threshold, at up to `B_test` per block; nothing proportional to the number of `Live` blobs |
 
 ## Reference implementation (plan)
 
@@ -411,4 +428,5 @@ A blob pays, at `open_blob`:
   - 复制费 E 再乘以按 EIP-1559 方式调整的系数 μ；无论 Q 和 μ 是多少，超出 AIP-3 剩余容量的写入都会被拒绝（现在约 64 TiB，按峰值空间约 5.6 PiB）；
   - 抬高实测速率需要真的绘图，压低速率需要放弃新扇区的奖励，所以都难以操纵。
 - **费用**：存储押金 P（Dropped 时全额退还，但因段承诺不一致被丢弃时没收；Demoted 时没收）、复制费 μ·E、段承诺占用的区块空间，一期另加 Data Domain 租约；读取由读者在链下按 piece 付费。
+- **运行时工作（第 5.7 节）**：按段计数只保留到 Recoverable；同一 blob 的各段期望相同、置信界随计数单调，所以“每段都通过”只需看票最少的段，“有段不通过”只需看命中最少的段；没有新票就不可能升级，所以每个 era 只测收到新票的 blob；降级改为按入集版本分组的阈值优先队列，命中时 `O(log)` 更新，era 边界弹出越过阈值的 blob；结果与逐个扫描完全相同，处理按 `B_test` 分摊到 era 开头的若干块。
 - **待定**：比 solution 命中更快的可恢复性审计（缩短保管时间）；farmer 流失和同一 farmer 持有多个 piece 的相关性；β、K_R 和 μ 的校准（估计量已用主网历史 solution 抽样检验，精确检验留给 PoC-2）；链下读取服务协议；小数据打包。
