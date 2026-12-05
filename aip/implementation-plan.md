@@ -4,7 +4,7 @@
 |---|---|
 | **Covers** | AIP-2 to AIP-7 (draft numbers); see the [series overview](./aip-series-overview.md) |
 | **Author** | Jianming Liu |
-| **Status** | Draft, 2026-12-05. PoC-1, its follow-ups, and the AIP-6 estimator check done; PoC-2 live-set sum tree measured (Section 5.1) and lifecycle on a development chain done on the earlier live set (Section 5.2); storage tickets next |
+| **Status** | Draft, 2026-12-05. PoC-1, its follow-ups, and the AIP-6 estimator check done; PoC-2 live-set sum tree measured (Section 5.1); lifecycle on a development chain done on the earlier live set (Section 5.2) and again on the sum tree with the review fixes (Section 5.3); storage tickets next |
 
 ## 1. Purpose
 
@@ -218,6 +218,41 @@ A second blob (version 3) then showed the last step: **dead slots refilled with 
    - The PoC changes `Solution`, `LiveSetProof`, `DataSlotWitness` and the `SubspaceApi` (now with `live_set_memberships`, `live_set_version_info` and `data_segment_count`) without version bumps or migrations, and `spec_version` is unchanged: every PoC chain needs a fresh genesis.
    - `poc2-dev-params` changes no runtime identifier, and Cargo feature unification can switch it on for the node through `subspace-poc2-tools/poc2-dev-params`. Its 20-block era is also the solution-range adjustment interval and what `chain_constants` reports as the era duration.
 
+### 5.3 Rerun on the sum tree, with the stage 3 review fixes
+
+The lifecycle was run again on the sum-tree live set (Section 5.1) with the review fixes, the runtime in wasm: commit `0dae1eccf`, release, `poc2-dev-params`, same platform and setup as Section 5.2 (`H` = 500, 2 sectors, one-segment blobs). The syncing node ran from the start, so every block reached it live. Raw data: [`poc2-results/run2-sum-tree/`](./poc2-results/run2-sum-tree/).
+
+| Block | Time | Step |
+|---|---|---|
+| #28 | 42 s | blob written: **Pending** |
+| #29 | 43 s | **Live** |
+| #30 | 44 s | version 1 sealed, listing the segment |
+| #39 | 60 s | version 1 active; the farmer saves its checked list (`poc2-live-sets/1.bin`) and refills its 1,000 data slots |
+| #52 | 167 s | first data-slot hit |
+| #124 | 393 s | **Plotted** after 36 hits |
+| #125 | 396 s | **SoftExpired** (release) |
+| #140 | 435 s | **HardExpired** |
+| #141 | 440 s | version 2 sealed, empty |
+| #150 | 476 s | version 2 active |
+
+A second blob (version 3, from #164) then had its pieces refilled into all 1,000 dead slots. The farmer pruned its kept list of version 1, which no slot used any more, and kept versions 2 and 3: the node's own window.
+
+| What | First run (Section 5.2) | Rerun |
+|---|---|---|
+| Lifecycle, write to the next version active | 844 s | 476 s |
+| Refill of 500 data slots while farming | 235–267 s (0.47–0.53 s per record) | 89–100 s (**0.18–0.20 s per record**) |
+| Import median, history / data-slot blocks | 78.8 / 67.2 ms (74 / 46 blocks) | 64.5 / 64.2 ms (250 / 150 blocks, none skipped) |
+| Import minus verifier, history / data-slot blocks (median) | 2.62 / 2.56 ms | 2.32 / 2.40 ms |
+| Solutions reaching the node after their slot | 115 | 30 (over 434 blocks) |
+| Solutions rejected | 2 history pieces at data-slot offsets, 2 for a hard-expired segment | 3 for a hard-expired segment |
+
+- **The sum tree changes nothing a farmer or verifier pays.** Data-slot and history-slot blocks import in the same time, as in the first run but with three times the data-slot samples.
+- **Refill is about 2.5 times faster.** The review moved data-piece reads and KZG checks off the async executor (32 pieces at a time, checks on the rayon pool). On the same machine with the same work, that is the only change between the runs that touches refill, so the earlier 0.5 s came mostly from those checks running inline on the executor, not from encoding. (PoC-1's isolated 0.31 s per record was measured on a different machine, 4 vCPU, and is not directly comparable.) Fewer late solutions are consistent with the same cause.
+- **Live-set work in `on_initialize`, in wasm, is small at this scale.** Blocks that apply a status change or seal a version (#29, #30, #125, #140, #141, #163, #164) show import minus verifier of 2.3–2.5 ms, except the first seal at 13.7 ms, within the 13–15 ms that unrelated blocks also show. The node logged no block whose execution exceeded its weight-based reference time. One segment means a handful of leaf updates; the `B_live` worst case still needs the runtime benchmarks in wasm.
+- **`add_records` could not be isolated.** In its two blocks (#27, #161) the total import time was normal (65.8 and 65.3 ms), but the verifier took 0.6–0.8 ms and `import_block` about 65 ms, against about 62 and 2.4 ms in other blocks. The cost of the on-chain segment commitment (charged a flat 20 ms) needs a direct benchmark of the host function.
+- **The hard-expiry rejections** came 1.6, 2.1 and 6.9 s after #140 was imported: within one cycle of the farmer's status refresh, which sleeps 6 s after its own RPC work.
+- Still open after the rerun: the re-review's farmer items (cluster chunk total, kept files deleted when the node lags, a data-segment bound that only grows), the runtime queues left unbounded (`HardExpiryQueue`, `SoftExpiryAt`, the version loop in `expected_blob_hits`), and storage tickets with `Recoverable`.
+
 ## 6. AIP-6 estimator check (done)
 
 - **Question:** AIP-6 sets its write quota from a plotting rate it measures on chain. Does the estimate follow real plotting?
@@ -256,7 +291,7 @@ After PoC-1 (done) and PoC-2 have produced data. The AIP drafts are edited in th
   - 测量结果回填到 AIP 的成本表，并注明平台。
 - **六个 PoC**：
   - PoC-1：AIP-3/6 核心（库级），已完成；
-  - PoC-2：开发链上的数据段完整生命周期已跑通（第 5.2 节，用的是求和树之前的 live list）：写入 → Pending → Live → 激活 → 数据槽出块 → Plotted → 释放 → 软过期 → 硬过期 → 死槽重填。数据槽的解校验开销与历史槽相同（多出的 witness 检查只有几微秒），区块导入耗时不受影响；重填在 farmer 同时出块时约 0.5 秒/记录。H 必须在创世时确定或与扇区绑定。已改用求和树（第 5.1 节），farmer 与工具正在移植；下一步：storage ticket 与 Recoverable；
+  - PoC-2：开发链上的数据段完整生命周期已跑通（第 5.2 节，用的是求和树之前的 live list）：写入 → Pending → Live → 激活 → 数据槽出块 → Plotted → 释放 → 软过期 → 硬过期 → 死槽重填。数据槽的解校验开销与历史槽相同（多出的 witness 检查只有几微秒），区块导入耗时不受影响；重填在 farmer 同时出块时约 0.5 秒/记录。H 必须在创世时确定或与扇区绑定。改用求和树（第 5.1 节）并修复审查问题后重跑（第 5.3 节）：生命周期 476 秒跑完，数据槽与历史槽区块导入耗时相同（中位数 64.2 / 64.5 ms），重填降到 0.18–0.20 秒/记录，wasm 中 on_initialize 的 live set 工作在此规模下可忽略；add_records 的成本仍需单独 benchmark。下一步：storage ticket 与 Recoverable；
   - PoC-3：用 drand 加比特币锚点替换 PoT，先做影子模式，再做替换分支；**影子模式已完成**：真实数据验证了 Δ = 4 h 和 S 的取值，并据此在 AIP-2 中加入锚点确认数 k = 3、slot 从激活时刻起算；
   - PoC-4：AIP-7 抽样；
   - PoC-5：最小版 Data Domain；
