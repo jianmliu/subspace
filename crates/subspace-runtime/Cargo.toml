@@ -25,6 +25,7 @@ frame-system.workspace = true
 frame-system-benchmarking = { workspace = true, optional = true }
 frame-system-rpc-runtime-api.workspace = true
 pallet-balances.workspace = true
+pallet-bitcoin-timestamps.workspace = true
 pallet-collective.workspace = true
 pallet-democracy.workspace = true
 pallet-domains.workspace = true
@@ -88,6 +89,7 @@ std = [
     "frame-system-benchmarking?/std",
     "frame-system-rpc-runtime-api/std",
     "pallet-balances/std",
+    "pallet-bitcoin-timestamps/std",
     "pallet-collective/std",
     "pallet-democracy/std",
     "pallet-domains/std",

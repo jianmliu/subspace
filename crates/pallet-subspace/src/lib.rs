@@ -13,9 +13,9 @@ mod mock;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-mod tests_poc2;
-#[cfg(test)]
 mod tests_live_sum_tree;
+#[cfg(test)]
+mod tests_poc2;
 
 #[cfg(feature = "runtime-benchmarks")]
 mod benchmarking;
@@ -23,8 +23,8 @@ mod benchmarking;
 // PoC-2: data segments, live-set versions and the φ split (AIP-3, AIP-6)
 pub mod data_segments;
 // PoC-2: the live-set sum tree of AIP-3 Section 4a
-pub mod live_sum_tree;
 pub mod extensions;
+pub mod live_sum_tree;
 pub mod weights;
 
 use crate::extensions::weights::WeightInfo as ExtensionWeightInfo;
@@ -555,6 +555,10 @@ pub mod pallet {
     /// Slot at which current era started.
     #[pallet::storage]
     pub(super) type EraStartSlot<T> = StorageValue<_, Slot>;
+
+    /// Hash of the latest archived segment header, for Bitcoin timestamps (AIP-2 Section 6).
+    #[pallet::storage]
+    pub(super) type LatestSegmentHeaderHash<T> = StorageValue<_, Blake3Hash>;
 
     /// Mapping from segment index to corresponding segment commitment of contained records.
     #[pallet::storage]
@@ -1145,6 +1149,11 @@ pub mod pallet {
 }
 
 impl<T: Config> Pallet<T> {
+    /// Hash of the latest archived segment header, if any.
+    pub fn latest_segment_header_hash() -> Option<subspace_core_primitives::hashes::Blake3Hash> {
+        LatestSegmentHeaderHash::<T>::get()
+    }
+
     /// Total number of pieces in the blockchain
     pub fn history_size() -> HistorySize {
         // Chain starts with one segment plotted, even if it is not recorded in the runtime yet
@@ -1489,6 +1498,9 @@ impl<T: Config> Pallet<T> {
             "Segment headers must be updated only once in the block"
         );
 
+        if let Some(latest) = segment_headers.last() {
+            LatestSegmentHeaderHash::<T>::put(latest.hash());
+        }
         for segment_header in segment_headers {
             SegmentCommitment::<T>::insert(
                 segment_header.segment_index(),
