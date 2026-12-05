@@ -92,7 +92,7 @@ fn disputes() {
     let true_beta = rec.evaluate(&d.alphas[0]);
     let proof = rec.open(&setup, &d.alphas[0]);
     assert!(dispute_d1(
-        &setup,
+        &setup.verifier(),
         &checked,
         &d.alphas[0],
         0,
@@ -103,7 +103,7 @@ fn disputes() {
     let (p_ok, _) = encapsulate(&setup, &id, &rec, &d.alphas, &randomness(2));
     let checked_ok = check_published(&p_ok, 2).unwrap();
     assert!(!dispute_d1(
-        &setup,
+        &setup.verifier(),
         &checked_ok,
         &d.alphas[0],
         0,
@@ -111,7 +111,7 @@ fn disputes() {
         &proof
     ));
     assert!(!dispute_d1(
-        &setup,
+        &setup.verifier(),
         &checked,
         &d.alphas[0],
         0,
@@ -133,7 +133,14 @@ fn disputes() {
     let (k, proofs) = decapsulate(&setup, &id, &rec, &d.alphas, &checked2.cts);
     assert!(!answer_ok(&p2.key_hash, &k));
     assert_eq!(
-        dispute_d2(&setup, &id, &checked2, &d.alphas, &p2.key_hash, &proofs),
+        dispute_d2(
+            &setup.verifier(),
+            &id,
+            &checked2,
+            &d.alphas,
+            &p2.key_hash,
+            &proofs
+        ),
         D2::ChallengerFault
     );
 
@@ -143,7 +150,14 @@ fn disputes() {
     let checked3 = check_published(&p3, 2).unwrap();
     let (_, proofs3) = decapsulate(&setup, &id, &rec, &d.alphas, &checked3.cts);
     assert_eq!(
-        dispute_d2(&setup, &id, &checked3, &d.alphas, &p3.key_hash, &proofs3),
+        dispute_d2(
+            &setup.verifier(),
+            &id,
+            &checked3,
+            &d.alphas,
+            &p3.key_hash,
+            &proofs3
+        ),
         D2::ChallengerFault
     );
 
@@ -151,7 +165,7 @@ fn disputes() {
     let (_, proofs_ok) = decapsulate(&setup, &id, &rec, &d.alphas, &checked_ok.cts);
     assert_eq!(
         dispute_d2(
-            &setup,
+            &setup.verifier(),
             &id,
             &checked_ok,
             &d.alphas,
@@ -165,7 +179,14 @@ fn disputes() {
     let mut bad = proofs_ok.clone();
     bad[1] = bad[1].add(&G1_GENERATOR);
     assert_eq!(
-        dispute_d2(&setup, &id, &checked_ok, &d.alphas, &p_ok.key_hash, &bad),
+        dispute_d2(
+            &setup.verifier(),
+            &id,
+            &checked_ok,
+            &d.alphas,
+            &p_ok.key_hash,
+            &bad
+        ),
         D2::Rejected
     );
 }
@@ -233,29 +254,56 @@ fn publish_challenge() {
     // the barycentric evaluation equals the coefficient-form evaluation
     let z = Fr::from_u64(987_654_321);
     assert!(
-        publish::evaluate_barycentric(&setup, &rec.values, &z)
+        publish::evaluate_barycentric(&rec.values, &z)
             .unwrap()
             .equals(&rec.evaluate(&z))
     );
     let (y, proof) = publish::answer(&setup, &rec);
     assert_eq!(
-        publish::verify(&setup, &rec.commitment_bytes(), &data, &y, &proof),
+        publish::verify(
+            &setup.verifier(),
+            &rec.commitment_bytes(),
+            &data,
+            &y,
+            &proof
+        ),
         Ok(())
     );
     // one wrong scalar: the point moves and the value no longer matches the opening
     let mut wrong = data.clone();
     wrong[100][31] ^= 1;
-    assert!(publish::verify(&setup, &rec.commitment_bytes(), &wrong, &y, &proof).is_err());
+    assert!(
+        publish::verify(
+            &setup.verifier(),
+            &rec.commitment_bytes(),
+            &wrong,
+            &y,
+            &proof
+        )
+        .is_err()
+    );
     // a forger that recomputes y for its wrong data still lacks the opening
     let wrong_vals: Vec<Fr> = wrong.iter().map(|b| curve::fr_decode(b).unwrap()).collect();
     let z2 = publish::point(&rec.commitment_bytes(), &wrong);
-    let y2 = publish::evaluate_barycentric(&setup, &wrong_vals, &z2).unwrap();
+    let y2 = publish::evaluate_barycentric(&wrong_vals, &z2).unwrap();
     assert_eq!(
-        publish::verify(&setup, &rec.commitment_bytes(), &wrong, &y2, &proof),
+        publish::verify(
+            &setup.verifier(),
+            &rec.commitment_bytes(),
+            &wrong,
+            &y2,
+            &proof
+        ),
         Err(publish::PublishError::BadOpening)
     );
     assert_eq!(
-        publish::verify(&setup, &rec.commitment_bytes(), &data[..10], &y, &proof),
+        publish::verify(
+            &setup.verifier(),
+            &rec.commitment_bytes(),
+            &data[..10],
+            &y,
+            &proof
+        ),
         Err(publish::PublishError::Length)
     );
     let _ = G1_GENERATOR.mul(&y);

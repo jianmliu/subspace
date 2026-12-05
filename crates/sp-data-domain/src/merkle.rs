@@ -1,6 +1,8 @@
 //! The registry's root over an object's record commitments (PoC-5 design, Section 4.2): a
 //! binary BLAKE3 tree with domain-separated leaves and nodes; an odd node is carried up.
 
+use alloc::vec::Vec;
+
 fn leaf(commitment: &[u8; 48]) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
     h.update(&[0]);

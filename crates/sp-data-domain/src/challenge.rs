@@ -2,11 +2,19 @@
 //! decapsulation, the answer check, and the disputes D1 and D2.
 
 use crate::curve::{self, Fr, GT_BYTES};
-use crate::{Record, Setup, check_opening};
-use kzg::{Fr as _, G1, G1Mul, G2, G2Mul};
-use rust_kzg_blst::consts::{G1_GENERATOR, G2_GENERATOR};
+#[cfg(feature = "std")]
+use crate::{Record, Setup};
+use crate::{Verifier, check_opening};
+use alloc::vec::Vec;
+use alloc::{format, vec};
+use kzg::Fr as _;
 use rust_kzg_blst::types::g1::FsG1;
 use rust_kzg_blst::types::g2::FsG2;
+#[cfg(feature = "std")]
+use {
+    kzg::{G1, G1Mul, G2, G2Mul},
+    rust_kzg_blst::consts::{G1_GENERATOR, G2_GENERATOR},
+};
 
 /// The scheme identifier.
 pub const SCHEME_ID: &str = "aigg:storage:kzg-we-challenge:v1";
@@ -143,6 +151,7 @@ pub fn key_hash(k: &[u8; 32]) -> [u8; 32] {
 /// Challenger: computes `β_j = f(α_j)` from the record it holds and encapsulates a key to the
 /// constraints. `randomness[j]` (64 bytes each, from a CSPRNG) gives `r_j`. Returns what to
 /// publish and the key `k`, which the challenger keeps.
+#[cfg(feature = "std")]
 pub fn encapsulate(
     setup: &Setup,
     challenge_id: &[u8; 32],
@@ -219,6 +228,7 @@ pub fn check_published(p: &Published, width: usize) -> Result<Checked, Malformed
 
 /// Replica: opens the record at each `α_j` and decapsulates. Returns the key and the openings
 /// (kept for a dispute D2 if the key does not match).
+#[cfg(feature = "std")]
 pub fn decapsulate(
     setup: &Setup,
     challenge_id: &[u8; 32],
@@ -242,7 +252,7 @@ pub fn answer_ok(published_key_hash: &[u8; 32], answer: &[u8; 32]) -> bool {
 
 /// D1: the respondent shows `f(α_j) = β' ≠ β_j`. Upheld means `ChallengerFault`.
 pub fn dispute_d1(
-    setup: &Setup,
+    verifier: &Verifier,
     checked: &Checked,
     alpha: &Fr,
     j: usize,
@@ -250,7 +260,7 @@ pub fn dispute_d1(
     proof: &FsG1,
 ) -> bool {
     !beta_prime.equals(&checked.betas[j])
-        && check_opening(setup, &checked.com, alpha, beta_prime, proof)
+        && check_opening(verifier, &checked.com, alpha, beta_prime, proof)
 }
 
 /// Outcome of D2.
@@ -266,7 +276,7 @@ pub enum D2 {
 
 /// D2: the respondent submits openings at every `α_j` for the published `β_j`.
 pub fn dispute_d2(
-    setup: &Setup,
+    verifier: &Verifier,
     challenge_id: &[u8; 32],
     checked: &Checked,
     alphas: &[Fr],
@@ -277,7 +287,7 @@ pub fn dispute_d2(
         return D2::Rejected;
     }
     for ((alpha, beta), proof) in alphas.iter().zip(&checked.betas).zip(proofs) {
-        if !check_opening(setup, &checked.com, alpha, beta, proof) {
+        if !check_opening(verifier, &checked.com, alpha, beta, proof) {
             return D2::Rejected;
         }
     }

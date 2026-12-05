@@ -276,6 +276,11 @@ fn bonds_exit_and_withdraw() {
             Error::<Test>::OperatorHoldsReplicas
         );
         assert_ok!(DataDomain::release(RuntimeOrigin::signed(10), o));
+        assert_noop!(
+            DataDomain::withdraw(RuntimeOrigin::signed(1)),
+            Error::<Test>::ExitDelayNotPassed
+        );
+        System::set_block_number(System::block_number() + 20);
         let b = Balances::free_balance(1);
         assert_ok!(DataDomain::withdraw(RuntimeOrigin::signed(1)));
         assert_eq!(Balances::free_balance(1), b + 5_000);

@@ -9166,6 +9166,7 @@ dependencies = [
  "blake3",
  "frame-support",
  "frame-system",
+ "kzg",
  "pallet-balances",
  "parity-scale-codec",
  "scale-info",

@@ -23,11 +23,14 @@
 
 extern crate alloc;
 
+pub mod challenges;
 pub mod merkle;
 #[cfg(test)]
 mod mock;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_challenges;
 
 pub use pallet::*;
 
@@ -106,6 +109,8 @@ pub mod pallet {
         pub status: OperatorStatus<BlockNumberFor<T>>,
         /// Replicas currently held (`Pending` or `Live` objects).
         pub replicas_held: u32,
+        /// Bytes of the objects it holds replicas of (protocol audits by volume).
+        pub held_bytes: u64,
     }
 
     impl<T: Config> StorageOperator<T> {
@@ -183,8 +188,12 @@ pub mod pallet {
         DecodeWithMemTracking,
     )]
     pub enum ReplicaState {
+        /// Assigned; no receipt yet.
         Assigned,
+        /// Receipt submitted; waiting for its first passed challenge (ingestion or repair).
         Received,
+        /// Serving: counted for the lease and audited.
+        Live,
     }
 
     #[derive(
@@ -206,6 +215,10 @@ pub mod pallet {
         /// Price per MiB per era, fixed at assignment.
         pub price: Balance,
         pub state: ReplicaState,
+        /// Failed challenges so far.
+        pub strikes: u8,
+        /// The exiting operator whose replica this one replaces once `Live`.
+        pub replaces: Option<OperatorId>,
     }
 
     #[derive(
@@ -267,6 +280,53 @@ pub mod pallet {
         /// Draws before assignment gives up.
         #[pallet::constant]
         type MaxAssignmentAttempts: Get<u32>;
+
+        // ---- Step 3: challenges (AIP-4 Sections 5, 5a, 6) ----
+        /// Whether a replica must pass a challenge before it serves (AIP-4 Section 4).
+        type IngestionChallenges: Get<bool>;
+        /// `B_ch`, the challenger's bond.
+        #[pallet::constant]
+        type ChallengeBond: Get<BalanceOf<Self>>;
+        /// `C_ans`, paid by the challenger to a replica that answers (permissionless and
+        /// ingestion challenges).
+        #[pallet::constant]
+        type AnswerCompensation: Get<BalanceOf<Self>>;
+        /// `G_resp`, paid from a faulty challenger's bond to the replica.
+        #[pallet::constant]
+        type FaultCompensation: Get<BalanceOf<Self>>;
+        /// `Δ_beacon`: blocks from commit to the beacon block.
+        #[pallet::constant]
+        type BeaconDelay: Get<BlockNumberFor<Self>>;
+        /// `W_publish`: blocks after the beacon block to publish (well under 250, so the beacon
+        /// block's hash is still known).
+        #[pallet::constant]
+        type PublishWindow: Get<BlockNumberFor<Self>>;
+        /// `T_answer`: blocks after publication to answer or dispute.
+        #[pallet::constant]
+        type AnswerWindow: Get<BlockNumberFor<Self>>;
+        /// `s`, slashed per failed challenge, in thousandths of the reservation.
+        #[pallet::constant]
+        type SlashPerMille: Get<u32>;
+        /// `ρ`, the challenger's share of a slash, in thousandths.
+        #[pallet::constant]
+        type ChallengerSharePerMille: Get<u32>;
+        /// Failed challenges after which a replica is dropped and fully slashed.
+        #[pallet::constant]
+        type MaxStrikes: Get<u8>;
+        /// `ℓ_max`.
+        type MaxWidth: Get<u32>;
+        /// `G_c`: one protocol audit per this many bytes held, per replica, per era.
+        #[pallet::constant]
+        type AuditVolume: Get<u64>;
+        /// `T_pub`: blocks to answer a publish challenge.
+        #[pallet::constant]
+        type PublishChallengeWindow: Get<BlockNumberFor<Self>>;
+        /// `d_pub`, the reader's deposit for a publish challenge.
+        #[pallet::constant]
+        type PublishDeposit: Get<BalanceOf<Self>>;
+        /// Blocks an exited operator's bond stays locked after its last replica (about `P_c`).
+        #[pallet::constant]
+        type ExitDelay: Get<BlockNumberFor<Self>>;
     }
 
     #[pallet::pallet]
@@ -292,6 +352,31 @@ pub mod pallet {
     /// `(owner, key)` hash → current version.
     #[pallet::storage]
     pub type Handles<T: Config> = StorageMap<_, Identity, H256, ObjectId, OptionQuery>;
+    /// Retrieval challenges by id.
+    #[pallet::storage]
+    pub type Challenges<T: Config> =
+        StorageMap<_, Identity, [u8; 32], crate::challenges::Challenge<T>, OptionQuery>;
+    /// The open challenge of a replica (`L_open` = 1).
+    #[pallet::storage]
+    pub type OpenChallenge<T: Config> =
+        StorageMap<_, Twox64Concat, (ObjectId, OperatorId), [u8; 32], OptionQuery>;
+    /// `(challenger id, nonce)` already used.
+    #[pallet::storage]
+    pub type UsedNonces<T: Config> = StorageMap<_, Identity, ([u8; 32], u64), (), OptionQuery>;
+    /// Protocol audits an operator received in an era.
+    #[pallet::storage]
+    pub type AuditsDone<T: Config> =
+        StorageMap<_, Twox64Concat, (OperatorId, u32), u32, ValueQuery>;
+    /// Publish challenges by id.
+    #[pallet::storage]
+    pub type PublishChallenges<T: Config> =
+        StorageMap<_, Twox64Concat, u64, crate::challenges::PublishChallenge<T>, OptionQuery>;
+    #[pallet::storage]
+    pub type NextPublishChallenge<T> = StorageValue<_, u64, ValueQuery>;
+    /// Slashed and forfeited funds kept in the pallet account (a treasury in a real
+    /// deployment).
+    #[pallet::storage]
+    pub type SlashedTotal<T: Config> = StorageValue<_, BalanceOf<T>, ValueQuery>;
     #[pallet::storage]
     pub type OperatorObjects<T: Config> =
         StorageDoubleMap<_, Twox64Concat, OperatorId, Twox64Concat, ObjectId, (), OptionQuery>;
@@ -338,6 +423,54 @@ pub mod pallet {
             object: ObjectId,
             refund: BalanceOf<T>,
         },
+        ChallengeCommitted {
+            id: [u8; 32],
+            object: ObjectId,
+            operator: OperatorId,
+            kind: crate::challenges::ChallengeKind,
+        },
+        ChallengePublished {
+            id: [u8; 32],
+            record_index: u32,
+        },
+        ChallengeResolved {
+            id: [u8; 32],
+            outcome: crate::challenges::Outcome,
+        },
+        ReplicaSlashed {
+            object: ObjectId,
+            operator: OperatorId,
+            amount: BalanceOf<T>,
+            strikes: u8,
+        },
+        ReplicaDropped {
+            object: ObjectId,
+            operator: OperatorId,
+        },
+        ReplicaLive {
+            object: ObjectId,
+            operator: OperatorId,
+        },
+        RepairAssigned {
+            object: ObjectId,
+            operator: OperatorId,
+            replaces: Option<OperatorId>,
+        },
+        RepairPending {
+            object: ObjectId,
+        },
+        PublishChallengeOpened {
+            id: u64,
+            object: ObjectId,
+            operator: OperatorId,
+            record_index: u32,
+        },
+        PublishChallengeAnswered {
+            id: u64,
+        },
+        PublishChallengeFailed {
+            id: u64,
+        },
         ObjectCancelled {
             object: ObjectId,
             refund: BalanceOf<T>,
@@ -365,6 +498,28 @@ pub mod pallet {
         CannotReleaseYet,
         DeadlineNotPassed,
         ExitNotRequested,
+        ExitDelayNotPassed,
+        // ---- challenges ----
+        BadWidth,
+        NonceUsed,
+        ChallengeOpen,
+        SelfChallenge,
+        AuditQuotaReached,
+        UnknownChallenge,
+        BeaconNotReady,
+        BeaconUnavailable,
+        PublishWindowClosed,
+        BadSalt,
+        BadCommitmentPath,
+        NotRespondent,
+        AnswerWindowClosed,
+        WrongAnswer,
+        DisputeRejected,
+        NotYetResolvable,
+        NotExiting,
+        NothingToMigrate,
+        BadPublishAnswer,
+        BadRecordIndex,
     }
 
     fn mib(size: u64) -> u64 {
@@ -452,6 +607,26 @@ pub mod pallet {
             Some(op)
         }
 
+        pub(crate) fn update_operator_pub(id: OperatorId, f: impl FnOnce(&mut StorageOperator<T>)) {
+            Self::update_operator(id, f);
+        }
+
+        pub(crate) fn settle_object(
+            id: ObjectId,
+            object: &mut Object<T>,
+            now: BlockNumberFor<T>,
+        ) -> DispatchResult {
+            Self::settle(id, object, now)
+        }
+
+        pub(crate) fn end_object(
+            id: ObjectId,
+            object: &mut Object<T>,
+            state: ObjectState<BlockNumberFor<T>>,
+        ) -> Result<BalanceOf<T>, DispatchError> {
+            Self::end(id, object, state)
+        }
+
         /// Per-replica reservation: `ceil(value_at_risk · margin / r)`.
         pub fn reservation(value_at_risk: BalanceOf<T>) -> BalanceOf<T> {
             let v: u128 = value_at_risk.saturated_into();
@@ -475,12 +650,18 @@ pub mod pallet {
         }
 
         /// Draws `r` independent, eligible operators by free bond.
-        fn assign(
+        pub(crate) fn assign(
             seed: H256,
             reservation: BalanceOf<T>,
+            count: usize,
+            existing: &[OperatorId],
         ) -> Result<Vec<(OperatorId, BalanceOf<T>)>, Error<T>> {
-            let r = T::Replicas::get() as usize;
-            let mut chosen: Vec<(OperatorId, StorageOperator<T>)> = Vec::with_capacity(r);
+            let r = existing.len() + count;
+            let mut chosen: Vec<(OperatorId, StorageOperator<T>)> = existing
+                .iter()
+                .filter_map(|id| Operators::<T>::get(id).map(|op| (*id, op)))
+                .collect();
+            let fixed = chosen.len();
             for attempt in 0..T::MaxAssignmentAttempts::get() {
                 if chosen.len() == r {
                     break;
@@ -516,6 +697,7 @@ pub mod pallet {
             }
             Ok(chosen
                 .into_iter()
+                .skip(fixed)
                 .map(|(id, op)| (id, op.price_per_mib_era))
                 .collect())
         }
@@ -543,7 +725,11 @@ pub mod pallet {
             let era: u128 = T::EraLength::get().saturated_into();
             let units = u128::from(mib(object.size));
             let mut paid: BalanceOf<T> = Zero::zero();
-            for rep in object.replicas.iter() {
+            for rep in object
+                .replicas
+                .iter()
+                .filter(|r| r.state == ReplicaState::Live)
+            {
                 let price: u128 = rep.price.saturated_into();
                 let owed: BalanceOf<T> = (price * units * blocks / era).saturated_into();
                 let owed = owed.min(object.lease_left.saturating_sub(paid));
@@ -579,10 +765,12 @@ pub mod pallet {
         ) -> Result<BalanceOf<T>, DispatchError> {
             let now = frame_system::Pallet::<T>::block_number();
             Self::settle(id, object, now)?;
+            let size = object.size;
             for rep in object.replicas.iter() {
                 Self::update_operator(rep.operator, |op| {
                     op.reserved = op.reserved.saturating_sub(rep.reserved);
                     op.replicas_held = op.replicas_held.saturating_sub(1);
+                    op.held_bytes = op.held_bytes.saturating_sub(size);
                 });
                 OperatorObjects::<T>::remove(rep.operator, id);
             }
@@ -632,7 +820,7 @@ pub mod pallet {
             let (rand, _) = T::Randomness::random(&(b"data-domain-assign", id).encode());
             let seed = H256::from_slice(&blake3::hash(&rand.encode()).as_bytes()[..]);
             let reservation = Self::reservation(value_at_risk);
-            let picks = Self::assign(seed, reservation)?;
+            let picks = Self::assign(seed, reservation, T::Replicas::get() as usize, &[])?;
             let units = mib(size);
             let mut lease: BalanceOf<T> = Zero::zero();
             let mut replicas: BoundedVec<Replica<BalanceOf<T>>, T::MaxReplicas> = BoundedVec::new();
@@ -646,6 +834,8 @@ pub mod pallet {
                         reserved: reservation,
                         price: *price,
                         state: ReplicaState::Assigned,
+                        strikes: 0,
+                        replaces: None,
                     })
                     .map_err(|_| Error::<T>::NotEnoughEligibleOperators)?;
             }
@@ -654,6 +844,7 @@ pub mod pallet {
                 Self::update_operator(*op_id, |op| {
                     op.reserved = op.reserved.saturating_add(reservation);
                     op.replicas_held += 1;
+                    op.held_bytes = op.held_bytes.saturating_add(size);
                 });
                 OperatorObjects::<T>::insert(op_id, id, ());
             }
@@ -723,6 +914,7 @@ pub mod pallet {
                 price_per_mib_era,
                 status: OperatorStatus::Active,
                 replicas_held: 0,
+                held_bytes: 0,
             };
             Operators::<T>::insert(id, op);
             OperatorOf::<T>::insert(&who, id);
@@ -797,6 +989,12 @@ pub mod pallet {
                 Error::<T>::ExitNotRequested
             );
             ensure!(op.replicas_held == 0, Error::<T>::OperatorHoldsReplicas);
+            if let OperatorStatus::Exiting { since } = op.status {
+                ensure!(
+                    frame_system::Pallet::<T>::block_number() >= since + T::ExitDelay::get(),
+                    Error::<T>::ExitDelayNotPassed
+                );
+            }
             T::Currency::transfer(&Self::account_id(), &who, op.bond, Preservation::Expendable)?;
             Operators::<T>::remove(id);
             OperatorOf::<T>::remove(&who);
@@ -845,39 +1043,25 @@ pub mod pallet {
             let op_id = OperatorOf::<T>::get(&who).ok_or(Error::<T>::NotOperator)?;
             let mut obj = Objects::<T>::get(object).ok_or(Error::<T>::UnknownObject)?;
             ensure!(
-                matches!(obj.state, ObjectState::Pending { .. }),
+                matches!(
+                    obj.state,
+                    ObjectState::Pending { .. } | ObjectState::Live { .. }
+                ),
                 Error::<T>::WrongState
             );
             let rep = obj
                 .replicas
                 .iter_mut()
-                .find(|r| r.operator == op_id)
+                .find(|r| r.operator == op_id && r.state == ReplicaState::Assigned)
                 .ok_or(Error::<T>::NotAssigned)?;
             rep.state = ReplicaState::Received;
             Self::deposit_event(Event::ReceiptAccepted {
                 object,
                 operator: op_id,
             });
-            if obj
-                .replicas
-                .iter()
-                .all(|r| r.state == ReplicaState::Received)
-            {
-                let now = frame_system::Pallet::<T>::block_number();
-                obj.state = ObjectState::Live { since: now };
-                obj.paid_until = now;
-                Self::deposit_event(Event::ObjectLive { object });
-                if let Some(old) = obj.replaces.take() {
-                    if let Some(mut prev) = Objects::<T>::get(old) {
-                        let refund = Self::end(old, &mut prev, ObjectState::Released)?;
-                        Objects::<T>::insert(old, prev);
-                        Self::deposit_event(Event::ObjectReleased {
-                            object: old,
-                            refund,
-                        });
-                    }
-                    Handles::<T>::insert(Self::handle(&obj.owner, &obj.key), object);
-                }
+            // Without ingestion challenges, a receipt is enough to serve
+            if !T::IngestionChallenges::get() {
+                Self::replica_live(object, &mut obj, op_id)?;
             }
             Objects::<T>::insert(object, obj);
             Ok(())
@@ -972,6 +1156,133 @@ pub mod pallet {
             Objects::<T>::insert(object, obj);
             Self::deposit_event(Event::ObjectCancelled { object, refund });
             Ok(())
+        }
+
+        // ---- Step 3: retrieval challenges (aigg:storage:kzg-we-challenge:v1) ----
+
+        /// Commits a retrieval challenge against `operator`'s replica of `object`.
+        #[pallet::call_index(11)]
+        #[pallet::weight(Weight::from_parts(80_000_000, 0))]
+        pub fn challenge_commit(
+            origin: OriginFor<T>,
+            object: ObjectId,
+            operator: OperatorId,
+            nonce: u64,
+            salt_commit: [u8; 32],
+            width: u32,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_challenge_commit(who, object, operator, nonce, salt_commit, width)
+        }
+
+        /// Publishes the challenge after the beacon block: salt, the record commitment with
+        /// its path, `β`, ciphertexts, and the key hash.
+        #[pallet::call_index(12)]
+        #[pallet::weight(Weight::from_parts(150_000_000 + 2_000_000 * betas.len() as u64, 0))]
+        #[allow(clippy::too_many_arguments)]
+        pub fn challenge_publish(
+            origin: OriginFor<T>,
+            id: [u8; 32],
+            salt: [u8; 32],
+            com: [u8; 48],
+            path: Vec<[u8; 32]>,
+            betas: Vec<[u8; 32]>,
+            cts: Vec<[u8; 96]>,
+            key_hash: [u8; 32],
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_challenge_publish(who, id, salt, com, path, betas, cts, key_hash)
+        }
+
+        /// The replica answers with the key: one hash.
+        #[pallet::call_index(13)]
+        #[pallet::weight(Weight::from_parts(60_000_000, 0))]
+        pub fn challenge_answer(
+            origin: OriginFor<T>,
+            id: [u8; 32],
+            key: [u8; 32],
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_challenge_answer(who, id, key)
+        }
+
+        /// D1: the replica shows `f(α_j) = β ≠ β_j`.
+        #[pallet::call_index(14)]
+        #[pallet::weight(Weight::from_parts(500_000_000, 0))]
+        pub fn challenge_dispute_value(
+            origin: OriginFor<T>,
+            id: [u8; 32],
+            j: u32,
+            beta: [u8; 32],
+            proof: [u8; 48],
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_dispute_value(who, id, j, beta, proof)
+        }
+
+        /// D2: the replica submits openings at every point.
+        #[pallet::call_index(15)]
+        #[pallet::weight(Weight::from_parts(800_000_000 * proofs.len() as u64, 0))]
+        pub fn challenge_dispute_key(
+            origin: OriginFor<T>,
+            id: [u8; 32],
+            proofs: Vec<[u8; 48]>,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_dispute_key(who, id, proofs)
+        }
+
+        /// Anyone, after a deadline: `Abandoned`, `Failed`, or `Void`.
+        #[pallet::call_index(16)]
+        #[pallet::weight(Weight::from_parts(200_000_000, 0))]
+        pub fn challenge_resolve(origin: OriginFor<T>, id: [u8; 32]) -> DispatchResult {
+            ensure_signed(origin)?;
+            Self::do_challenge_resolve(id)
+        }
+
+        /// Anyone: assigns a replacement for an exiting operator's replica.
+        #[pallet::call_index(17)]
+        #[pallet::weight(Weight::from_parts(200_000_000, 0))]
+        pub fn migrate(
+            origin: OriginFor<T>,
+            operator: OperatorId,
+            object: ObjectId,
+        ) -> DispatchResult {
+            ensure_signed(origin)?;
+            Self::do_migrate(operator, object)
+        }
+
+        // ---- publish challenges (AIP-4 Section 5a) ----
+
+        #[pallet::call_index(18)]
+        #[pallet::weight(Weight::from_parts(80_000_000, 0))]
+        pub fn publish_open(
+            origin: OriginFor<T>,
+            object: ObjectId,
+            operator: OperatorId,
+            record_index: u32,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_publish_open(who, object, operator, record_index)
+        }
+
+        /// The replica publishes the record in this block, checked against its commitment.
+        #[pallet::call_index(19)]
+        #[pallet::weight(Weight::from_parts(2_000_000_000, 0))]
+        pub fn publish_answer(
+            origin: OriginFor<T>,
+            id: u64,
+            answer: crate::challenges::PublishAnswer,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_publish_answer(who, id, answer)
+        }
+
+        #[pallet::call_index(20)]
+        #[pallet::weight(Weight::from_parts(200_000_000, 0))]
+        pub fn publish_resolve(origin: OriginFor<T>, id: u64) -> DispatchResult {
+            ensure_signed(origin)?;
+            Self::do_publish_resolve(id)
         }
     }
 }

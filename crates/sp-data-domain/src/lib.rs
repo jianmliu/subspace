@@ -14,26 +14,72 @@
 //! `blst_bendian_from_fp12` serialization; record scalars as the archiver's 32-byte
 //! big-endian field elements, interpolated over the 2^15 domain in natural order.
 
+//!
+//! Without `std`, only the verifier's side is built ([`Verifier`], derivations, answer and
+//! dispute checks, the publish check), for the runtime. Provers (records, openings,
+//! encapsulation, decapsulation) need `std`.
+
+#![cfg_attr(not(feature = "std"), no_std)]
+
+extern crate alloc;
+
 pub mod challenge;
 pub mod curve;
 pub mod merkle;
 pub mod publish;
 
 use curve::Fr;
-use kzg::{FFTFr, FFTSettings, Fr as _, G1, G2, KZGSettings};
-use rust_kzg_blst::types::fft_settings::FsFFTSettings;
-use rust_kzg_blst::types::fr::FsFr;
+use kzg::{G1, G1Mul, G2, G2Mul};
+use rust_kzg_blst::consts::{G1_GENERATOR, G2_GENERATOR};
 use rust_kzg_blst::types::g1::FsG1;
 use rust_kzg_blst::types::g2::FsG2;
-use rust_kzg_blst::types::kzg_settings::FsKZGSettings;
-use rust_kzg_blst::types::poly::FsPoly;
-use std::sync::{Arc, OnceLock};
-use subspace_kzg::{EMBEDDED_KZG_SETTINGS_BYTES, NUM_G1_POWERS, NUM_G2_POWERS};
+use subspace_kzg::{EMBEDDED_KZG_SETTINGS_BYTES, NUM_G1_POWERS};
+#[cfg(feature = "std")]
+use {
+    kzg::{FFTFr, FFTSettings, Fr as _, KZGSettings},
+    rust_kzg_blst::types::fft_settings::FsFFTSettings,
+    rust_kzg_blst::types::fr::FsFr,
+    rust_kzg_blst::types::kzg_settings::FsKZGSettings,
+    rust_kzg_blst::types::poly::FsPoly,
+    std::sync::{Arc, OnceLock},
+    subspace_kzg::NUM_G2_POWERS,
+};
+
+/// What a verifier needs from the reference string: `[τ]_2`.
+#[derive(Clone)]
+pub struct Verifier {
+    /// `[τ]_2`.
+    pub tau_g2: FsG2,
+}
+
+impl Verifier {
+    /// Reads `[τ]_2` from the embedded parameters (one point, no other setup).
+    pub fn new() -> Self {
+        let off = 48 * NUM_G1_POWERS + 96;
+        let tau_g2 = FsG2::from_bytes(&EMBEDDED_KZG_SETTINGS_BYTES[off..off + 96])
+            .expect("embedded parameters are valid");
+        Self { tau_g2 }
+    }
+}
+
+impl Default for Verifier {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `e(com − [y]_1, [1]_2) == e(π, [τ]_2 − [x]_2)`.
+pub fn check_opening(verifier: &Verifier, com: &FsG1, x: &Fr, y: &Fr, proof: &FsG1) -> bool {
+    let s_minus_x = verifier.tau_g2.sub(&G2_GENERATOR.mul(x));
+    let com_minus_y = com.sub(&G1_GENERATOR.mul(y));
+    rust_kzg_blst::kzg_proofs::pairings_verify(&com_minus_y, &G2_GENERATOR, proof, &s_minus_x)
+}
 
 /// Scalars per record (2^15).
 pub const RECORD_SCALARS: usize = 1 << 15;
 
 /// The reference string Subspace embeds, with an FFT domain of 2^15.
+#[cfg(feature = "std")]
 pub struct Setup {
     /// KZG settings (monomial G1 powers, G2 powers).
     pub kzg: FsKZGSettings,
@@ -41,6 +87,7 @@ pub struct Setup {
     pub fft: FsFFTSettings,
 }
 
+#[cfg(feature = "std")]
 impl Setup {
     fn load() -> Self {
         let (g1_bytes, g2_bytes) = EMBEDDED_KZG_SETTINGS_BYTES.split_at(48 * NUM_G1_POWERS);
@@ -80,9 +127,17 @@ impl Setup {
     pub fn tau_g2(&self) -> &FsG2 {
         &self.kzg.secret_g2[1]
     }
+
+    /// The verifier's part.
+    pub fn verifier(&self) -> Verifier {
+        Verifier {
+            tau_g2: self.kzg.secret_g2[1],
+        }
+    }
 }
 
 /// A record: its scalars (evaluations on the 2^15 domain), its polynomial, and its commitment.
+#[cfg(feature = "std")]
 pub struct Record {
     /// The 2^15 scalars.
     pub values: Vec<FsFr>,
@@ -92,6 +147,7 @@ pub struct Record {
     pub commitment: FsG1,
 }
 
+#[cfg(feature = "std")]
 impl Record {
     /// From 2^15 canonical 32-byte big-endian scalars.
     pub fn from_scalars(setup: &Setup, scalars: &[[u8; 32]]) -> Result<Self, String> {
@@ -142,14 +198,6 @@ impl Record {
             .compute_proof_single(&self.poly, x)
             .expect("non-empty polynomial")
     }
-}
-
-/// `e(com − [y]_1, [1]_2) == e(π, [τ]_2 − [x]_2)`.
-pub fn check_opening(setup: &Setup, com: &FsG1, x: &Fr, y: &Fr, proof: &FsG1) -> bool {
-    setup
-        .kzg
-        .check_proof_single(com, proof, x, y)
-        .unwrap_or(false)
 }
 
 #[cfg(test)]

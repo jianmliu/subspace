@@ -1,5 +1,5 @@
 use crate as pallet_data_domain;
-use frame_support::traits::{ConstU32, ConstU64, ConstU128, Randomness};
+use frame_support::traits::{ConstU8, ConstU32, ConstU64, ConstU128, Randomness};
 use frame_support::{PalletId, derive_impl};
 use sp_core::H256;
 use sp_runtime::BuildStorage;
@@ -62,6 +62,37 @@ impl pallet_data_domain::Config for Test {
     type EraLength = ConstU64<100>;
     type IngestionWindow = ConstU64<50>;
     type MaxAssignmentAttempts = ConstU32<64>;
+    type IngestionChallenges = Ingestion;
+    type ChallengeBond = ConstU128<1_000>;
+    type AnswerCompensation = ConstU128<100>;
+    type FaultCompensation = ConstU128<300>;
+    type BeaconDelay = ConstU64<2>;
+    type PublishWindow = ConstU64<10>;
+    type AnswerWindow = ConstU64<10>;
+    type SlashPerMille = ConstU32<100>;
+    type ChallengerSharePerMille = ConstU32<500>;
+    type MaxStrikes = ConstU8<2>;
+    type MaxWidth = ConstU32<4>;
+    type AuditVolume = ConstU64<{ 1 << 30 }>;
+    type PublishChallengeWindow = ConstU64<10>;
+    type PublishDeposit = ConstU128<50>;
+    type ExitDelay = ConstU64<20>;
+}
+
+thread_local! {
+    static INGESTION: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// Whether replicas must pass an ingestion challenge before serving.
+pub fn set_ingestion_challenges(on: bool) {
+    INGESTION.with(|c| c.set(on));
+}
+
+pub struct Ingestion;
+impl frame_support::traits::Get<bool> for Ingestion {
+    fn get() -> bool {
+        INGESTION.with(|c| c.get())
+    }
 }
 
 pub fn new_test_ext(accounts: u64, balance: Balance) -> sp_io::TestExternalities {
