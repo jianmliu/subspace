@@ -1,7 +1,7 @@
 //! Test utilities
 
 use crate::{self as pallet_subspace, AllowAuthoringBy, Config, EnableRewardsAt, NormalEraChange};
-use frame_support::traits::{ConstU16, ConstU128, OnInitialize};
+use frame_support::traits::{ConstU16, ConstU32, ConstU64, ConstU128, OnInitialize};
 use frame_support::{derive_impl, parameter_types};
 use futures::executor::block_on;
 use rand::RngExt;
@@ -125,6 +125,7 @@ parameter_types! {
     pub const ReportLongevity: u64 = 34;
     pub const ShouldAdjustSolutionRange: bool = false;
     pub const BlockSlotCount: u32 = 6;
+    pub const LiveSetActivationDelay: u64 = 3;
 }
 
 impl Config for Test {
@@ -147,6 +148,14 @@ impl Config for Test {
     type WeightInfo = ();
     type BlockSlotCount = BlockSlotCount;
     type ExtensionWeightInfo = crate::extensions::weights::SubstrateWeight<Test>;
+    // PoC-2
+    type LiveSetActivationDelay = LiveSetActivationDelay;
+    // PoC-2: B_max and T_open (AIP-6 Section 8)
+    type MaxBlobSegments = ConstU32<4>;
+    type BlobOpenTimeout = ConstU64<10>;
+    // PoC-2: G and x (AIP-3 Section 9: one era, 10% per era)
+    type HardExpiryGracePeriod = ConstU64<4>;
+    type HardExpiryRatePermille = ConstU32<100>;
 }
 
 pub fn go_to_block(
@@ -181,6 +190,7 @@ pub fn go_to_block(
             chunk,
             chunk_witness: Default::default(),
             proof_of_space: Default::default(),
+            data_slot: None,
         },
     );
 
@@ -407,6 +417,7 @@ pub fn create_signed_vote(
                 chunk: solution.chunk,
                 chunk_witness: solution.chunk_witness,
                 proof_of_space: solution.proof_of_space,
+                data_slot: solution.data_slot.clone(),
             },
             proof_of_time,
             future_proof_of_time,
@@ -422,4 +433,120 @@ pub fn create_signed_vote(
     }
 
     unreachable!("Will find solution before exhausting u64")
+}
+
+/// PoC-2: a signed vote from data slot 0 of a sector whose piece comes from `data_segment`, the
+/// archived segment standing in for a data segment's 256 pieces (same layout and commitments).
+///
+/// The witness's `version`, `live_set_len`, `live_set_proof` and `data_segment` are used as
+/// given; the piece is the one the slot's target position names, and the proof of space uses the
+/// data-slot seed of `version`.
+#[allow(clippy::too_many_arguments)]
+pub fn create_data_slot_signed_vote(
+    keypair: &Keypair,
+    height: u64,
+    parent_hash: BlockHashFor<Block>,
+    slot: Slot,
+    data_segment: &NewArchivedSegment,
+    witness: subspace_core_primitives::solutions::DataSlotWitness,
+    reward_address: <Test as frame_system::Config>::AccountId,
+) -> SignedVote<u64, BlockHashFor<Block>, <Test as frame_system::Config>::AccountId> {
+    use subspace_core_primitives::ScalarBytes;
+    use subspace_core_primitives::data_slots::derive_data_slot;
+    use subspace_core_primitives::solutions::ChunkWitness;
+    use subspace_kzg::Scalar;
+
+    let kzg = kzg_instance();
+    let erasure_coding = erasure_coding_instance();
+    let public_key = PublicKey::from(keypair.public.to_bytes());
+    let history_size = HistorySize::from(SegmentIndex::ZERO);
+    let piece_offset = PieceOffset::ZERO;
+    let proof_of_time = PotOutput::default();
+    let global_challenge = proof_of_time
+        .derive_global_randomness()
+        .derive_global_challenge(slot.into());
+
+    for sector_index in 0.. {
+        let sector_id = SectorId::new(public_key.hash(), sector_index, history_size);
+        let position = derive_data_slot(
+            &sector_id,
+            piece_offset,
+            witness.version,
+            witness.live_set_len.max(1),
+        )
+        .unwrap()
+        .position;
+        let piece = &data_segment.pieces[usize::from(position)];
+        let record_commitment = *piece.commitment();
+        let pos_seed = sector_id.derive_data_slot_evaluation_seed(
+            piece_offset,
+            witness.version,
+            &record_commitment,
+        );
+        let s_bucket: u32 = sector_id
+            .derive_sector_slot_challenge(&global_challenge)
+            .s_bucket_audit_index()
+            .into();
+        let Some(proof_of_space) = PosTable::generator()
+            .generate(&pos_seed)
+            .find_proof(s_bucket)
+        else {
+            continue;
+        };
+
+        // Erasure-extended record (source at even s-buckets) and its polynomial
+        let source = piece
+            .record()
+            .iter()
+            .map(|chunk| Scalar::try_from(chunk).unwrap())
+            .collect::<Vec<_>>();
+        let parity = erasure_coding.extend(&source).unwrap();
+        let chunk = if s_bucket.is_multiple_of(2) {
+            source[s_bucket as usize / 2]
+        } else {
+            parity[s_bucket as usize / 2]
+        };
+        let polynomial = erasure_coding
+            .recover_poly(
+                &source
+                    .iter()
+                    .flat_map(|scalar| [Some(*scalar), None])
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+        let chunk_witness = kzg
+            .create_witness(&polynomial, Record::NUM_S_BUCKETS, s_bucket)
+            .unwrap();
+
+        let vote = Vote::<u64, BlockHashFor<Block>, _>::V0 {
+            height,
+            parent_hash,
+            slot,
+            solution: Solution {
+                public_key,
+                reward_address,
+                sector_index,
+                history_size,
+                piece_offset,
+                record_commitment,
+                record_witness: *piece.witness(),
+                chunk: ScalarBytes::from(chunk.to_bytes()),
+                chunk_witness: ChunkWitness::from(chunk_witness),
+                proof_of_space,
+                data_slot: Some(witness),
+            },
+            proof_of_time,
+            future_proof_of_time: proof_of_time,
+        };
+        let signature = RewardSignature::from(
+            keypair
+                .sign(
+                    schnorrkel::signing_context(REWARD_SIGNING_CONTEXT).bytes(vote.hash().as_ref()),
+                )
+                .to_bytes(),
+        );
+        return SignedVote { vote, signature };
+    }
+
+    unreachable!("Will find a proof of space before exhausting sector indices")
 }

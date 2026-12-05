@@ -25,6 +25,27 @@ use serde::{Deserializer, Serializer};
 #[cfg(feature = "serde")]
 use serde_big_array::BigArray;
 
+/// PoC-2: index of a data segment, in the data-segment header chain and its own index space
+/// (AIP-3 Section 1). Data segments never count in [`HistorySize`].
+#[derive(
+    Debug,
+    Default,
+    Copy,
+    Clone,
+    Ord,
+    PartialOrd,
+    Eq,
+    PartialEq,
+    Hash,
+    Encode,
+    Decode,
+    TypeInfo,
+    MaxEncodedLen,
+    DecodeWithMemTracking,
+)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct DataSegmentIndex(pub u64);
+
 /// Segment index type.
 #[derive(
     Debug,

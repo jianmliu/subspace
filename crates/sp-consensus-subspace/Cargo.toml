@@ -31,6 +31,8 @@ sp-std.workspace = true
 sp-timestamp.workspace = true
 sp-weights.workspace = true
 subspace-core-primitives.workspace = true
+# PoC-2: data segment commitments from record commitments (AIP-6 Section 3), host side only
+subspace-erasure-coding = { workspace = true, optional = true }
 subspace-kzg = { workspace = true, optional = true }
 subspace-proof-of-space.workspace = true
 subspace-verification.workspace = true
@@ -57,6 +59,7 @@ std = [
     "sp-timestamp/std",
     "sp-weights/std",
     "subspace-core-primitives/std",
+    "subspace-erasure-coding/std",
     "subspace-kzg/std",
     "subspace-proof-of-space/alloc",
     "subspace-verification/kzg",

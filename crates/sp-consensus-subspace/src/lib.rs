@@ -42,6 +42,13 @@ use subspace_proof_of_space::Table;
 #[cfg(feature = "std")]
 use subspace_proof_of_space::shim::ShimTable;
 use subspace_verification::VerifySolutionParams;
+// PoC-2
+use subspace_core_primitives::data_slots::DataSegmentStatus;
+use subspace_core_primitives::pieces::RecordCommitment;
+use subspace_core_primitives::segments::DataSegmentIndex;
+use subspace_core_primitives::solutions::DataSlotWitness;
+/// PoC-2: re-exported for runtime API implementations
+pub use subspace_verification::DataSlotPieceCheckParams;
 
 /// The `ConsensusEngineId` of Subspace.
 const SUBSPACE_ENGINE_ID: ConsensusEngineId = *b"SUB_";
@@ -364,6 +371,7 @@ impl<RewardAddress> From<&Solution<RewardAddress>> for WrappedSolution {
             chunk: solution.chunk,
             chunk_witness: solution.chunk_witness,
             proof_of_space: solution.proof_of_space,
+            data_slot: solution.data_slot.clone(),
         })
     }
 }
@@ -437,6 +445,50 @@ impl PotExtension {
     }
 }
 
+/// PoC-2: see [`consensus::data_segment_commitment`].
+#[cfg(feature = "std")]
+pub fn derive_data_segment_commitment(
+    kzg: &Kzg,
+    source_record_commitments: &[RecordCommitment],
+) -> Option<SegmentCommitment> {
+    use std::num::NonZeroUsize;
+    use std::sync::OnceLock;
+    use subspace_core_primitives::hashes::blake3_254_hash_to_scalar;
+    use subspace_core_primitives::segments::{ArchivedHistorySegment, RecordedHistorySegment};
+    use subspace_erasure_coding::ErasureCoding;
+    use subspace_kzg::{Commitment, Scalar};
+
+    static ERASURE_CODING: OnceLock<ErasureCoding> = OnceLock::new();
+
+    if source_record_commitments.len() != RecordedHistorySegment::NUM_RAW_RECORDS {
+        return None;
+    }
+    let erasure_coding = ERASURE_CODING.get_or_init(|| {
+        ErasureCoding::new(
+            NonZeroUsize::new(ArchivedHistorySegment::NUM_PIECES.ilog2() as usize)
+                .expect("Not zero; qed"),
+        )
+        .expect("Valid scale; qed")
+    });
+    let source = source_record_commitments
+        .iter()
+        .map(|commitment| Commitment::try_from(commitment).ok())
+        .collect::<Option<Vec<_>>>()?;
+    let extended = erasure_coding.extend_commitments(&source).ok()?;
+    let polynomial = kzg
+        .poly(
+            &extended
+                .iter()
+                .map(|commitment| {
+                    Scalar::try_from(blake3_254_hash_to_scalar(&commitment.to_bytes()))
+                        .expect("Created by dedicated hash function; qed")
+                })
+                .collect::<Vec<_>>(),
+        )
+        .ok()?;
+    kzg.commit(&polynomial).ok().map(SegmentCommitment::from)
+}
+
 /// Consensus-related runtime interface
 #[runtime_interface]
 pub trait Consensus {
@@ -495,6 +547,32 @@ pub trait Consensus {
                 )
                 .map_err(|error| error.to_string()),
             }
+        }
+    }
+
+    /// PoC-2: commitment of a data segment built from its source record commitments (AIP-6
+    /// Section 3): extend them to the segment's 256 record commitments by erasure coding, then
+    /// commit to their hashes, as the archiver does for history segments. `None` if the number of
+    /// commitments is wrong or one is not a valid commitment.
+    fn data_segment_commitment(
+        &mut self,
+        source_record_commitments: PassFatPointerAndDecode<Vec<RecordCommitment>>,
+    ) -> AllocateAndReturnByCodec<Option<SegmentCommitment>> {
+        #[cfg(feature = "runtime-benchmarks")]
+        {
+            derive_data_segment_commitment(kzg_instance(), &source_record_commitments)
+        }
+
+        #[cfg(not(feature = "runtime-benchmarks"))]
+        {
+            use sp_externalities::ExternalitiesExt;
+
+            let kzg = &self
+                .extension::<KzgExtension>()
+                .expect("No `KzgExtension` associated for the current context!")
+                .0;
+
+            derive_data_segment_commitment(kzg, &source_record_commitments)
         }
     }
 
@@ -564,7 +642,7 @@ impl PotParameters {
 
 sp_api::decl_runtime_apis! {
     /// API necessary for block authorship with Subspace.
-    #[api_version(2)]
+    #[api_version(3)]
     pub trait SubspaceApi<RewardAddress: Encode + Decode> {
         /// Proof of time parameters
         fn pot_parameters() -> PotParameters;
@@ -609,6 +687,29 @@ sp_api::decl_runtime_apis! {
         /// Returns the consumed weight of the block.
         /// Available from api_version >= 2
         fn block_weight() -> Weight;
+
+        /// PoC-2: number of history slots `H = ⌊φ · M⌋` (AIP-3 Section 5); equals
+        /// `max_pieces_in_sector` while sectors have no data slots. The runtime is its one source.
+        fn history_slots() -> u16;
+
+        /// PoC-2: chain state a data-slot witness names, for verifying a solution in the block
+        /// built on top of the block this is called at (block import, slot worker).
+        fn data_slot_piece_check_params(witness: DataSlotWitness) -> DataSlotPieceCheckParams;
+
+        /// PoC-2: latest live-set version active for solutions in the block built on top of the
+        /// block this is called at; farmers fill data slots at it.
+        fn active_live_set_version() -> Option<u32>;
+
+        /// PoC-2: live list of a live-set version.
+        fn live_set(version: u32) -> Option<Vec<DataSegmentIndex>>;
+
+        /// PoC-2: root and length of a live-set version's list, without decoding the list.
+        fn live_set_version_info(
+            version: u32,
+        ) -> Option<(subspace_core_primitives::hashes::Blake3Hash, u64)>;
+
+        /// PoC-2: commitment and status of a data segment.
+        fn data_segment(index: DataSegmentIndex) -> Option<(SegmentCommitment, DataSegmentStatus)>;
     }
 }
 

@@ -3,10 +3,12 @@
 use parity_scale_codec::{Decode, Encode, EncodeLike, Input, Output};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
+use subspace_core_primitives::data_slots::DataSegmentStatus;
 use subspace_core_primitives::hashes::Blake3Hash;
 use subspace_core_primitives::objects::GlobalObjectMapping;
-use subspace_core_primitives::solutions::{RewardSignature, Solution, SolutionRange};
-use subspace_core_primitives::{BlockNumber, PublicKey, SlotNumber};
+use subspace_core_primitives::segments::{DataSegmentIndex, SegmentCommitment};
+use subspace_core_primitives::solutions::{LiveSetProof, RewardSignature, Solution, SolutionRange};
+use subspace_core_primitives::{BlockHash, BlockNumber, PublicKey, SlotNumber};
 use subspace_farmer_components::FarmerProtocolInfo;
 use subspace_networking::libp2p::Multiaddr;
 
@@ -152,4 +154,102 @@ pub struct ObjectMappingResponse {
     /// The object mappings.
     #[serde(flatten)]
     pub objects: GlobalObjectMapping,
+}
+
+/// PoC-2: most live-set memberships returned by one `subspace_liveSetMemberships` request: more
+/// than the data slots of one sector at `M = 1000`, `φ = 0.5`.
+pub const MAX_LIVE_SET_MEMBERSHIPS_PER_REQUEST: usize = 1024;
+
+/// PoC-2: what a farmer needs to plot data slots (AIP-3 Section 5), at the node's best block.
+///
+/// Farmers fill data slots only at `active_live_set_version` (a newer version fails
+/// verification), fetch each version's live list or memberships once (a version's list never
+/// changes), and pass `at` to later data-slot RPCs so that all reads see one state.
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataSlotsInfo {
+    /// `M`, pieces per sector
+    pub max_pieces_in_sector: u16,
+    /// `H = ⌊φ · M⌋`: offsets below are history slots, offsets from it up are data slots. Equal
+    /// to `max_pieces_in_sector` while sectors have no data slots.
+    pub history_slots: u16,
+    /// Latest live-set version active for solutions in the next block; data slots are filled at
+    /// it. `None` while no version is active (data slots then stay empty).
+    pub active_live_set_version: Option<u32>,
+    /// Length of the active version's live list: the modulus of data-slot targets
+    pub active_live_set_len: Option<u64>,
+    /// Root of the active version's live list, to check a list fetched or a tree built locally
+    pub active_live_set_root: Option<Blake3Hash>,
+    /// Block these values were read at
+    pub at: BlockHash,
+}
+
+/// PoC-2: a data segment's place in a live list, with its Merkle proof: everything a data-slot
+/// witness needs besides the version (AIP-3 Section 7).
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSetMembership {
+    /// Live-set version
+    pub version: u32,
+    /// Length of that version's live list
+    pub live_set_len: u64,
+    /// Index into the live list
+    pub live_index: u64,
+    /// Data segment at that index
+    pub data_segment: DataSegmentIndex,
+    /// Merkle path of `data_segment` at `live_index`
+    pub live_set_proof: LiveSetProof,
+}
+
+/// PoC-2: a data segment's commitment and status on chain (AIP-3 Section 4, AIP-6 Section 5.1).
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataSegmentState {
+    /// Index of the data segment
+    pub index: DataSegmentIndex,
+    /// Commitment to its 256 record commitments
+    pub commitment: SegmentCommitment,
+    /// Status
+    pub status: DataSegmentStatus,
+}
+
+#[cfg(test)]
+mod poc2_tests {
+    use super::*;
+
+    #[test]
+    fn data_slot_types_round_trip_in_scale() {
+        let info = DataSlotsInfo {
+            max_pieces_in_sector: 1000,
+            history_slots: 500,
+            active_live_set_version: Some(3),
+            active_live_set_len: Some(9),
+            active_live_set_root: Some(Blake3Hash::default()),
+            at: [7; 32],
+        };
+        assert_eq!(
+            DataSlotsInfo::decode(&mut info.encode().as_slice()).unwrap(),
+            info
+        );
+        let membership = LiveSetMembership {
+            version: 3,
+            live_set_len: 9,
+            live_index: 4,
+            data_segment: DataSegmentIndex(17),
+            live_set_proof: LiveSetProof::try_from(vec![Blake3Hash::default(); 4]).unwrap(),
+        };
+        assert_eq!(
+            LiveSetMembership::decode(&mut membership.encode().as_slice()).unwrap(),
+            membership
+        );
+        let state = DataSegmentState {
+            index: DataSegmentIndex(17),
+            commitment: SegmentCommitment::default(),
+            status: DataSegmentStatus::Plotted,
+        };
+        assert_eq!(
+            DataSegmentState::decode(&mut state.encode().as_slice()).unwrap(),
+            state
+        );
+    }
 }

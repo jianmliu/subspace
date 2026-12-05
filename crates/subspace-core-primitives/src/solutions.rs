@@ -1,15 +1,21 @@
 //! Solutions-related data structures and functions.
 
+#[cfg(not(feature = "std"))]
+extern crate alloc;
+
+use crate::hashes::Blake3Hash;
 use crate::pieces::{PieceOffset, Record, RecordCommitment, RecordWitness};
 use crate::pos::{PosProof, PosSeed};
 use crate::sectors::SectorIndex;
-use crate::segments::{HistorySize, SegmentIndex};
+use crate::segments::{DataSegmentIndex, HistorySize, SegmentIndex};
 use crate::{PublicKey, ScalarBytes};
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
 use core::array::TryFromSliceError;
 use core::fmt;
 use derive_more::{Deref, DerefMut, From, Into};
 use num_traits::WrappingSub;
-use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
+use parity_scale_codec::{Compact, Decode, DecodeWithMemTracking, Encode, Input, MaxEncodedLen};
 use scale_info::TypeInfo;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -247,6 +253,82 @@ pub trait SolutionPotVerifier {
     fn is_proof_valid(seed: &PosSeed, challenge_index: u32, proof: &PosProof) -> bool;
 }
 
+/// PoC-2: maximum depth of a live-set Merkle proof, enough for `2^64` data segments.
+pub const MAX_LIVE_SET_PROOF_DEPTH: usize = 64;
+
+/// PoC-2: Merkle path of a data segment in a live list (AIP-3 Section 7), at most
+/// [`MAX_LIVE_SET_PROOF_DEPTH`] hashes. Decoding rejects longer paths before reading them, so a
+/// consensus type never allocates for an unbounded proof.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Encode, TypeInfo, Deref, DerefMut)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
+#[cfg_attr(feature = "serde", serde(transparent))]
+pub struct LiveSetProof(Vec<Blake3Hash>);
+
+impl TryFrom<Vec<Blake3Hash>> for LiveSetProof {
+    type Error = &'static str;
+
+    fn try_from(path: Vec<Blake3Hash>) -> Result<Self, Self::Error> {
+        if path.len() > MAX_LIVE_SET_PROOF_DEPTH {
+            return Err("Live-set proof is deeper than MAX_LIVE_SET_PROOF_DEPTH");
+        }
+        Ok(Self(path))
+    }
+}
+
+impl Decode for LiveSetProof {
+    fn decode<I: Input>(input: &mut I) -> Result<Self, parity_scale_codec::Error> {
+        let len = Compact::<u32>::decode(input)?.0 as usize;
+        if len > MAX_LIVE_SET_PROOF_DEPTH {
+            return Err("Live-set proof is deeper than MAX_LIVE_SET_PROOF_DEPTH".into());
+        }
+        let mut path = Vec::with_capacity(len);
+        for _ in 0..len {
+            path.push(Blake3Hash::decode(input)?);
+        }
+        Ok(Self(path))
+    }
+}
+
+impl DecodeWithMemTracking for LiveSetProof {}
+
+impl MaxEncodedLen for LiveSetProof {
+    fn max_encoded_len() -> usize {
+        Compact::<u32>::max_encoded_len() + MAX_LIVE_SET_PROOF_DEPTH * Blake3Hash::SIZE
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> Deserialize<'de> for LiveSetProof {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Self::try_from(Vec::<Blake3Hash>::deserialize(deserializer)?)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+/// PoC-2: what a solution from a data slot carries in addition to the history-slot fields
+/// (AIP-3 Section 7).
+///
+/// History-slot solutions carry none. The verifier derives the proof-of-space seed from
+/// `version` and the solution's record commitment, checks that the slot's target in live-set
+/// version `version` is `data_segment` (by `live_set_proof` against that version's root), and that
+/// the segment still counts for solutions.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode, TypeInfo, DecodeWithMemTracking)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct DataSlotWitness {
+    /// Live-set version the slot was filled at
+    pub version: u32,
+    /// Length of the live list of that version
+    pub live_set_len: u64,
+    /// Merkle path of the data segment in that live list
+    pub live_set_proof: LiveSetProof,
+    /// The data segment the piece belongs to
+    pub data_segment: DataSegmentIndex,
+}
+
 /// Farmer solution for slot challenge.
 #[derive(Clone, Debug, Eq, PartialEq, Encode, Decode, TypeInfo, DecodeWithMemTracking)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -272,6 +354,9 @@ pub struct Solution<RewardAddress> {
     pub chunk_witness: ChunkWitness,
     /// Proof of space for piece offset
     pub proof_of_space: PosProof,
+    /// PoC-2: present if and only if the solution comes from a data slot (AIP-3 Section 7)
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub data_slot: Option<DataSlotWitness>,
 }
 
 impl<RewardAddressA> Solution<RewardAddressA> {
@@ -293,6 +378,7 @@ impl<RewardAddressA> Solution<RewardAddressA> {
             chunk,
             chunk_witness,
             proof_of_space,
+            data_slot,
         } = self;
         Solution {
             public_key,
@@ -305,6 +391,7 @@ impl<RewardAddressA> Solution<RewardAddressA> {
             chunk,
             chunk_witness,
             proof_of_space,
+            data_slot,
         }
     }
 }
@@ -323,6 +410,7 @@ impl<RewardAddress> Solution<RewardAddress> {
             chunk: ScalarBytes::default(),
             chunk_witness: ChunkWitness::default(),
             proof_of_space: PosProof::default(),
+            data_slot: None,
         }
     }
 }

@@ -14418,6 +14418,7 @@ dependencies = [
  "sp-timestamp",
  "sp-weights",
  "subspace-core-primitives",
+ "subspace-erasure-coding",
  "subspace-kzg",
  "subspace-proof-of-space",
  "subspace-verification",
@@ -16410,6 +16411,7 @@ name = "subspace-verification"
 version = "0.1.0"
 dependencies = [
  "parity-scale-codec",
+ "scale-info",
  "schnorrkel",
  "subspace-core-primitives",
  "subspace-kzg",

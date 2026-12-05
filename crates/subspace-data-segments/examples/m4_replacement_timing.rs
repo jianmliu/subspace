@@ -10,9 +10,7 @@ use subspace_core_primitives::hashes::Blake3Hash;
 use subspace_core_primitives::pieces::{Piece, PieceOffset};
 use subspace_data_segments::builder::{SEGMENT_SOURCE_BYTES, build_from_bytes};
 use subspace_data_segments::header::{DataSegmentIndex, DataSegmentMeta, RetentionPredicate};
-use subspace_core_primitives::pos::PosSeed;
-use subspace_data_segments::slots::pos_seed_data;
-use subspace_farmer_components::replacement::replace_records;
+use subspace_farmer_components::replacement::{DataSlotFill, replace_records};
 use subspace_kzg::Kzg;
 use subspace_proof_of_space::Table;
 
@@ -45,17 +43,18 @@ fn main() {
     let mut generator = PosTable::generator();
     for pct in [10u16, 25, 50, 100] {
         let k = p * pct / 100;
-        let replacements: Vec<(PieceOffset, Piece, PosSeed)> = (0..k)
-            .map(|i| {
-                let offset = PieceOffset::from(p - k + i);
-                let piece = Piece::from(&pieces[usize::from(i % 256)]);
-                let seed = pos_seed_data(&plotted.sector_id, offset, 1, piece.commitment());
-                (offset, piece, seed)
+        // PoC-2: the replaced offsets are data slots (`H = p - k`) filled at version 1;
+        // `replace_records` derives each seed from the slot
+        let replacements: Vec<DataSlotFill> = (0..k)
+            .map(|i| DataSlotFill {
+                piece_offset: PieceOffset::from(p - k + i),
+                version: 1,
+                piece: Piece::from(&pieces[usize::from(i % 256)]),
             })
             .collect();
         let mut out = Vec::new();
         let t = Instant::now();
-        let (_m, stats) = replace_records::<PosTable>(&sector, &plotted.sector_metadata, &plotted.sector_id, &replacements, &mut generator, &ec, &mut out).unwrap();
+        let (_m, stats) = replace_records::<PosTable>(&sector, &plotted.sector_metadata, &plotted.sector_id, p - k, &replacements, &mut generator, &ec, &mut out).unwrap();
         let el = t.elapsed();
         println!(
             "replace {pct:>3}% ({k} records): total {el:.2?}; extract {:.2?}, encode {:.2?} ({:.3} s per record), rewrite {:.2?}, {} MiB written",

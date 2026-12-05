@@ -37,18 +37,22 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use subspace_archiving::archiver::NewArchivedSegment;
+use subspace_core_primitives::data_slots::LiveSetTree;
 use subspace_core_primitives::hashes::Blake3Hash;
 use subspace_core_primitives::objects::GlobalObjectMapping;
 use subspace_core_primitives::pieces::{Piece, PieceIndex};
-use subspace_core_primitives::segments::{HistorySize, SegmentHeader, SegmentIndex};
-use subspace_core_primitives::solutions::Solution;
+use subspace_core_primitives::segments::{
+    DataSegmentIndex, HistorySize, SegmentHeader, SegmentIndex,
+};
+use subspace_core_primitives::solutions::{LiveSetProof, Solution};
 use subspace_core_primitives::{BlockHash, PublicKey, SlotNumber};
 use subspace_erasure_coding::ErasureCoding;
 use subspace_farmer_components::FarmerProtocolInfo;
 use subspace_kzg::Kzg;
 use subspace_networking::libp2p::Multiaddr;
 use subspace_rpc_primitives::{
-    FarmerAppInfo, MAX_SEGMENT_HEADERS_PER_REQUEST, ObjectMappingResponse, RewardSignatureResponse,
+    DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership,
+    MAX_LIVE_SET_MEMBERSHIPS_PER_REQUEST, MAX_SEGMENT_HEADERS_PER_REQUEST, ObjectMappingResponse, RewardSignatureResponse,
     RewardSigningInfo, SlotInfo, SolutionResponse,
 };
 use tracing::{debug, error, warn};
@@ -83,6 +87,37 @@ pub enum Error {
     /// Call to an unsafe RPC was denied.
     #[error(transparent)]
     UnsafeRpcCalled(#[from] UnsafeRpcError),
+}
+
+/// PoC-2: the data segment at `live_index` of live list `list` of `version`, with its proof from
+/// `tree` (built once from `list`).
+fn live_set_membership(
+    version: u32,
+    list: &[DataSegmentIndex],
+    tree: &LiveSetTree,
+    live_index: u64,
+) -> Result<Option<LiveSetMembership>, Error> {
+    let Some(path) = tree.proof(live_index) else {
+        return Ok(None);
+    };
+    let live_set_proof = LiveSetProof::try_from(path)
+        .map_err(|error| Error::StringError(format!("Live-set proof too deep: {error}")))?;
+    Ok(Some(LiveSetMembership {
+        version,
+        live_set_len: list.len() as u64,
+        live_index,
+        data_segment: list[live_index as usize],
+        live_set_proof,
+    }))
+}
+
+/// PoC-2: runtime API failures of the data-slot RPCs. A client can cause them (for example with
+/// an `at` whose state was pruned), so they are logged at debug level and reported as such.
+fn runtime_api_error(error: ApiError) -> Error {
+    debug!("Data-slot RPC: runtime API call failed: {}", error);
+    Error::StringError(
+        "Runtime API call failed (state pruned, or runtime without data slots?)".to_string(),
+    )
 }
 
 impl From<Error> for ErrorObjectOwned {
@@ -172,6 +207,51 @@ pub trait SubspaceRpcApi {
         with_extensions,
     )]
     fn subscribe_filtered_object_mappings(&self, hashes: Vec<Blake3Hash>);
+
+    /// PoC-2: `H`, `M` and the active live-set version with its length, at `at` (default: the
+    /// best block). The response names the block it was read at; pass it as `at` to the other
+    /// data-slot RPCs so that every read sees the same state.
+    #[method(name = "subspace_dataSlotsInfo")]
+    fn data_slots_info(&self, at: Option<BlockHash>) -> Result<DataSlotsInfo, Error>;
+
+    /// PoC-2: the live list of a live-set version, at `at` (default: the best block). Unsafe: a
+    /// list can be megabytes. A version's list never changes, so fetch it once per version.
+    #[method(name = "subspace_liveSet", with_extensions)]
+    fn live_set(
+        &self,
+        version: u32,
+        at: Option<BlockHash>,
+    ) -> Result<Option<Vec<DataSegmentIndex>>, Error>;
+
+    /// PoC-2: the data segment at `live_index` of a version's live list and its Merkle proof,
+    /// i.e. a data-slot witness without the version, at `at` (default: the best block). Unsafe:
+    /// it builds the version's whole tree; prefer `subspace_liveSetMemberships` for many slots.
+    #[method(name = "subspace_liveSetMembership", with_extensions)]
+    fn live_set_membership(
+        &self,
+        version: u32,
+        live_index: u64,
+        at: Option<BlockHash>,
+    ) -> Result<Option<LiveSetMembership>, Error>;
+
+    /// PoC-2: memberships for many indexes of one version from one tree, at most
+    /// `MAX_LIVE_SET_MEMBERSHIPS_PER_REQUEST`, in request order (`None` for an index out of
+    /// range). `None` if the version is unknown. Unsafe, like `subspace_liveSetMembership`.
+    #[method(name = "subspace_liveSetMemberships", with_extensions)]
+    fn live_set_memberships(
+        &self,
+        version: u32,
+        live_indexes: Vec<u64>,
+        at: Option<BlockHash>,
+    ) -> Result<Option<Vec<Option<LiveSetMembership>>>, Error>;
+
+    /// PoC-2: commitment and status of a data segment, at `at` (default: the best block)
+    #[method(name = "subspace_dataSegment")]
+    fn data_segment(
+        &self,
+        index: DataSegmentIndex,
+        at: Option<BlockHash>,
+    ) -> Result<Option<DataSegmentState>, Error>;
 }
 
 #[derive(Default)]
@@ -327,6 +407,56 @@ where
     }
 }
 
+/// PoC-2: helpers of the data-slot RPCs
+impl<Block, Client, SO, AS> SubspaceRpc<Block, Client, SO, AS>
+where
+    Block: BlockT,
+    Client: ProvideRuntimeApi<Block> + HeaderBackend<Block>,
+    Client::Api: SubspaceApi<Block, PublicKey>,
+    SO: SyncOracle + Send + Sync + Clone + 'static,
+    AS: AuxStore + Send + Sync + 'static,
+{
+    /// The block to read at: `at` if given, else the best block
+    fn data_slots_block(&self, at: Option<BlockHash>) -> Result<Block::Hash, Error> {
+        Ok(match at {
+            Some(at) => {
+                let mut hash = Block::Hash::default();
+                if hash.as_ref().len() != at.len() {
+                    return Err(Error::StringError("Unsupported block hash size".to_string()));
+                }
+                hash.as_mut().copy_from_slice(&at);
+                // A clear client error for an unknown block, rather than a runtime API failure
+                if self
+                    .client
+                    .header(hash)
+                    .map_err(|error| Error::StringError(format!("Header lookup failed: {error}")))?
+                    .is_none()
+                {
+                    return Err(Error::StringError(format!(
+                        "Unknown block {:?}",
+                        H256::from(at)
+                    )));
+                }
+                hash
+            }
+            None => self.client.info().best_hash,
+        })
+    }
+
+    /// The live list of `version` at `at`
+    fn live_list(
+        &self,
+        version: u32,
+        at: Option<BlockHash>,
+    ) -> Result<Option<Vec<DataSegmentIndex>>, Error> {
+        let at = self.data_slots_block(at)?;
+        self.client
+            .runtime_api()
+            .live_set(at, version)
+            .map_err(runtime_api_error)
+    }
+}
+
 #[async_trait]
 impl<Block, Client, SO, AS> SubspaceRpcApiServer for SubspaceRpc<Block, Client, SO, AS>
 where
@@ -337,7 +467,7 @@ where
         + Send
         + Sync
         + 'static,
-    Client::Api: ObjectsApi<Block>,
+    Client::Api: ObjectsApi<Block> + SubspaceApi<Block, PublicKey>,
     SO: SyncOracle + Send + Sync + Clone + 'static,
     AS: AuxStore + Send + Sync + 'static,
 {
@@ -444,6 +574,7 @@ where
                                 chunk: solution.chunk,
                                 chunk_witness: solution.chunk_witness,
                                 proof_of_space: solution.proof_of_space,
+                                data_slot: solution.data_slot,
                             };
 
                             if solution_sender.try_send(solution).is_err() {
@@ -825,6 +956,106 @@ where
         Ok(last_segment_headers)
     }
 
+    fn data_slots_info(&self, at: Option<BlockHash>) -> Result<DataSlotsInfo, Error> {
+        let at = self.data_slots_block(at)?;
+        let runtime_api = self.client.runtime_api();
+        let info: Result<_, ApiError> = try {
+            let active_live_set_version = runtime_api.active_live_set_version(at)?;
+            // Root and length only: the list itself can be megabytes
+            let active_live_set_info = match active_live_set_version {
+                Some(version) => runtime_api.live_set_version_info(at, version)?,
+                None => None,
+            };
+            (
+                runtime_api.max_pieces_in_sector(at)?,
+                runtime_api.history_slots(at)?,
+                active_live_set_version,
+                active_live_set_info,
+            )
+        };
+        let (max_pieces_in_sector, history_slots, active_live_set_version, active_live_set_info) =
+            info.map_err(runtime_api_error)?;
+        Ok(DataSlotsInfo {
+            max_pieces_in_sector,
+            history_slots,
+            active_live_set_version,
+            active_live_set_len: active_live_set_info.map(|(_root, len)| len),
+            active_live_set_root: active_live_set_info.map(|(root, _len)| root),
+            at: BlockHash::try_from(at.as_ref())
+                .map_err(|_| Error::StringError("Unsupported block hash size".to_string()))?,
+        })
+    }
+
+    fn live_set(
+        &self,
+        ext: &Extensions,
+        version: u32,
+        at: Option<BlockHash>,
+    ) -> Result<Option<Vec<DataSegmentIndex>>, Error> {
+        check_if_safe(ext)?;
+        self.live_list(version, at)
+    }
+
+    fn live_set_membership(
+        &self,
+        ext: &Extensions,
+        version: u32,
+        live_index: u64,
+        at: Option<BlockHash>,
+    ) -> Result<Option<LiveSetMembership>, Error> {
+        check_if_safe(ext)?;
+        match self.live_list(version, at)? {
+            Some(list) => {
+                live_set_membership(version, &list, &LiveSetTree::new(&list), live_index)
+            }
+            None => Ok(None),
+        }
+    }
+
+    fn live_set_memberships(
+        &self,
+        ext: &Extensions,
+        version: u32,
+        live_indexes: Vec<u64>,
+        at: Option<BlockHash>,
+    ) -> Result<Option<Vec<Option<LiveSetMembership>>>, Error> {
+        check_if_safe(ext)?;
+        if live_indexes.len() > MAX_LIVE_SET_MEMBERSHIPS_PER_REQUEST {
+            return Err(Error::StringError(format!(
+                "Too many live-set indexes: {} > {MAX_LIVE_SET_MEMBERSHIPS_PER_REQUEST}",
+                live_indexes.len()
+            )));
+        }
+        let Some(list) = self.live_list(version, at)? else {
+            return Ok(None);
+        };
+        // One tree for every index
+        let tree = LiveSetTree::new(&list);
+        live_indexes
+            .into_iter()
+            .map(|live_index| live_set_membership(version, &list, &tree, live_index))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some)
+    }
+
+    fn data_segment(
+        &self,
+        index: DataSegmentIndex,
+        at: Option<BlockHash>,
+    ) -> Result<Option<DataSegmentState>, Error> {
+        let at = self.data_slots_block(at)?;
+        let state = self
+            .client
+            .runtime_api()
+            .data_segment(at, index)
+            .map_err(runtime_api_error)?;
+        Ok(state.map(|(commitment, status)| DataSegmentState {
+            index,
+            commitment,
+            status,
+        }))
+    }
+
     fn subscribe_object_mappings(&self, pending: PendingSubscriptionSink, ext: &Extensions) {
         if check_if_safe(ext).is_err() {
             debug!("Unsafe subscribe_object_mappings ignored");
@@ -926,6 +1157,43 @@ where
             PendingSubscription::from(pending)
                 .pipe_from_stream(mapping_stream, BoundedVecDeque::default())
                 .boxed(),
+        );
+    }
+}
+#[cfg(test)]
+mod poc2_tests {
+    use super::live_set_membership;
+    use subspace_core_primitives::data_slots::{
+        LiveSetTree, live_set_root, verify_live_set_membership,
+    };
+    use subspace_core_primitives::segments::DataSegmentIndex;
+
+    /// One tree serves every index (the batch RPC), and each proof verifies against the root
+    #[test]
+    fn live_set_membership_verifies_against_the_root() {
+        let list = (0..5).map(|i| DataSegmentIndex(i * 3)).collect::<Vec<_>>();
+        let tree = LiveSetTree::new(&list);
+        let root = live_set_root(&list);
+        for live_index in 0..5 {
+            let membership = live_set_membership(7, &list, &tree, live_index)
+                .unwrap()
+                .unwrap();
+            assert_eq!(membership.version, 7);
+            assert_eq!(membership.live_set_len, 5);
+            assert_eq!(membership.data_segment, list[live_index as usize]);
+            assert!(verify_live_set_membership(
+                &root,
+                membership.live_set_len,
+                live_index,
+                membership.data_segment,
+                &membership.live_set_proof,
+            ));
+        }
+        assert!(live_set_membership(7, &list, &tree, 5).unwrap().is_none());
+        assert!(
+            live_set_membership(7, &[], &LiveSetTree::new(&[]), 0)
+                .unwrap()
+                .is_none()
         );
     }
 }

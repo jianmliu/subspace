@@ -12,10 +12,18 @@ extern crate alloc;
 mod mock;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_poc2;
+#[cfg(test)]
+mod tests_live_sum_tree;
 
 #[cfg(feature = "runtime-benchmarks")]
 mod benchmarking;
 
+// PoC-2: data segments, live-set versions and the φ split (AIP-3, AIP-6)
+pub mod data_segments;
+// PoC-2: the live-set sum tree of AIP-3 Section 4a
+pub mod live_sum_tree;
 pub mod extensions;
 pub mod weights;
 
@@ -132,12 +140,19 @@ pub mod pallet {
     use sp_std::collections::btree_map::BTreeMap;
     use sp_std::num::NonZeroU32;
     use sp_std::prelude::*;
+    // PoC-2
+    use crate::data_segments::{
+        BlobId, BlobInfo, DataSegmentInfo, LiveSetVersionInfo, RetentionPredicate,
+    };
+    use subspace_core_primitives::data_slots::DataSegmentStatus;
     use subspace_core_primitives::hashes::Blake3Hash;
     use subspace_core_primitives::pieces::PieceOffset;
     use subspace_core_primitives::pot::PotCheckpoints;
     use subspace_core_primitives::sectors::SectorIndex;
-    use subspace_core_primitives::segments::{HistorySize, SegmentHeader, SegmentIndex};
-    use subspace_core_primitives::solutions::{RewardSignature, SolutionRange};
+    use subspace_core_primitives::segments::{
+        DataSegmentIndex, HistorySize, SegmentHeader, SegmentIndex,
+    };
+    use subspace_core_primitives::solutions::{DataSlotWitness, RewardSignature, SolutionRange};
     use subspace_core_primitives::{PublicKey, Randomness, ScalarBytes};
 
     pub(super) struct InitialSolutionRanges<T: Config> {
@@ -260,6 +275,28 @@ pub mod pallet {
 
         /// Extension weight information for the pallet's extensions.
         type ExtensionWeightInfo: ExtensionWeightInfo;
+
+        /// PoC-2: `D_v`, the number of blocks after its creation from which a live-set version
+        /// applies to verification (AIP-3 Section 4)
+        #[pallet::constant]
+        type LiveSetActivationDelay: Get<BlockNumberFor<Self>>;
+
+        /// PoC-2: `B_max`, the most segments a blob holds (AIP-6 Section 1)
+        #[pallet::constant]
+        type MaxBlobSegments: Get<u32>;
+
+        /// PoC-2: `T_open`, blocks within which an opened blob must be closed (AIP-6 Section 2)
+        #[pallet::constant]
+        type BlobOpenTimeout: Get<BlockNumberFor<Self>>;
+
+        /// PoC-2: `G`, the grace period between soft and hard expiry (AIP-3 Section 4)
+        #[pallet::constant]
+        type HardExpiryGracePeriod: Get<BlockNumberFor<Self>>;
+
+        /// PoC-2: `x`, the most counting data segments that hard-expire per era, in thousandths
+        /// (AIP-3 Section 4)
+        #[pallet::constant]
+        type HardExpiryRatePermille: Get<u32>;
     }
 
     #[derive(Debug, Default, Encode, Decode, TypeInfo)]
@@ -389,6 +426,47 @@ pub mod pallet {
             height: BlockNumberFor<T>,
             parent_hash: T::Hash,
         },
+        /// PoC-2: number of history slots `H` was set (AIP-3 Section 5)
+        HistorySlotsSet { history_slots: u16 },
+        /// PoC-2: a data segment was registered as `Pending`
+        DataSegmentRegistered {
+            index: DataSegmentIndex,
+            commitment: subspace_core_primitives::segments::SegmentCommitment,
+        },
+        /// PoC-2: a data segment changed status
+        DataSegmentStatusChanged {
+            index: DataSegmentIndex,
+            status: DataSegmentStatus,
+        },
+        /// PoC-2: a live-set version was created
+        LiveSetVersionCreated {
+            version: u32,
+            root: Blake3Hash,
+            len: u64,
+        },
+        /// PoC-2: a blob was opened (AIP-6 Section 2)
+        BlobOpened {
+            blob_id: BlobId,
+            owner: T::AccountId,
+            segments: u32,
+        },
+        /// PoC-2: the record commitments of a blob's segment were added
+        BlobRecordsAdded {
+            blob_id: BlobId,
+            segment: u32,
+            commitment: subspace_core_primitives::segments::SegmentCommitment,
+        },
+        /// PoC-2: a blob was closed; its data segments are `Pending`
+        BlobClosed {
+            blob_id: BlobId,
+            data_segments: Vec<DataSegmentIndex>,
+        },
+        /// PoC-2: an open blob was dropped after `T_open`
+        BlobDropped { blob_id: BlobId },
+        /// PoC-2: a blob's retention predicate fired (soft expiry, AIP-3 Section 4)
+        BlobReleased { blob_id: BlobId },
+        /// PoC-2: a blob became `Plotted` (AIP-6 Section 5.4)
+        BlobPlotted { blob_id: BlobId, hits: u32 },
     }
 
     #[pallet::origin]
@@ -404,6 +482,46 @@ pub mod pallet {
         PotSlotIterationsMustIncrease,
         /// Proof of time slot iterations update already scheduled
         PotSlotIterationsUpdateAlreadyScheduled,
+        /// PoC-2: `H` can be set only once, since plots depend on it
+        HistorySlotsAlreadySet,
+        /// PoC-2: `H` must not exceed `max_pieces_in_sector`
+        InvalidHistorySlots,
+        /// PoC-2: unknown data segment
+        UnknownDataSegment,
+        /// PoC-2: data segment statuses only move forward (AIP-3 Section 4, AIP-6 Section 5.1)
+        InvalidDataSegmentStatusTransition,
+        /// PoC-2: no more live-set versions
+        LiveSetVersionOverflow,
+        /// PoC-2: a blob with this id exists
+        BlobAlreadyExists,
+        /// PoC-2: unknown blob
+        UnknownBlob,
+        /// PoC-2: only the blob's owner can do this
+        NotBlobOwner,
+        /// PoC-2: the blob is not open
+        BlobNotOpen,
+        /// PoC-2: the blob is not closed
+        BlobNotClosed,
+        /// PoC-2: the blob was not closed within `T_open`
+        BlobExpired,
+        /// PoC-2: the blob is still within `T_open`
+        BlobNotExpired,
+        /// PoC-2: segments outside `1..=B_max`, or a length that does not fill them
+        InvalidBlobSize,
+        /// PoC-2: availability stage must be 1 or 2
+        InvalidAvailabilityStage,
+        /// PoC-2: segment index outside the blob
+        InvalidBlobSegment,
+        /// PoC-2: the segment's record commitments were already added
+        SegmentRecordsAlreadyAdded,
+        /// PoC-2: not 128 valid record commitments
+        InvalidRecordCommitments,
+        /// PoC-2: some segment has no record commitments
+        BlobIncomplete,
+        /// PoC-2: the blob's predicate is not `OnRelease` by its owner
+        NotOwnerReleasable,
+        /// PoC-2: the blob's predicate already fired
+        BlobAlreadyReleased,
     }
 
     /// Bounded mapping from block number to slot
@@ -530,6 +648,118 @@ pub mod pallet {
     #[pallet::storage]
     #[pallet::getter(fn root_plot_public_key)]
     pub(super) type RootPlotPublicKey<T> = StorageValue<_, PublicKey>;
+
+    /// PoC-2: number of history slots `H = ⌊φ · M⌋` (AIP-3 Section 5), set once. `None` means
+    /// `H = M`: sectors have no data slots.
+    #[pallet::storage]
+    pub(super) type HistorySlots<T> = StorageValue<_, u16>;
+
+    /// PoC-2: data segment registry (AIP-3 Section 4, AIP-6 Section 5.1).
+    #[pallet::storage]
+    pub(super) type DataSegments<T: Config> =
+        StorageMap<_, Twox64Concat, DataSegmentIndex, DataSegmentInfo<BlockNumberFor<T>>>;
+
+    /// PoC-2: index of the next data segment.
+    #[pallet::storage]
+    pub(super) type NextDataSegmentIndex<T> = StorageValue<_, DataSegmentIndex, ValueQuery>;
+
+    /// PoC-2: every live-set version's root, length and creation block (AIP-3 Section 4).
+    #[pallet::storage]
+    pub(super) type LiveSetVersions<T: Config> =
+        StorageMap<_, Twox64Concat, u32, LiveSetVersionInfo<BlockNumberFor<T>>>;
+
+    /// PoC-2: the live list of each version. The PoC keeps them all; old lists can be pruned once
+    /// only Merkle proofs against the kept roots need them.
+    #[pallet::storage]
+    pub(super) type LiveSetLists<T> = StorageMap<_, Twox64Concat, u32, Vec<DataSegmentIndex>>;
+
+    /// PoC-2: live-set sum tree, band 0: 16 leaf words per item (AIP-3 Section 4a).
+    #[pallet::storage]
+    pub(super) type LiveTreeLeaves<T> = StorageMap<
+        _,
+        Twox64Concat,
+        u64,
+        [crate::live_sum_tree::Word; crate::live_sum_tree::GROUP],
+        ValueQuery,
+    >;
+
+    /// PoC-2: live-set sum tree, bands 1 and up: 16 nodes of level `4 × band` per item.
+    #[pallet::storage]
+    pub(super) type LiveTreeNodes<T> = StorageDoubleMap<
+        _,
+        Twox64Concat,
+        u8,
+        Twox64Concat,
+        u64,
+        [crate::live_sum_tree::Node; crate::live_sum_tree::GROUP],
+        ValueQuery,
+    >;
+
+    /// PoC-2: number of bands of the live-set sum tree; the root is at level `4 × bands`.
+    #[pallet::storage]
+    pub(super) type LiveTreeBands<T> = StorageValue<_, u8, ValueQuery>;
+
+    /// PoC-2: root of the live-set sum tree.
+    #[pallet::storage]
+    pub(super) type LiveTreeRoot<T> = StorageValue<_, crate::live_sum_tree::Node, ValueQuery>;
+
+    /// PoC-2: latest live-set version (not necessarily active yet).
+    #[pallet::storage]
+    pub(super) type CurrentLiveSetVersion<T> = StorageValue<_, u32>;
+
+    /// PoC-2: blobs (AIP-6 Section 2).
+    #[pallet::storage]
+    pub(super) type Blobs<T: Config> =
+        StorageMap<_, Blake2_128Concat, BlobId, BlobInfo<T::AccountId, BlockNumberFor<T>>>;
+
+    /// PoC-2: blobs whose `AtHeight` predicate fires at a height (AIP-3 Section 2).
+    #[pallet::storage]
+    pub(super) type SoftExpiryAt<T> = StorageMap<_, Twox64Concat, u64, Vec<BlobId>, ValueQuery>;
+
+    /// PoC-2: soft-expired data segments with the block from which they may hard-expire, first
+    /// in, first out (AIP-3 Section 4).
+    #[pallet::storage]
+    pub(super) type HardExpiryQueue<T: Config> =
+        StorageValue<_, Vec<(DataSegmentIndex, BlockNumberFor<T>)>, ValueQuery>;
+
+    /// PoC-2: number of data segments that count for solutions (`Live`, `Plotted`,
+    /// `SoftExpired`), for the hard-expiry rate limit.
+    #[pallet::storage]
+    pub(super) type CountingDataSegments<T> = StorageValue<_, u64, ValueQuery>;
+
+    /// PoC-2: verified data-slot solutions (blocks and votes) per live-set version, for the
+    /// expected hits of AIP-6 Section 5.4.
+    #[pallet::storage]
+    pub(super) type DataSlotSolutionsPerVersion<T> =
+        StorageMap<_, Twox64Concat, u32, u64, ValueQuery>;
+
+    /// PoC-2: the data-slot witness of this block's own solution, counted for `Plotted` in
+    /// `on_finalize` only if the block author's reward was not revoked for equivocation.
+    #[pallet::storage]
+    pub(super) type PendingBlockDataSlotHit<T> = StorageValue<_, DataSlotWitness, OptionQuery>;
+
+    /// PoC-2: data-slot witnesses of this block's votes, one per solution, counted for `Plotted`
+    /// in `on_finalize` only if the voter's reward was not revoked for equivocation. Votes that
+    /// re-sign the same solution, or repeat the block's own solution, therefore add no hits: the
+    /// same rule as rewards (AIP-6 Section 5.4).
+    #[pallet::storage]
+    pub(super) type PendingDataSlotHits<T> = StorageValue<
+        _,
+        BTreeMap<(PublicKey, SectorIndex, PieceOffset, ScalarBytes, Slot), DataSlotWitness>,
+        ValueQuery,
+    >;
+
+    /// PoC-2: hits per data segment from slots filled at or after its blob became listed.
+    #[pallet::storage]
+    pub(super) type SegmentHits<T> = StorageMap<_, Twox64Concat, DataSegmentIndex, u32, ValueQuery>;
+
+    /// PoC-2: hits per blob.
+    #[pallet::storage]
+    pub(super) type BlobHits<T> = StorageMap<_, Blake2_128Concat, BlobId, u32, ValueQuery>;
+
+    /// PoC-2: data segments that became `Live` since the latest version, listed by the next one.
+    #[pallet::storage]
+    pub(super) type NewlyLive<T> = StorageValue<_, Vec<DataSegmentIndex>, ValueQuery>;
 
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
@@ -660,6 +890,137 @@ pub mod pallet {
             PotSlotIterations::<T>::put(pot_slot_iterations);
 
             Ok(())
+        }
+
+        /// PoC-2: set the number of history slots `H = ⌊φ · M⌋` (AIP-3 Section 5), once.
+        #[pallet::call_index(6)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(1, 1))]
+        pub fn set_history_slots(origin: OriginFor<T>, history_slots: u16) -> DispatchResult {
+            ensure_root(origin)?;
+            Self::do_set_history_slots(history_slots)
+        }
+
+        /// PoC-2: register a `Pending` data segment (blob extrinsics create them too).
+        #[pallet::call_index(7)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(1, 2))]
+        pub fn register_data_segment(
+            origin: OriginFor<T>,
+            commitment: subspace_core_primitives::segments::SegmentCommitment,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            Self::do_register_data_segment(commitment, None);
+            Ok(())
+        }
+
+        /// PoC-2: confirm a data segment's availability, `Pending → Live`, in place of the
+        /// attestation of AIP-6 Section 5.2.
+        #[pallet::call_index(8)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(2, 2))]
+        pub fn set_data_segment_live(
+            origin: OriginFor<T>,
+            index: DataSegmentIndex,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            Self::do_set_data_segment_status(index, DataSegmentStatus::Live)
+        }
+
+        /// PoC-2: create the next live-set version from the data segments that count.
+        #[pallet::call_index(9)]
+        #[pallet::weight(Weight::from_parts(50_000_000, 0).saturating_add(T::DbWeight::get().reads_writes(1_000, 4)))]
+        pub fn advance_live_set_version(origin: OriginFor<T>) -> DispatchResult {
+            ensure_root(origin)?;
+            Self::do_advance_live_set_version()?;
+            Ok(())
+        }
+
+        /// PoC-2: move a data segment's status forward by hand (`Dropped`, `Plotted`, `Demoted`,
+        /// soft and hard expiry), for tests and measurements.
+        #[pallet::call_index(10)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(2, 2))]
+        pub fn force_data_segment_status(
+            origin: OriginFor<T>,
+            index: DataSegmentIndex,
+            status: DataSegmentStatus,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            Self::do_set_data_segment_status(index, status)
+        }
+
+        /// PoC-2: open a blob (AIP-6 Section 2). Fees and quota (AIP-6 Sections 6 and 7) are not
+        /// part of the PoC.
+        #[pallet::call_index(11)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(1, 1))]
+        #[allow(clippy::too_many_arguments)]
+        pub fn open_blob(
+            origin: OriginFor<T>,
+            blob_id: BlobId,
+            retention: RetentionPredicate,
+            object: [u8; 32],
+            owner_refund: T::AccountId,
+            segments: u32,
+            length: u64,
+            availability_stage: u8,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_open_blob(
+                who,
+                blob_id,
+                retention,
+                object,
+                owner_refund,
+                segments,
+                length,
+                availability_stage,
+            )
+        }
+
+        /// PoC-2: the 128 source record commitments of one segment of an open blob. The chain
+        /// derives the segment's commitment from them (AIP-6 Section 3).
+        #[pallet::call_index(12)]
+        #[pallet::weight(Weight::from_parts(20_000_000_000, 0).saturating_add(T::DbWeight::get().reads_writes(1, 1)))]
+        pub fn add_records(
+            origin: OriginFor<T>,
+            blob_id: BlobId,
+            segment: u32,
+            record_commitments: Vec<subspace_core_primitives::pieces::RecordCommitment>,
+        ) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_add_records(who, blob_id, segment, record_commitments)
+        }
+
+        /// PoC-2: close a blob whose segments all have their commitments; its data segments are
+        /// registered as `Pending`.
+        #[pallet::call_index(13)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(2, 2).saturating_add(T::DbWeight::get().reads_writes(1, 1).saturating_mul(T::MaxBlobSegments::get().into())))]
+        pub fn close_blob(origin: OriginFor<T>, blob_id: BlobId) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_close_blob(who, blob_id)
+        }
+
+        /// PoC-2: confirm a closed blob's availability, setting all its data segments `Live`, in
+        /// place of the attestation of AIP-6 Section 5.2.
+        #[pallet::call_index(14)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(2, 2).saturating_mul(T::MaxBlobSegments::get().into()))]
+        pub fn set_blob_live(origin: OriginFor<T>, blob_id: BlobId) -> DispatchResult {
+            ensure_root(origin)?;
+            Self::do_set_blob_live(blob_id)
+        }
+
+        /// PoC-2: remove a blob that was not closed within `T_open`. Anyone may call it.
+        #[pallet::call_index(15)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(1, 1))]
+        pub fn drop_expired_blob(origin: OriginFor<T>, blob_id: BlobId) -> DispatchResult {
+            ensure_signed(origin)?;
+            Self::do_drop_expired_blob(blob_id)
+        }
+
+        /// PoC-2: release a blob whose predicate is `OnRelease` by its owner (source 0): soft
+        /// expiry now, hard expiry after the grace period and through the rate limiter.
+        #[pallet::call_index(16)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(3, 3).saturating_mul(T::MaxBlobSegments::get().into()))]
+        pub fn release_blob(origin: OriginFor<T>, blob_id: BlobId) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            Self::do_release_blob(who, blob_id)
         }
     }
 
@@ -876,6 +1237,17 @@ impl<T: Config> Pallet<T> {
             (Option<T::AccountId>, RewardSignature),
         >::default());
 
+        // PoC-2: the block's data-slot solution (verified in block import) is counted for
+        // `Plotted` in `on_finalize`, once votes of this block had their chance to reveal an
+        // equivocation; then predicate expiry and, at era boundaries, hard expiry (AIP-3
+        // Section 4, AIP-6 Section 5.4)
+        PendingDataSlotHits::<T>::kill();
+        match &pre_digest.solution().data_slot {
+            Some(witness) => PendingBlockDataSlotHit::<T>::put(witness.clone()),
+            None => PendingBlockDataSlotHit::<T>::kill(),
+        }
+        Self::process_data_segment_expiry(block_number, Self::should_era_change(block_number));
+
         // If solution range was updated in previous block, set it as current.
         if let sp_consensus_subspace::SolutionRanges {
             next: Some(next),
@@ -1023,6 +1395,24 @@ impl<T: Config> Pallet<T> {
     }
 
     fn do_finalize(_block_number: BlockNumberFor<T>) {
+        // PoC-2: count this block's data-slot solutions for `Plotted`, each solution once, and only
+        // those whose reward survived equivocation checks (AIP-6 Section 5.4)
+        if let Some(witness) = PendingBlockDataSlotHit::<T>::take()
+            && CurrentBlockAuthorInfo::<T>::get()
+                .is_some_and(|(.., reward_address)| reward_address.is_some())
+        {
+            Self::note_data_slot_solution(&witness);
+        }
+        let voters = CurrentBlockVoters::<T>::get().unwrap_or_default();
+        for (key, witness) in PendingDataSlotHits::<T>::take() {
+            if voters
+                .get(&key)
+                .is_some_and(|(reward_address, _signature)| reward_address.is_some())
+            {
+                Self::note_data_slot_solution(&witness);
+            }
+        }
+
         // Deposit the next solution range in the block finalization to account for solution range override extrinsic and
         // era change happens in the same block.
         if let Some(next_solution_range) = SolutionRanges::<T>::get().next {
@@ -1115,9 +1505,27 @@ impl<T: Config> Pallet<T> {
         let Vote::V0 {
             height,
             parent_hash,
+            slot,
             solution,
             ..
         } = signed_vote.vote;
+
+        // PoC-2: the vote's data-slot solution, verified by `check_vote`, is counted for `Plotted`
+        // in `on_finalize`, once per solution and only if not revoked for equivocation. An
+        // equivocating vote still dispatches (its pre-dispatch revokes rewards), so it must not
+        // be counted here.
+        if let Some(witness) = &solution.data_slot {
+            let key = (
+                solution.public_key,
+                solution.sector_index,
+                solution.piece_offset,
+                solution.chunk,
+                slot,
+            );
+            PendingDataSlotHits::<T>::mutate(|hits| {
+                hits.insert(key, witness.clone());
+            });
+        }
 
         Self::deposit_event(Event::FarmerVote {
             public_key: solution.public_key,
@@ -1496,23 +1904,31 @@ fn check_vote<T: Config>(
         T::RecentHistoryFraction::get().0,
         T::RecentHistoryFraction::get().1,
     );
-    let segment_index = sector_id
-        .derive_piece_index(
-            solution.piece_offset,
-            solution.history_size,
-            T::MaxPiecesInSector::get(),
-            recent_segments,
-            recent_history_fraction,
-        )
-        .segment_index();
+    // PoC-2: `H` has one source, the runtime; offsets from `H` up are data slots, whose piece is
+    // checked against its data segment, so no history segment commitment is needed for them
+    let history_slots = Pallet::<T>::history_slots();
+    // (one derivation over `H`, shared with the verifier)
+    let segment_commitment = if let Some(piece_index) = subspace_verification::history_piece_index(
+        &sector_id,
+        solution.piece_offset,
+        solution.history_size,
+        history_slots,
+        recent_segments,
+        recent_history_fraction,
+    ) {
+        let segment_index = piece_index.segment_index();
 
-    let segment_commitment = if let Some(segment_commitment) =
-        Pallet::<T>::segment_commitment(segment_index)
-    {
-        segment_commitment
+        if let Some(segment_commitment) = Pallet::<T>::segment_commitment(segment_index) {
+            segment_commitment
+        } else {
+            debug!(
+                "Vote verification error: no segment commitment for segment index {segment_index}"
+            );
+            return Err(CheckVoteError::UnknownSegmentCommitment);
+        }
     } else {
-        debug!("Vote verification error: no segment commitment for segment index {segment_index}");
-        return Err(CheckVoteError::UnknownSegmentCommitment);
+        // Data slot: its piece is checked against its data segment, never this value
+        subspace_core_primitives::segments::SegmentCommitment::default()
     };
 
     let sector_expiration_check_segment_commitment = Pallet::<T>::segment_commitment(
@@ -1531,12 +1947,18 @@ fn check_vote<T: Config>(
             solution_range: vote_verification_data.vote_solution_range,
             piece_check_params: Some(PieceCheckParams {
                 max_pieces_in_sector: T::MaxPiecesInSector::get(),
+                history_slots,
                 segment_commitment,
                 recent_segments,
                 recent_history_fraction,
                 min_sector_lifetime: T::MinSectorLifetime::get(),
                 current_history_size: Pallet::<T>::history_size(),
                 sector_expiration_check_segment_commitment,
+                // PoC-2: chain state the data-slot witness names (AIP-3 Section 7)
+                data_slot: solution
+                    .data_slot
+                    .as_ref()
+                    .map(Pallet::<T>::data_slot_piece_check_params),
             }),
         })
             .into(),
