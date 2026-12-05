@@ -14,12 +14,16 @@ mod mock;
 mod tests;
 #[cfg(test)]
 mod tests_poc2;
+#[cfg(test)]
+mod tests_live_sum_tree;
 
 #[cfg(feature = "runtime-benchmarks")]
 mod benchmarking;
 
 // PoC-2: data segments, live-set versions and the φ split (AIP-3, AIP-6)
 pub mod data_segments;
+// PoC-2: the live-set sum tree of AIP-3 Section 4a
+pub mod live_sum_tree;
 pub mod extensions;
 pub mod weights;
 
@@ -668,6 +672,36 @@ pub mod pallet {
     /// only Merkle proofs against the kept roots need them.
     #[pallet::storage]
     pub(super) type LiveSetLists<T> = StorageMap<_, Twox64Concat, u32, Vec<DataSegmentIndex>>;
+
+    /// PoC-2: live-set sum tree, band 0: 16 leaf words per item (AIP-3 Section 4a).
+    #[pallet::storage]
+    pub(super) type LiveTreeLeaves<T> = StorageMap<
+        _,
+        Twox64Concat,
+        u64,
+        [crate::live_sum_tree::Word; crate::live_sum_tree::GROUP],
+        ValueQuery,
+    >;
+
+    /// PoC-2: live-set sum tree, bands 1 and up: 16 nodes of level `4 × band` per item.
+    #[pallet::storage]
+    pub(super) type LiveTreeNodes<T> = StorageDoubleMap<
+        _,
+        Twox64Concat,
+        u8,
+        Twox64Concat,
+        u64,
+        [crate::live_sum_tree::Node; crate::live_sum_tree::GROUP],
+        ValueQuery,
+    >;
+
+    /// PoC-2: number of bands of the live-set sum tree; the root is at level `4 × bands`.
+    #[pallet::storage]
+    pub(super) type LiveTreeBands<T> = StorageValue<_, u8, ValueQuery>;
+
+    /// PoC-2: root of the live-set sum tree.
+    #[pallet::storage]
+    pub(super) type LiveTreeRoot<T> = StorageValue<_, crate::live_sum_tree::Node, ValueQuery>;
 
     /// PoC-2: latest live-set version (not necessarily active yet).
     #[pallet::storage]

@@ -1,0 +1,4 @@
+8745 headers 970171-978915, 60.2 days; MTP decreases: 0; timestamps out of order: 290
+Δ = 2 h over 1,721,466 rounds: anchor depth median 7, 1st percentile 1, min 1; colluding lookahead median 1.08 h, 99th percentile 1.70 h, max 1.92 h; rounds waiting for the anchor: 46677 (2.71e-02), longest wait 107.6 min
+Δ = 4 h over 1,721,466 rounds: anchor depth median 19, 1st percentile 7, min 1; colluding lookahead median 3.07 h, 99th percentile 3.70 h, max 3.92 h; rounds waiting for the anchor: 0 (0.00e+00)
+Δ = 6 h over 1,721,466 rounds: anchor depth median 31, 1st percentile 17, min 10; colluding lookahead median 5.07 h, 99th percentile 5.70 h, max 5.92 h; rounds waiting for the anchor: 0 (0.00e+00)
