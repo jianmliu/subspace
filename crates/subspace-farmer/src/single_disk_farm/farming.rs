@@ -293,6 +293,8 @@ where
         let mut problematic_sectors = Vec::new();
         let result = try {
             let start = Instant::now();
+            // Lock order, as in the piece reader and the PoC-2 refill: `sectors_metadata`, then
+            // `sectors_being_modified`
             let sectors_metadata = sectors_metadata.read().await;
 
             debug!(%slot, sector_count = %sectors_metadata.len(), "Reading sectors");

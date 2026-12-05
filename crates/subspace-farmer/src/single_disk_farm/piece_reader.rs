@@ -152,6 +152,11 @@ async fn read_pieces<PosTable, S>(
             continue;
         }
 
+        // Lock order, as in farming and the PoC-2 refill: `sectors_metadata`, then
+        // `sectors_being_modified`. The metadata lock is released once the sector's metadata is
+        // cloned; the being-modified lock is held while the piece is read, so the sector is not
+        // modified meanwhile.
+        let sectors_metadata_guard = sectors_metadata.read().await;
         let sectors_being_modified = &*sectors_being_modified.read().await;
 
         if sectors_being_modified.contains(&sector_index) {
@@ -160,7 +165,7 @@ async fn read_pieces<PosTable, S>(
         }
 
         let (sector_metadata, sector_count) = {
-            let sectors_metadata = sectors_metadata.read().await;
+            let sectors_metadata = sectors_metadata_guard;
 
             let sector_count = sectors_metadata.len() as SectorIndex;
 

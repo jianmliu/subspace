@@ -38,6 +38,7 @@ use subspace_farmer_components::file_ext::FileExt;
 use subspace_farmer_components::sector::SectorMetadataChecksummed;
 use subspace_kzg::Kzg;
 use subspace_proof_of_space::Table;
+use tokio::task;
 use tracing::{debug, info, warn};
 
 pub(super) struct DataSlotsRefillOptions {
@@ -145,24 +146,50 @@ where
 /// `sector_count` sectors (`versions_in_use`), only if every sector was accounted for: none
 /// appended since, and none being plotted, replotted or refilled by another task, whose versions
 /// were not read (a run pinned before the active version changed may still fill slots at an older
-/// version). Both locks are held while pruning, so no sector starts being modified or is appended
-/// meanwhile; a sector that starts after pins a version at least as recent as the one before the
-/// active one, which is never pruned. Whether it pruned.
+/// version). Whether it pruned.
+///
+/// The check and the version to keep from ([`DataSlots::keep_from`]) are taken together under
+/// both locks; the files are then removed on the blocking thread pool without holding them. A
+/// sector that starts being modified after the check pins the active version at that time, at
+/// least as recent as the one the check saw, and versions from the one before that are never
+/// pruned, so dropping the locks first prunes nothing such a sector uses.
+///
+/// Lock order (as in farming and the piece reader): `sectors_metadata`, then
+/// `sectors_being_modified`.
 async fn prune_live_sets(
-    data_slots: &DataSlots,
+    data_slots: &Arc<DataSlots>,
     directory: &Path,
     sectors_metadata: &AsyncRwLock<Vec<SectorMetadataChecksummed>>,
     sectors_being_modified: &AsyncRwLock<HashSet<SectorIndex>>,
     sector_count: SectorIndex,
     versions_in_use: &HashSet<u32>,
 ) -> bool {
-    let sectors_metadata = sectors_metadata.read().await;
-    let sectors_being_modified = sectors_being_modified.read().await;
-    if sectors_metadata.len() as SectorIndex != sector_count || !sectors_being_modified.is_empty() {
-        debug!("PoC-2: sectors changed during the refill pass, kept live lists not pruned");
+    let keep_from = {
+        let sectors_metadata = sectors_metadata.read().await;
+        let sectors_being_modified = sectors_being_modified.read().await;
+        if sectors_metadata.len() as SectorIndex != sector_count
+            || !sectors_being_modified.is_empty()
+        {
+            debug!("PoC-2: sectors changed during the refill pass, kept live lists not pruned");
+            return false;
+        }
+        data_slots.keep_from()
+    };
+    let Some(keep_from) = keep_from else {
+        // No active version: nothing is pruned
+        return false;
+    };
+    let result = task::spawn_blocking({
+        let data_slots = Arc::clone(data_slots);
+        let directory = directory.to_path_buf();
+        let versions_in_use = versions_in_use.clone();
+        move || data_slots.prune_live_sets(&directory, keep_from, &versions_in_use)
+    })
+    .await;
+    if let Err(error) = result {
+        warn!(%error, "PoC-2: kept live list pruning task failed");
         return false;
     }
-    data_slots.prune_live_sets(directory, versions_in_use);
     true
 }
 

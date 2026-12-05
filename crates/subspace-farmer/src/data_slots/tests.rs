@@ -47,6 +47,8 @@ pub(crate) struct MockNode {
     statuses: parking_lot::Mutex<HashMap<DataSegmentIndex, DataSegmentStatus>>,
     /// Whether `subspace_liveSetVersionInfo` fails (e.g. the node is unreachable)
     fail_version_info: std::sync::atomic::AtomicBool,
+    /// `DataSlotsInfo::data_segment_count` the node reports
+    segment_count: AtomicU64,
 }
 
 impl MockNode {
@@ -58,6 +60,7 @@ impl MockNode {
             lie: None,
             statuses: parking_lot::Mutex::default(),
             fail_version_info: std::sync::atomic::AtomicBool::new(false),
+            segment_count: AtomicU64::new(SEGMENT_COUNT),
         };
         node.add_version(VERSION, list);
         node
@@ -136,7 +139,7 @@ impl NodeClient for MockNode {
             active_live_set_version: Some(active),
             active_live_set_len: Some(committed.len() as u64),
             active_live_set_root: Some(live_set_root(&committed)),
-            data_segment_count: SEGMENT_COUNT,
+            data_segment_count: self.segment_count.load(Ordering::Relaxed),
             at: [9; 32],
         })
     }
@@ -632,8 +635,8 @@ async fn kept_live_set_outlives_the_node_window() {
 }
 
 /// Kept files that do not decode, record another root or length than the chain's, or whose list
-/// does not match the chain's root are rejected (and removed); a kept file of another version, or
-/// of a version unknown on chain, is rejected too
+/// does not match the chain's root are rejected (and removed); a kept file of another version is
+/// rejected too. A kept file of a version the node does not know is left on disk, unused.
 #[tokio::test]
 async fn tampered_kept_live_set_is_rejected() {
     let farm = tempfile::tempdir().unwrap();
@@ -752,8 +755,13 @@ async fn tampered_kept_live_set_is_rejected() {
     let state = data_slots.state.read();
     for version in [11, 12, 13, 14, 16, 18, 30] {
         assert!(!state.live_sets.contains_key(&version), "{version}");
+    }
+    for version in [11, 12, 13, 14, 16, 18] {
         assert!(!live_set_path(&dir, version).exists(), "{version}");
     }
+    // The node may be behind: not a wrong file
+    assert!(live_set_path(&dir, 30).exists());
+    assert!(state.unchecked_kept.contains(&30));
     assert!(state.live_sets.contains_key(&17));
     assert!(state.live_sets.contains_key(&VERSION));
 }
@@ -939,7 +947,8 @@ async fn pruning_removes_unused_versions_only() {
     }
 
     // Slots use versions 2 and 5; 4 is the one before the active version 5
-    data_slots.prune_live_sets(farm.path(), &HashSet::from([2, 5]));
+    let keep_from = data_slots.keep_from().unwrap();
+    data_slots.prune_live_sets(farm.path(), keep_from, &HashSet::from([2, 5]));
     let kept = (1..=5)
         .filter(|&version| live_set_path(&dir, version).exists())
         .collect::<Vec<_>>();
@@ -960,7 +969,7 @@ async fn pruning_removes_unused_versions_only() {
     );
 
     // Nothing in use any more: only the window is left
-    data_slots.prune_live_sets(farm.path(), &HashSet::new());
+    data_slots.prune_live_sets(farm.path(), keep_from, &HashSet::new());
     let kept = (1..=5)
         .filter(|&version| live_set_path(&dir, version).exists())
         .collect::<Vec<_>>();
@@ -1010,4 +1019,195 @@ async fn kept_live_set_of_another_chain_is_replaced_when_active() {
         2,
         PieceOffset::from(H)
     ));
+}
+
+/// Re-review item 2: a kept list of a version the node does not know yet (roots are never pruned
+/// on chain, so the node is behind) is left on disk and loaded once the node catches up; a kept
+/// list the chain's known root then disagrees with is removed
+#[tokio::test]
+async fn kept_list_of_a_version_the_node_does_not_know_waits_for_the_node() {
+    let farm = tempfile::tempdir().unwrap();
+    let dir = farm.path().join(LIVE_SETS_DIR);
+    fs::create_dir_all(&dir).unwrap();
+    let mut wrong = list_v2();
+    wrong.pop();
+    LiveSet::new(5, &list_v2(), SEGMENT_COUNT)
+        .unwrap()
+        .write(&live_set_path(&dir, 5))
+        .unwrap();
+    LiveSet::new(6, &wrong, SEGMENT_COUNT)
+        .unwrap()
+        .write(&live_set_path(&dir, 6))
+        .unwrap();
+
+    let node = Arc::new(MockNode::new(live_list()));
+    let data_slots = DataSlots::new(
+        Arc::clone(&node) as Arc<dyn NodeClient>,
+        None,
+        Duration::from_secs(60),
+    )
+    .await
+    .unwrap();
+    data_slots.add_farm_directory(farm.path()).await.unwrap();
+    for version in [5, 6] {
+        assert!(live_set_path(&dir, version).exists(), "{version}");
+        assert!(!data_slots.state.read().live_sets.contains_key(&version));
+        assert!(data_slots.state.read().unchecked_kept.contains(&version));
+    }
+    // Still behind on the next refresh: still kept, still unused
+    data_slots.refresh().await.unwrap();
+    assert!(live_set_path(&dir, 5).exists());
+    assert!(live_set_path(&dir, 6).exists());
+    assert!(!data_slots.state.read().live_sets.contains_key(&5));
+
+    // The node catches up (and no longer serves the lists): version 5 is loaded from the farm,
+    // version 6's file does not match the chain's root and is removed
+    node.add_version(5, list_v2());
+    node.add_version(6, list_v2());
+    node.kept.lock().retain(|&version| version < 5);
+    data_slots.refresh().await.unwrap();
+    assert_eq!(
+        data_slots.state.read().live_sets[&5].root(),
+        &live_set_root(&list_v2())
+    );
+    assert!(live_set_path(&dir, 5).exists());
+    assert!(!live_set_path(&dir, 6).exists());
+    assert!(!data_slots.state.read().live_sets.contains_key(&6));
+    assert!(data_slots.state.read().unchecked_kept.is_empty());
+}
+
+/// Re-review item 2: a kept list that cannot be read now (here: no permission) is left on disk and
+/// loaded once it can be read
+#[cfg(unix)]
+#[tokio::test]
+async fn kept_list_with_a_read_error_is_kept() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let farm = tempfile::tempdir().unwrap();
+    let dir = farm.path().join(LIVE_SETS_DIR);
+    fs::create_dir_all(&dir).unwrap();
+    let path = live_set_path(&dir, 2);
+    LiveSet::new(2, &list_v2(), SEGMENT_COUNT)
+        .unwrap()
+        .write(&path)
+        .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&path).is_ok() {
+        // Running with privileges that ignore permissions: no read error to test
+        return;
+    }
+    let error = LiveSet::read(&path, &version_info(2, &list_v2()), SEGMENT_COUNT).unwrap_err();
+    assert!(matches!(error, KeptListError::Io(_)), "{error}");
+
+    let node = Arc::new(MockNode::new(live_list()));
+    node.add_version(2, list_v2());
+    node.add_version(3, list_v2());
+    node.add_version(4, list_v2());
+    // Version 2 is no longer served
+    node.activate(4);
+    let data_slots = DataSlots::new(
+        Arc::clone(&node) as Arc<dyn NodeClient>,
+        None,
+        Duration::from_secs(60),
+    )
+    .await
+    .unwrap();
+    data_slots.add_farm_directory(farm.path()).await.unwrap();
+    assert!(path.exists());
+    assert!(!data_slots.state.read().live_sets.contains_key(&2));
+    data_slots.refresh().await.unwrap();
+    assert!(path.exists());
+    assert!(!data_slots.state.read().live_sets.contains_key(&2));
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    data_slots.refresh().await.unwrap();
+    assert!(tree_witness_verifies(
+        &data_slots,
+        &list_v2(),
+        2,
+        PieceOffset::from(H)
+    ));
+}
+
+/// Re-review item 2: a kept list that does not fit a stale, smaller count of data segments is left
+/// on disk and loaded once the count is current
+#[tokio::test]
+async fn kept_list_beyond_a_stale_count_is_kept() {
+    let farm = tempfile::tempdir().unwrap();
+    let dir = farm.path().join(LIVE_SETS_DIR);
+    fs::create_dir_all(&dir).unwrap();
+    let path = live_set_path(&dir, 2);
+    LiveSet::new(2, &list_v2(), SEGMENT_COUNT)
+        .unwrap()
+        .write(&path)
+        .unwrap();
+    let error = LiveSet::read(&path, &version_info(2, &list_v2()), 100).unwrap_err();
+    assert!(matches!(error, KeptListError::OutOfBounds(_)), "{error}");
+
+    let node = Arc::new(MockNode::new(live_list()));
+    node.add_version(2, list_v2());
+    let data_slots = DataSlots::new(
+        Arc::clone(&node) as Arc<dyn NodeClient>,
+        None,
+        Duration::from_secs(60),
+    )
+    .await
+    .unwrap();
+    // A stale reply: list_v2 names segments up to 321
+    node.segment_count.store(100, Ordering::Relaxed);
+    data_slots.refresh().await.unwrap();
+    data_slots.add_farm_directory(farm.path()).await.unwrap();
+    assert!(path.exists());
+    assert!(!data_slots.state.read().live_sets.contains_key(&2));
+    assert!(data_slots.state.read().unchecked_kept.contains(&2));
+
+    // Version 2 is no longer served, so it can only come from the farm
+    node.kept.lock().remove(&2);
+    node.segment_count.store(SEGMENT_COUNT, Ordering::Relaxed);
+    data_slots.refresh().await.unwrap();
+    assert!(data_slots.state.read().live_sets.contains_key(&2));
+    assert!(path.exists());
+}
+
+/// Re-review item 3: a reply with a huge number of data segments is rejected and does not lift
+/// the bound for later lists; an accepted large count is not latched either
+#[tokio::test]
+async fn huge_data_segment_count_does_not_disable_bounds() {
+    assert!(checked_data_segment_count(u64::MAX).is_err());
+    assert!(checked_data_segment_count(MAX_DATA_SEGMENT_COUNT + 1).is_err());
+    assert_eq!(
+        checked_data_segment_count(MAX_DATA_SEGMENT_COUNT).unwrap(),
+        MAX_DATA_SEGMENT_COUNT
+    );
+
+    let node = Arc::new(MockNode::new(live_list()));
+    let data_slots = DataSlots::new(
+        Arc::clone(&node) as Arc<dyn NodeClient>,
+        None,
+        Duration::from_secs(60),
+    )
+    .await
+    .unwrap();
+
+    node.segment_count.store(u64::MAX, Ordering::Relaxed);
+    assert!(data_slots.refresh().await.is_err());
+    assert!(data_slots.context().await.is_err());
+    assert_eq!(data_slots.data_segment_count(), SEGMENT_COUNT);
+
+    // Accepted (at the ceiling), then back to the real count
+    node.segment_count
+        .store(MAX_DATA_SEGMENT_COUNT, Ordering::Relaxed);
+    data_slots.refresh().await.unwrap();
+    node.segment_count.store(SEGMENT_COUNT, Ordering::Relaxed);
+    data_slots.refresh().await.unwrap();
+    assert_eq!(data_slots.data_segment_count(), SEGMENT_COUNT);
+
+    // A list naming a segment beyond the current count is still rejected, even though the chain
+    // committed to it (with a latched bound it would be accepted)
+    let mut beyond = list_v2();
+    beyond.push(DataSegmentIndex(SEGMENT_COUNT + 600));
+    node.add_version(2, beyond);
+    node.activate(2);
+    let error = data_slots.refresh().await.unwrap_err();
+    assert!(error.to_string().contains("names data segment"), "{error}");
 }
