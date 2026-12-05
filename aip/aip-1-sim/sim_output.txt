@@ -1,0 +1,31 @@
+2000 sampled blocks, 21859 solutions, 65 reward addresses; vote reward 0.3815 AI3; votes per block mean 9.93, median 7.0; top 1 / 10 / 100 addresses hold 43.3% / 88.4% / 100.0% of solutions
+per block: block reward (incl. proposer tax) mean 0.8402 AI3, votes 9.93 x 0.3815 = 3.7881 AI3; voters receive 82% of farming rewards
+balances: 65 addresses hold 5,904,584 AI3 free; 11 of 65 hold at least one year of their own vote income
+(a) every address stakes its whole free balance
+  R1 PoC (MIN 1 AI3, no cap): staked addresses 65 (100% of space): income x1.00; unstaked xnan; pool moved 54%; unpaid 0%; extra return on stake -0.0%/yr; largest stakers earn 20.18 x per TB of small stakers; income Gini 0.946 (space 0.872)
+  R2 alpha 0.5: staked addresses 65 (100% of space): income x1.00; unstaked xnan; pool moved 26%; unpaid 0%; extra return on stake -0.0%/yr; largest stakers earn 0.69 x per TB of small stakers; income Gini 0.850 (space 0.872)
+  R2 alpha 0.8: staked addresses 65 (100% of space): income x1.00; unstaked xnan; pool moved 10%; unpaid 0%; extra return on stake -0.0%/yr; largest stakers earn 0.86 x per TB of small stakers; income Gini 0.862 (space 0.872)
+(b) 10% of addresses stake 30 days of their own vote income
+  R1 PoC (MIN 1 AI3, no cap): staked addresses 8 (19% of space): income x4.63; unstaked x0.00; pool moved 75%; unpaid 11%; extra return on stake 4420.8%/yr; largest stakers earn nan x per TB of small stakers; income Gini 0.977 (space 0.872)
+  R2 alpha 0.5: staked addresses 8 (19% of space): income x2.82; unstaked x0.57; pool moved 35%; unpaid 0%; extra return on stake 2210.4%/yr; largest stakers earn nan x per TB of small stakers; income Gini 0.895 (space 0.872)
+  R2 alpha 0.8: staked addresses 8 (19% of space): income x1.73; unstaked x0.83; pool moved 14%; unpaid 0%; extra return on stake 884.2%/yr; largest stakers earn nan x per TB of small stakers; income Gini 0.877 (space 0.872)
+(b) 30% of addresses stake 30 days of their own vote income
+  R1 PoC (MIN 1 AI3, no cap): staked addresses 18 (30% of space): income x3.17; unstaked x0.00; pool moved 69%; unpaid 5%; extra return on stake 2641.5%/yr; largest stakers earn nan x per TB of small stakers; income Gini 0.965 (space 0.872)
+  R2 alpha 0.5: staked addresses 18 (30% of space): income x2.09; unstaked x0.53; pool moved 33%; unpaid 0%; extra return on stake 1320.8%/yr; largest stakers earn nan x per TB of small stakers; income Gini 0.883 (space 0.872)
+  R2 alpha 0.8: staked addresses 18 (30% of space): income x1.43; unstaked x0.81; pool moved 13%; unpaid 0%; extra return on stake 528.3%/yr; largest stakers earn nan x per TB of small stakers; income Gini 0.874 (space 0.872)
+(b) 60% of addresses stake 30 days of their own vote income
+  R1 PoC (MIN 1 AI3, no cap): staked addresses 37 (59% of space): income x1.69; unstaked x0.00; pool moved 53%; unpaid 1%; extra return on stake 842.0%/yr; largest stakers earn 32.85 x per TB of small stakers; income Gini 0.982 (space 0.872)
+  R2 alpha 0.5: staked addresses 37 (59% of space): income x1.35; unstaked x0.51; pool moved 20%; unpaid 0%; extra return on stake 421.0%/yr; largest stakers earn 1.01 x per TB of small stakers; income Gini 0.887 (space 0.872)
+  R2 alpha 0.8: staked addresses 37 (59% of space): income x1.14; unstaked x0.80; pool moved 8%; unpaid 0%; extra return on stake 168.4%/yr; largest stakers earn 1.01 x per TB of small stakers; income Gini 0.876 (space 0.872)
+(b) 10% of addresses stake 365 days of their own vote income
+  R1 PoC (MIN 1 AI3, no cap): staked addresses 6 (7% of space): income x9.08; unstaked x0.00; pool moved 76%; unpaid 34%; extra return on stake 808.2%/yr; largest stakers earn nan x per TB of small stakers; income Gini 0.974 (space 0.872)
+  R2 alpha 0.5: staked addresses 6 (7% of space): income x5.04; unstaked x0.68; pool moved 29%; unpaid 0%; extra return on stake 404.1%/yr; largest stakers earn nan x per TB of small stakers; income Gini 0.878 (space 0.872)
+  R2 alpha 0.8: staked addresses 6 (7% of space): income x2.62; unstaked x0.87; pool moved 12%; unpaid 0%; extra return on stake 161.6%/yr; largest stakers earn nan x per TB of small stakers; income Gini 0.869 (space 0.872)
+(b) 30% of addresses stake 365 days of their own vote income
+  R1 PoC (MIN 1 AI3, no cap): staked addresses 20 (71% of space): income x1.40; unstaked x0.00; pool moved 44%; unpaid 0%; extra return on stake 39.5%/yr; largest stakers earn 59.19 x per TB of small stakers; income Gini 0.979 (space 0.872)
+  R2 alpha 0.5: staked addresses 20 (71% of space): income x1.20; unstaked x0.51; pool moved 14%; unpaid 0%; extra return on stake 19.8%/yr; largest stakers earn 1.01 x per TB of small stakers; income Gini 0.905 (space 0.872)
+  R2 alpha 0.8: staked addresses 20 (71% of space): income x1.08; unstaked x0.80; pool moved 6%; unpaid 0%; extra return on stake 7.9%/yr; largest stakers earn 1.01 x per TB of small stakers; income Gini 0.884 (space 0.872)
+(b) 60% of addresses stake 365 days of their own vote income
+  R1 PoC (MIN 1 AI3, no cap): staked addresses 40 (42% of space): income x2.34; unstaked x0.00; pool moved 62%; unpaid 2%; extra return on stake 133.7%/yr; largest stakers earn 16.54 x per TB of small stakers; income Gini 0.950 (space 0.872)
+  R2 alpha 0.5: staked addresses 40 (42% of space): income x1.67; unstaked x0.52; pool moved 28%; unpaid 0%; extra return on stake 66.9%/yr; largest stakers earn 1.00 x per TB of small stakers; income Gini 0.846 (space 0.872)
+  R2 alpha 0.8: staked addresses 40 (42% of space): income x1.27; unstaked x0.81; pool moved 11%; unpaid 0%; extra return on stake 26.7%/yr; largest stakers earn 1.00 x per TB of small stakers; income Gini 0.859 (space 0.872)
