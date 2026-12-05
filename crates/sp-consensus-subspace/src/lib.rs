@@ -228,6 +228,55 @@ where
     }
 }
 
+/// PoC-2: a storage ticket (AIP-6 Section 5.4.1): an audit result from a data slot whose chunk
+/// lies within the era's ticket range, for a segment whose blob is `Live` and not yet
+/// `Recoverable`. It has the fields of a solution and is verified like one, but adds no fork weight
+/// and earns no block or vote reward. Unlike a vote it is not bound to a fork: it may be included
+/// within `W_t` eras of its slot. Identified by `(public_key, sector_index, piece_offset, slot)`.
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode, TypeInfo, DecodeWithMemTracking)]
+pub enum Ticket<RewardAddress> {
+    /// V0 of the storage ticket.
+    V0 {
+        /// Slot whose audit produced the ticket
+        slot: Slot,
+        /// The data-slot solution (`Solution::data_slot` must be present)
+        solution: Solution<RewardAddress>,
+        /// Proof of time of `slot`, from which the audit challenge is derived
+        proof_of_time: PotOutput,
+    },
+}
+
+impl<RewardAddress> Ticket<RewardAddress>
+where
+    RewardAddress: Encode,
+{
+    /// Solution contained within.
+    pub fn solution(&self) -> &Solution<RewardAddress> {
+        let Self::V0 { solution, .. } = self;
+        solution
+    }
+
+    /// Slot whose audit produced the ticket.
+    pub fn slot(&self) -> &Slot {
+        let Self::V0 { slot, .. } = self;
+        slot
+    }
+
+    /// Hash of the ticket, signed with the farmer's reward key.
+    pub fn hash(&self) -> H256 {
+        hashing::blake2_256(&self.encode()).into()
+    }
+}
+
+/// PoC-2: a storage ticket signed with the farmer's reward key.
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode, TypeInfo, DecodeWithMemTracking)]
+pub struct SignedTicket<RewardAddress> {
+    /// The ticket
+    pub ticket: Ticket<RewardAddress>,
+    /// Reward signature over `ticket.hash()`
+    pub signature: RewardSignature,
+}
+
 /// Signed farmer vote.
 #[derive(Debug, Clone, Eq, PartialEq, Encode, Decode, TypeInfo, DecodeWithMemTracking)]
 pub struct SignedVote<Number, Hash, RewardAddress> {
@@ -717,6 +766,18 @@ sp_api::decl_runtime_apis! {
         /// PoC-2: number of data segments ever registered; every data segment index, so every
         /// entry of any live list, is below it.
         fn data_segment_count() -> u64;
+
+        /// PoC-2: submit a storage ticket as an unsigned extrinsic (AIP-6 Section 5.4.4, stage
+        /// E1). Only useful in an offchain context.
+        fn submit_ticket_extrinsic(signed_ticket: SignedTicket<RewardAddress>);
+
+        /// PoC-2: the ticket range `r_t` of the current era (AIP-6 Section 5.4.1), `None` while
+        /// it cannot be computed yet.
+        fn ticket_range() -> Option<SolutionRange>;
+
+        /// PoC-2: the measured plotting rate `R̂` in sectors per day (AIP-6 Section 6), `None`
+        /// while the estimator's window has too little data.
+        fn plotting_rate_estimate() -> Option<u64>;
 
         /// PoC-2: root and length of a live-set version's list, without decoding the list.
         fn live_set_version_info(

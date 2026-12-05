@@ -26,8 +26,9 @@ use schnellru::{ByLength, LruMap};
 use sp_api::{ApiError, ProvideRuntimeApi};
 use sp_blockchain::HeaderBackend;
 use sp_consensus::SyncOracle;
-use sp_consensus_subspace::{ChainConstants, SubspaceApi};
-use sp_core::H256;
+use sp_consensus_subspace::{ChainConstants, SignedTicket, SubspaceApi};
+use parity_scale_codec::Decode;
+use sp_core::{Bytes, H256};
 use sp_objects::ObjectsApi;
 use sp_runtime::traits::Block as BlockT;
 use std::collections::hash_map::Entry;
@@ -252,6 +253,12 @@ pub trait SubspaceRpcApi {
         version: u32,
         at: Option<BlockHash>,
     ) -> Result<Option<subspace_rpc_primitives::LiveSetVersionInfo>, Error>;
+
+    /// PoC-2: submit a storage ticket (AIP-6 Section 5.4.4, stage E1) to the transaction pool as
+    /// an unsigned extrinsic. Unsafe: a farmer submits through its own node. The parameter is a
+    /// SCALE-encoded `SignedTicket<PublicKey>`, so the consensus types need no serde.
+    #[method(name = "subspace_submitTicket", with_extensions)]
+    fn submit_ticket(&self, signed_ticket: Bytes) -> Result<(), Error>;
 
     /// PoC-2: commitment and status of a data segment, at `at` (default: the best block)
     #[method(name = "subspace_dataSegment")]
@@ -980,6 +987,8 @@ where
                 active_live_set_version,
                 active_live_set_info,
                 runtime_api.data_segment_count(at)?,
+                runtime_api.ticket_range(at)?,
+                runtime_api.plotting_rate_estimate(at)?,
             )
         };
         let (
@@ -988,6 +997,8 @@ where
             active_live_set_version,
             active_live_set_info,
             data_segment_count,
+            ticket_range,
+            plotting_rate_estimate,
         ) = info.map_err(runtime_api_error)?;
         Ok(DataSlotsInfo {
             max_pieces_in_sector,
@@ -996,6 +1007,8 @@ where
             active_live_set_len: active_live_set_info.map(|(_root, len)| len),
             active_live_set_root: active_live_set_info.map(|(root, _len)| root),
             data_segment_count,
+            ticket_range,
+            plotting_rate_estimate,
             at: BlockHash::try_from(at.as_ref())
                 .map_err(|_| Error::StringError("Unsupported block hash size".to_string()))?,
         })
@@ -1065,6 +1078,21 @@ where
                 })
                 .collect(),
         ))
+    }
+
+    fn submit_ticket(
+        &self,
+        ext: &Extensions,
+        signed_ticket: Bytes,
+    ) -> Result<(), Error> {
+        check_if_safe(ext)?;
+        let signed_ticket = SignedTicket::<PublicKey>::decode(&mut signed_ticket.as_ref())
+            .map_err(|error| Error::StringError(format!("Invalid ticket encoding: {error}")))?;
+        let best_hash = self.client.info().best_hash;
+        self.client
+            .runtime_api()
+            .submit_ticket_extrinsic(best_hash, signed_ticket)
+            .map_err(runtime_api_error)
     }
 
     fn live_set_version_info(

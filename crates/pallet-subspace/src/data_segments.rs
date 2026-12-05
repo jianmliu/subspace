@@ -296,6 +296,24 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Root and length of a version's live list, without reading the list.
+    /// PoC-2 interface for storage tickets (AIP-6 Section 5.4.4): submit a ticket as an unsigned
+    /// extrinsic. Stub until the ticket call lands; the ticket is dropped.
+    pub fn submit_ticket(
+        _signed_ticket: sp_consensus_subspace::SignedTicket<T::AccountId>,
+    ) {
+        log::debug!("PoC-2: storage tickets are not implemented yet; ticket dropped");
+    }
+
+    /// PoC-2 interface: the ticket range `r_t` of the current era (AIP-6 Section 5.4.1). Stub.
+    pub fn ticket_range() -> Option<subspace_core_primitives::solutions::SolutionRange> {
+        None
+    }
+
+    /// PoC-2 interface: the measured plotting rate `R̂` in sectors per day (AIP-6 Section 6). Stub.
+    pub fn plotting_rate_estimate() -> Option<u64> {
+        None
+    }
+
     /// Number of data segments ever registered: every data segment index is below it, so it
     /// bounds the indices of any live list (review: callers bound lists before building a tree).
     pub fn data_segment_count() -> u64 {

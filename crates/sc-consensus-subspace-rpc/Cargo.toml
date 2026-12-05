@@ -17,6 +17,7 @@ async-oneshot.workspace = true
 futures.workspace = true
 futures-timer.workspace = true
 jsonrpsee = { workspace = true, features = ["server-core", "macros"] }
+parity-scale-codec = { workspace = true, features = ["std"] }
 parking_lot.workspace = true
 schnellru.workspace = true
 sc-client-api.workspace = true

@@ -205,6 +205,18 @@ sp_api::impl_runtime_apis! {
             unreachable!()
         }
 
+        fn submit_ticket_extrinsic(_signed_ticket: sp_consensus_subspace::SignedTicket<PublicKey>) {
+            unreachable!()
+        }
+
+        fn ticket_range() -> Option<subspace_core_primitives::solutions::SolutionRange> {
+            unreachable!()
+        }
+
+        fn plotting_rate_estimate() -> Option<u64> {
+            unreachable!()
+        }
+
         fn live_set_version_info(
             _version: u32,
         ) -> Option<(subspace_core_primitives::hashes::Blake3Hash, u64)> {

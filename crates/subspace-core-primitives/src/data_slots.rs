@@ -56,13 +56,26 @@ pub enum DataSegmentStatus {
     Demoted,
     /// Never confirmed
     Dropped,
+    /// PoC-2: every segment shown, by its own storage tickets, to have at least half of its pieces
+    /// held (AIP-6 Section 5.4). A milestone of a live blob after `Plotted`; appended last so the
+    /// encoding of the other statuses is unchanged.
+    Recoverable,
 }
 
 impl DataSegmentStatus {
     /// Whether pieces of a segment in this status count for solutions (AIP-3 Section 5), which is
     /// also whether the segment is in the live list
     pub fn counts_for_solutions(self) -> bool {
-        matches!(self, Self::Live | Self::Plotted | Self::SoftExpired)
+        matches!(
+            self,
+            Self::Live | Self::Plotted | Self::Recoverable | Self::SoftExpired
+        )
+    }
+
+    /// PoC-2: whether storage tickets for a segment in this status count (AIP-6 Section 5.4.1):
+    /// its blob is `Live` or `Plotted`, not yet `Recoverable`
+    pub fn takes_tickets(self) -> bool {
+        matches!(self, Self::Live | Self::Plotted)
     }
 }
 

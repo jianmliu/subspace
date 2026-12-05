@@ -12264,6 +12264,7 @@ dependencies = [
  "futures",
  "futures-timer",
  "jsonrpsee",
+ "parity-scale-codec",
  "parking_lot 0.13.0",
  "sc-client-api",
  "sc-consensus-subspace",

@@ -1604,6 +1604,33 @@ impl_runtime_apis! {
             Subspace::data_segment_count()
         }
 
+        fn submit_ticket_extrinsic(
+            signed_ticket: sp_consensus_subspace::SignedTicket<PublicKey>,
+        ) {
+            let sp_consensus_subspace::SignedTicket { ticket, signature } = signed_ticket;
+            let sp_consensus_subspace::Ticket::V0 {
+                slot,
+                solution,
+                proof_of_time,
+            } = ticket;
+            Subspace::submit_ticket(sp_consensus_subspace::SignedTicket {
+                ticket: sp_consensus_subspace::Ticket::V0 {
+                    slot,
+                    solution: solution.into_reward_address_format::<RewardAddress, AccountId32>(),
+                    proof_of_time,
+                },
+                signature,
+            });
+        }
+
+        fn ticket_range() -> Option<subspace_core_primitives::solutions::SolutionRange> {
+            Subspace::ticket_range()
+        }
+
+        fn plotting_rate_estimate() -> Option<u64> {
+            Subspace::plotting_rate_estimate()
+        }
+
         fn live_set_version_info(
             version: u32,
         ) -> Option<(subspace_core_primitives::hashes::Blake3Hash, u64)> {

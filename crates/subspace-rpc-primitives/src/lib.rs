@@ -183,6 +183,11 @@ pub struct DataSlotsInfo {
     /// Number of data segments ever registered: every entry of any live list is below it. Bound a
     /// list by it before building a tree (a tree's size follows its largest index).
     pub data_segment_count: u64,
+    /// The current era's storage-ticket range `r_t` (AIP-6 Section 5.4.1): a data-slot audit
+    /// result within it, for a segment that takes tickets, is a ticket. `None` while unknown.
+    pub ticket_range: Option<SolutionRange>,
+    /// The measured plotting rate `R̂` in sectors per day (AIP-6 Section 6), `None` while unknown
+    pub plotting_rate_estimate: Option<u64>,
     /// Block these values were read at
     pub at: BlockHash,
 }
@@ -242,6 +247,8 @@ mod poc2_tests {
             active_live_set_len: Some(9),
             active_live_set_root: Some(Blake3Hash::default()),
             data_segment_count: 12,
+            ticket_range: Some(1 << 40),
+            plotting_rate_estimate: Some(10_000),
             at: [7; 32],
         };
         assert_eq!(
