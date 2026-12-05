@@ -1873,18 +1873,16 @@ fn check_vote<T: Config>(
     // PoC-2: `H` has one source, the runtime; offsets from `H` up are data slots, whose piece is
     // checked against its data segment, so no history segment commitment is needed for them
     let history_slots = Pallet::<T>::history_slots();
-    let segment_commitment = if u16::from(solution.piece_offset) >= history_slots {
-        subspace_core_primitives::segments::SegmentCommitment::default()
-    } else {
-        let segment_index = sector_id
-            .derive_piece_index(
-                solution.piece_offset,
-                solution.history_size,
-                history_slots,
-                recent_segments,
-                recent_history_fraction,
-            )
-            .segment_index();
+    // (one derivation over `H`, shared with the verifier)
+    let segment_commitment = if let Some(piece_index) = subspace_verification::history_piece_index(
+        &sector_id,
+        solution.piece_offset,
+        solution.history_size,
+        history_slots,
+        recent_segments,
+        recent_history_fraction,
+    ) {
+        let segment_index = piece_index.segment_index();
 
         if let Some(segment_commitment) = Pallet::<T>::segment_commitment(segment_index) {
             segment_commitment
@@ -1894,6 +1892,9 @@ fn check_vote<T: Config>(
             );
             return Err(CheckVoteError::UnknownSegmentCommitment);
         }
+    } else {
+        // Data slot: its piece is checked against its data segment, never this value
+        subspace_core_primitives::segments::SegmentCommitment::default()
     };
 
     let sector_expiration_check_segment_commitment = Pallet::<T>::segment_commitment(

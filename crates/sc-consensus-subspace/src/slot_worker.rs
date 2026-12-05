@@ -528,32 +528,33 @@ where
 
             // Offsets from `H` up are data slots: their piece is checked against its data
             // segment, not a history segment
-            let segment_commitment = if u16::from(solution.piece_offset) >= history_slots {
-                subspace_core_primitives::segments::SegmentCommitment::default()
-            } else {
-                let segment_index = sector_id
-                    .derive_piece_index(
-                        solution.piece_offset,
-                        solution.history_size,
-                        history_slots,
-                        chain_constants.recent_segments(),
-                        chain_constants.recent_history_fraction(),
-                    )
-                    .segment_index();
-                let maybe_segment_commitment = self
-                    .segment_headers_store
-                    .get_segment_header(segment_index)
-                    .map(|segment_header| segment_header.segment_commitment());
+            // (one derivation over `H`, shared with the verifier)
+            let segment_commitment = match subspace_verification::history_piece_index(
+                &sector_id,
+                solution.piece_offset,
+                solution.history_size,
+                history_slots,
+                chain_constants.recent_segments(),
+                chain_constants.recent_history_fraction(),
+            ) {
+                None => subspace_core_primitives::segments::SegmentCommitment::default(),
+                Some(piece_index) => {
+                    let segment_index = piece_index.segment_index();
+                    let maybe_segment_commitment = self
+                        .segment_headers_store
+                        .get_segment_header(segment_index)
+                        .map(|segment_header| segment_header.segment_commitment());
 
-                match maybe_segment_commitment {
-                    Some(segment_commitment) => segment_commitment,
-                    None => {
-                        warn!(
-                            %slot,
-                            %segment_index,
-                            "Segment commitment not found",
-                        );
-                        continue;
+                    match maybe_segment_commitment {
+                        Some(segment_commitment) => segment_commitment,
+                        None => {
+                            warn!(
+                                %slot,
+                                %segment_index,
+                                "Segment commitment not found",
+                            );
+                            continue;
+                        }
                     }
                 }
             };

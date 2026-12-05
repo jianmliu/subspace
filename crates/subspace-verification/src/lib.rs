@@ -26,9 +26,9 @@ use subspace_core_primitives::data_slots::{
 #[cfg(feature = "kzg")]
 use subspace_core_primitives::hashes::blake3_254_hash_to_scalar;
 use subspace_core_primitives::hashes::{Blake3Hash, blake3_hash_list, blake3_hash_with_key};
-use subspace_core_primitives::pieces::PieceOffset;
 #[cfg(feature = "kzg")]
 use subspace_core_primitives::pieces::{PieceArray, Record, RecordWitness};
+use subspace_core_primitives::pieces::{PieceIndex, PieceOffset};
 use subspace_core_primitives::pot::PotOutput;
 use subspace_core_primitives::sectors::{EMPTY_DATA_SLOT_VERSION, SectorId, SectorSlotChallenge};
 #[cfg(feature = "kzg")]
@@ -224,6 +224,33 @@ pub fn is_within_solution_range(
     let solution_distance =
         calculate_solution_distance(global_challenge, chunk, sector_slot_challenge);
     (solution_distance <= solution_range / 2).then_some(solution_distance)
+}
+
+/// PoC-2: the history piece a history slot holds, drawn over the `history_slots` (`H = ⌊φ · M⌋`)
+/// as AIP-3 Section 5 specifies, or `None` for a data slot (`piece_offset >= history_slots`).
+///
+/// The one derivation shared by `verify_solution` (the piece's position) and its callers (block
+/// import, the slot worker and `pallet-subspace` votes look up the segment commitment of
+/// `segment_index()`), so a regression to `M` cannot reach only some of them. `H` and `M` pick the
+/// same position within a segment and differ only in the segment, beyond the minimum history
+/// size and for recent-history offsets.
+pub fn history_piece_index(
+    sector_id: &SectorId,
+    piece_offset: PieceOffset,
+    history_size: HistorySize,
+    history_slots: u16,
+    recent_segments: HistorySize,
+    recent_history_fraction: (HistorySize, HistorySize),
+) -> Option<PieceIndex> {
+    (u16::from(piece_offset) < history_slots).then(|| {
+        sector_id.derive_piece_index(
+            piece_offset,
+            history_size,
+            history_slots,
+            recent_segments,
+            recent_history_fraction,
+        )
+    })
 }
 
 /// Parameters for checking piece validity
@@ -527,16 +554,21 @@ where
             Some((data_segment_commitment, position)) => (data_segment_commitment, position),
             None => (
                 *segment_commitment,
-                sector_id
-                    .derive_piece_index(
-                        solution.piece_offset,
-                        solution.history_size,
-                        // PoC-2: history pieces are drawn over the history slots only
-                        *history_slots,
-                        *recent_segments,
-                        *recent_history_fraction,
-                    )
-                    .position(),
+                // PoC-2: history pieces are drawn over the history slots only; the slot-kind
+                // check above guarantees a history offset here
+                history_piece_index(
+                    &sector_id,
+                    solution.piece_offset,
+                    solution.history_size,
+                    *history_slots,
+                    *recent_segments,
+                    *recent_history_fraction,
+                )
+                .ok_or(Error::HistoryPieceAtDataOffset {
+                    piece_offset: u16::from(solution.piece_offset),
+                    history_slots: *history_slots,
+                })?
+                .position(),
             ),
         };
 
@@ -700,6 +732,52 @@ mod tests {
     use subspace_core_primitives::REWARD_SIGNING_CONTEXT;
 
     const HASH: [u8; 32] = [7u8; 32];
+
+    /// PoC-2: history pieces are drawn over `H`, not `M`. With history beyond the minimum
+    /// history size, an offset that is in the recent-history prefix of `M` slots but not of `H`
+    /// slots picks a different segment under `H` than under `M`; data-slot offsets have none.
+    #[test]
+    fn history_piece_index_is_drawn_over_history_slots() {
+        let hs = |n| HistorySize::from(core::num::NonZeroU64::new(n).unwrap());
+        let (max_pieces, history_slots) = (20u16, 10u16);
+        let (recent_segments, recent_history_fraction) = (hs(5), (hs(1), hs(10)));
+        let derive = |sector_id: &SectorId, offset: u16, history_size, slots| {
+            history_piece_index(
+                sector_id,
+                PieceOffset::from(offset),
+                history_size,
+                slots,
+                recent_segments,
+                recent_history_fraction,
+            )
+        };
+        let mut differing_sectors = 0;
+        for sector_index in 0..64u16 {
+            let sector_id = SectorId::new(Blake3Hash::from(HASH), sector_index, hs(51));
+            let over_h = derive(&sector_id, 3, hs(51), history_slots).unwrap();
+            let over_m = derive(&sector_id, 3, hs(51), max_pieces).unwrap();
+            // Same position within a segment either way
+            assert_eq!(over_h.position(), over_m.position());
+            if over_h.segment_index() != over_m.segment_index() {
+                differing_sectors += 1;
+            }
+            // Data-slot offsets have no history piece
+            assert_eq!(
+                derive(&sector_id, history_slots, hs(51), history_slots),
+                None
+            );
+            assert_eq!(
+                derive(&sector_id, max_pieces - 1, hs(51), history_slots),
+                None
+            );
+            // The last history slot has one
+            assert!(derive(&sector_id, history_slots - 1, hs(51), history_slots).is_some());
+        }
+        assert!(
+            differing_sectors > 0,
+            "H and M must pick different segments for some sectors"
+        );
+    }
 
     fn ordinary_pair() -> Keypair {
         MiniSecretKey::from_bytes(&[7u8; 32])

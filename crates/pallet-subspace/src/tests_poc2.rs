@@ -969,7 +969,10 @@ fn equivocating_data_slot_votes_add_no_hits() {
         let vote = data_slot_vote_for_dispatch(&keypair, 5, witness.clone());
         let resigned = data_slot_vote_for_dispatch(&keypair, 5, witness);
         assert_eq!(vote.vote, resigned.vote);
-        assert_ne!(vote.signature, resigned.signature, "sr25519 signing is randomized");
+        assert_ne!(
+            vote.signature, resigned.signature,
+            "sr25519 signing is randomized"
+        );
 
         Subspace::pre_dispatch_vote(&vote).unwrap();
         assert_ok!(Subspace::do_vote(vote.clone()));
@@ -984,7 +987,9 @@ fn equivocating_data_slot_votes_add_no_hits() {
             *vote.vote.slot(),
         );
         assert!(
-            pallet::CurrentBlockVoters::<Test>::get().unwrap()[&key].0.is_some(),
+            pallet::CurrentBlockVoters::<Test>::get().unwrap()[&key]
+                .0
+                .is_some(),
             "the first copy is a valid vote"
         );
         assert_eq!(
@@ -993,7 +998,9 @@ fn equivocating_data_slot_votes_add_no_hits() {
         );
         assert_ok!(Subspace::do_vote(resigned));
         assert!(
-            pallet::CurrentBlockVoters::<Test>::get().unwrap()[&key].0.is_none(),
+            pallet::CurrentBlockVoters::<Test>::get().unwrap()[&key]
+                .0
+                .is_none(),
             "the equivocation revoked the solution's reward"
         );
 
@@ -1022,7 +1029,12 @@ fn equivocating_data_slot_votes_add_no_hits() {
         Subspace::pre_dispatch_vote(&vote).unwrap();
         assert_ok!(Subspace::do_vote(vote));
         // The vote's equivocation revoked the block author's reward
-        assert!(pallet::CurrentBlockAuthorInfo::<Test>::get().unwrap().5.is_none());
+        assert!(
+            pallet::CurrentBlockAuthorInfo::<Test>::get()
+                .unwrap()
+                .5
+                .is_none()
+        );
 
         <Subspace as Hooks<u64>>::on_finalize(5);
         assert_eq!(pallet::DataSlotSolutionsPerVersion::<Test>::get(1), 0);

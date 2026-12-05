@@ -532,22 +532,25 @@ where
             None => None,
         };
         // Offsets from `H` up are data slots: their piece is checked against its data segment
-        let segment_commitment = if u16::from(solution.piece_offset) >= history_slots {
-            subspace_core_primitives::segments::SegmentCommitment::default()
-        } else {
-            let piece_index = sector_id.derive_piece_index(
+        // (one derivation over `H`, shared with the verifier)
+        let segment_commitment = if let Some(piece_index) =
+            subspace_verification::history_piece_index(
+                &sector_id,
                 solution.piece_offset,
                 solution.history_size,
                 history_slots,
                 chain_constants.recent_segments(),
                 chain_constants.recent_history_fraction(),
-            );
+            ) {
             let segment_index = piece_index.segment_index();
 
             self.segment_headers_store
                 .get_segment_header(segment_index)
                 .map(|segment_header| segment_header.segment_commitment())
                 .ok_or(Error::SegmentCommitmentNotFound(segment_index))?
+        } else {
+            // Data slot: its piece is checked against its data segment, never this value
+            subspace_core_primitives::segments::SegmentCommitment::default()
         };
 
         let sector_expiration_check_segment_commitment = self
