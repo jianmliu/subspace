@@ -18,5 +18,11 @@ subspace-erasure-coding = { workspace = true, features = ["std"] }
 subspace-kzg = { workspace = true, features = ["std"] }
 subspace-verification = { workspace = true, features = ["std", "kzg"] }
 
+[dev-dependencies]
+futures.workspace = true
+subspace-archiving.workspace = true
+subspace-farmer-components.workspace = true
+subspace-proof-of-space.workspace = true
+
 [lints]
 workspace = true

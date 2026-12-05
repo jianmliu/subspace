@@ -15592,10 +15592,14 @@ dependencies = [
 name = "subspace-data-segments"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "parity-scale-codec",
+ "subspace-archiving",
  "subspace-core-primitives",
  "subspace-erasure-coding",
+ "subspace-farmer-components",
  "subspace-kzg",
+ "subspace-proof-of-space",
  "subspace-verification",
 ]
 
