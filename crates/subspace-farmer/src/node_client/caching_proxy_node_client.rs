@@ -17,7 +17,7 @@ use subspace_core_primitives::pieces::{Piece, PieceIndex};
 use subspace_core_primitives::segments::{DataSegmentIndex, SegmentHeader, SegmentIndex};
 use subspace_process::AsyncJoinOnDrop;
 use subspace_rpc_primitives::{
-    DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership,
+    DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership, LiveSetVersionInfo,
     MAX_SEGMENT_HEADERS_PER_REQUEST, RewardSignatureResponse, RewardSigningInfo, SlotInfo,
     SolutionResponse,
 };
@@ -461,6 +461,14 @@ where
         at: Option<BlockHash>,
     ) -> anyhow::Result<Option<Vec<DataSegmentIndex>>> {
         self.inner.live_set(version, at).await
+    }
+
+    async fn live_set_version_info(
+        &self,
+        version: u32,
+        at: Option<BlockHash>,
+    ) -> anyhow::Result<Option<LiveSetVersionInfo>> {
+        self.inner.live_set_version_info(version, at).await
     }
 
     async fn live_set_memberships(

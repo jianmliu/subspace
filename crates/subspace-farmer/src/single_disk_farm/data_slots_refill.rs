@@ -5,6 +5,12 @@
 //! segment no longer counts, are refilled at the active version with
 //! [`refill_dead_slots`] in one rewrite per sector.
 //!
+//! A sector that is being modified by another task (plotted, replotted, or marked by farming) is
+//! skipped, and so is a sector farming found problematic (its metadata replaced by a dummy one,
+//! pending replot): a refill never clears another task's mark nor overrides that metadata. Kept
+//! live lists no data slot of the farm uses are pruned only after a pass that read the versions of
+//! every sector, with no sector being modified or appended meanwhile.
+//!
 //! PoC-2: the sector is rewritten in place (plot file, then its metadata) while it is marked as
 //! being modified, so it is neither audited nor read meanwhile. This is not crash-safe: a crash
 //! between the two writes leaves a sector whose metadata does not match its contents. A staging
@@ -17,7 +23,7 @@ use anyhow::anyhow;
 use async_lock::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use parity_scale_codec::Encode;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 use subspace_core_primitives::PublicKey;
@@ -85,21 +91,24 @@ where
     let mut sectors_rewritten = 0_usize;
     let mut slots_refilled = 0_usize;
     let mut slots_unavailable = 0_usize;
-    // Versions stored in data slots before this pass, of every sector read; complete only if no
-    // sector failed. Sectors skipped as being modified are being plotted at a recent version.
+    // Versions stored in data slots before this pass, of every sector read; complete only if every
+    // sector was read (none failed or was skipped as being modified by another task)
     let mut versions_in_use = HashSet::new();
     let mut complete = true;
     for sector_index in 0..sector_count {
         match refill_sector::<PosTable>(options, &context, sector_index, &mut versions_in_use).await
         {
-            Ok(Some(outcome)) => {
+            Ok(SectorRefill::Refilled(outcome)) => {
                 if outcome.sector_metadata.is_some() {
                     sectors_rewritten += 1;
                 }
                 slots_refilled += outcome.refilled.len();
                 slots_unavailable += outcome.unavailable.len();
             }
-            Ok(None) => {}
+            Ok(SectorRefill::Unchanged) => {}
+            Ok(SectorRefill::BeingModified) => {
+                complete = false;
+            }
             Err(error) => {
                 complete = false;
                 warn!(%sector_index, %error, "PoC-2: failed to refill data slots of sector");
@@ -109,9 +118,15 @@ where
 
     // Kept live lists no data slot of this farm uses any more
     if complete {
-        options
-            .data_slots
-            .prune_live_sets(&options.directory, &versions_in_use);
+        prune_live_sets(
+            &options.data_slots,
+            &options.directory,
+            &options.sectors_metadata,
+            &options.sectors_being_modified,
+            sector_count,
+            &versions_in_use,
+        )
+        .await;
     }
 
     info!(
@@ -126,17 +141,53 @@ where
     Ok(())
 }
 
-/// Refill one sector; `None` if it was skipped (being modified, or nothing to refill)
+/// Prune the farm's kept live lists after a pass that read the versions of the first
+/// `sector_count` sectors (`versions_in_use`), only if every sector was accounted for: none
+/// appended since, and none being plotted, replotted or refilled by another task, whose versions
+/// were not read (a run pinned before the active version changed may still fill slots at an older
+/// version). Both locks are held while pruning, so no sector starts being modified or is appended
+/// meanwhile; a sector that starts after pins a version at least as recent as the one before the
+/// active one, which is never pruned. Whether it pruned.
+async fn prune_live_sets(
+    data_slots: &DataSlots,
+    directory: &Path,
+    sectors_metadata: &AsyncRwLock<Vec<SectorMetadataChecksummed>>,
+    sectors_being_modified: &AsyncRwLock<HashSet<SectorIndex>>,
+    sector_count: SectorIndex,
+    versions_in_use: &HashSet<u32>,
+) -> bool {
+    let sectors_metadata = sectors_metadata.read().await;
+    let sectors_being_modified = sectors_being_modified.read().await;
+    if sectors_metadata.len() as SectorIndex != sector_count || !sectors_being_modified.is_empty() {
+        debug!("PoC-2: sectors changed during the refill pass, kept live lists not pruned");
+        return false;
+    }
+    data_slots.prune_live_sets(directory, versions_in_use);
+    true
+}
+
+/// Result of [`refill_sector`]
+enum SectorRefill {
+    /// Data slots refilled (or none of the pieces was available); the sector's versions were read
+    Refilled(RefillOutcome),
+    /// Nothing to refill, or the sector is pending replot; its versions are accounted for
+    Unchanged,
+    /// Being modified by another task: skipped, its versions were not read
+    BeingModified,
+}
+
+/// Refill one sector
 async fn refill_sector<PosTable>(
     options: &DataSlotsRefillOptions,
     context: &DataSlotsContext,
     sector_index: SectorIndex,
     versions_in_use: &mut HashSet<u32>,
-) -> anyhow::Result<Option<RefillOutcome>>
+) -> anyhow::Result<SectorRefill>
 where
     PosTable: Table,
 {
-    // Neither audited nor read while it is rewritten, and not replotted concurrently
+    // Neither audited nor read while it is rewritten, and not replotted concurrently. A mark set
+    // by another task is never touched here.
     if !options
         .sectors_being_modified
         .write()
@@ -144,7 +195,7 @@ where
         .insert(sector_index)
     {
         debug!(%sector_index, "PoC-2: sector is being modified, refill skipped");
-        return Ok(None);
+        return Ok(SectorRefill::BeingModified);
     }
     let result =
         refill_sector_inner::<PosTable>(options, context, sector_index, versions_in_use).await;
@@ -156,12 +207,30 @@ where
     result
 }
 
+/// Whether `sector_metadata` is the dummy farming puts in place of a problematic sector's
+/// metadata so that it is replotted (no s-bucket has any chunk, which a plotted sector never has)
+fn is_pending_replot(sector_metadata: &SectorMetadataChecksummed) -> bool {
+    sector_metadata.s_bucket_sizes.iter().all(|&size| size == 0)
+}
+
+/// Whether the in-memory metadata of `sector_index` is still `expected` (not replaced, e.g. by
+/// farming's dummy metadata, since it was read)
+fn metadata_unchanged(
+    sectors_metadata: &[SectorMetadataChecksummed],
+    sector_index: SectorIndex,
+    expected: &[u8],
+) -> bool {
+    sectors_metadata
+        .get(sector_index as usize)
+        .is_some_and(|current| current.encode() == expected)
+}
+
 async fn refill_sector_inner<PosTable>(
     options: &DataSlotsRefillOptions,
     context: &DataSlotsContext,
     sector_index: SectorIndex,
     versions_in_use: &mut HashSet<u32>,
-) -> anyhow::Result<Option<RefillOutcome>>
+) -> anyhow::Result<SectorRefill>
 where
     PosTable: Table,
 {
@@ -187,11 +256,17 @@ where
         .get(sector_index as usize)
         .cloned()
     else {
-        return Ok(None);
+        return Ok(SectorRefill::Unchanged);
     };
+    // Pending replot: the replot fills its data slots at a recent version
+    if is_pending_replot(&sector_metadata) {
+        debug!(%sector_index, "PoC-2: sector is pending replot, refill skipped");
+        return Ok(SectorRefill::Unchanged);
+    }
+    let encoded_sector_metadata_before = sector_metadata.encode();
     let history_slots = data_slots.history_slots();
     if *pieces_in_sector <= history_slots {
-        return Ok(None);
+        return Ok(SectorRefill::Unchanged);
     }
 
     let sector_offset = u64::from(sector_index) * *sector_size as u64;
@@ -232,7 +307,7 @@ where
         }
     }
     if to_refill == 0 {
-        return Ok(None);
+        return Ok(SectorRefill::Unchanged);
     }
 
     // Take mutex briefly to make sure encoding is allowed right now
@@ -265,6 +340,16 @@ where
                 sector_output.len()
             ));
         }
+        // Farming may have found the sector problematic meanwhile and replaced its metadata to
+        // have it replotted: leave it to the replot
+        if !metadata_unchanged(
+            &sectors_metadata.read().await,
+            sector_index,
+            &encoded_sector_metadata_before,
+        ) {
+            debug!(%sector_index, "PoC-2: sector metadata changed during refill, left to replot");
+            return Ok(SectorRefill::Unchanged);
+        }
         // PoC-2: in-place rewrite, see module docs
         plot_file.write_all_at(&sector_output, sector_offset)?;
         let encoded_sector_metadata = new_sector_metadata.encode();
@@ -272,12 +357,18 @@ where
             &encoded_sector_metadata,
             RESERVED_PLOT_METADATA + u64::from(sector_index) * encoded_sector_metadata.len() as u64,
         )?;
-        if let Some(existing) = sectors_metadata
-            .write()
-            .await
-            .get_mut(sector_index as usize)
+        // On disk plot and metadata match; in memory, a dummy metadata set meanwhile (pending
+        // replot) is kept
         {
-            *existing = new_sector_metadata.clone();
+            let mut sectors_metadata = sectors_metadata.write().await;
+            if metadata_unchanged(
+                &sectors_metadata,
+                sector_index,
+                &encoded_sector_metadata_before,
+            ) && let Some(existing) = sectors_metadata.get_mut(sector_index as usize)
+            {
+                *existing = new_sector_metadata.clone();
+            }
         }
 
         info!(
@@ -297,5 +388,8 @@ where
         );
     }
 
-    Ok(Some(outcome))
+    Ok(SectorRefill::Refilled(outcome))
 }
+
+#[cfg(test)]
+mod tests;

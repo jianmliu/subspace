@@ -20,8 +20,8 @@ use subspace_core_primitives::BlockHash;
 use subspace_core_primitives::pieces::{Piece, PieceIndex};
 use subspace_core_primitives::segments::{DataSegmentIndex, SegmentHeader, SegmentIndex};
 use subspace_rpc_primitives::{
-    DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership, RewardSignatureResponse,
-    RewardSigningInfo, SlotInfo, SolutionResponse,
+    DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership, LiveSetVersionInfo,
+    RewardSignatureResponse, RewardSigningInfo, SlotInfo, SolutionResponse,
 };
 
 /// Abstraction of the Node Client
@@ -89,6 +89,19 @@ pub trait NodeClient: fmt::Debug + Send + Sync + 'static {
         _version: u32,
         _at: Option<BlockHash>,
     ) -> anyhow::Result<Option<Vec<DataSegmentIndex>>> {
+        Err(anyhow!(
+            "Data slots are not supported by this node client (PoC-2)"
+        ))
+    }
+
+    /// PoC-2: `subspace_liveSetVersionInfo`, root and length of a live-set version at `at`, kept
+    /// on chain for every version (also those whose list the node no longer serves), `None` if
+    /// unknown. Every live list the farmer keeps or fetches is checked against it.
+    async fn live_set_version_info(
+        &self,
+        _version: u32,
+        _at: Option<BlockHash>,
+    ) -> anyhow::Result<Option<LiveSetVersionInfo>> {
         Err(anyhow!(
             "Data slots are not supported by this node client (PoC-2)"
         ))

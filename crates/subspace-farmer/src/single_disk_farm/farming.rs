@@ -469,8 +469,10 @@ where
                 .call_simple(&FarmingNotification::NonFatalError(Arc::new(error)));
 
             for sector_index in problematic_sectors.drain(..) {
-                // Inform others that this sector is being modified
-                sectors_being_modified.write().await.insert(sector_index);
+                // Inform others that this sector is being modified. PoC-2: if another task (a
+                // replot or a data-slot refill) already marked it, its mark is left alone: that
+                // task removes it, and a refill does not override the dummy metadata set below
+                let marked_here = sectors_being_modified.write().await.insert(sector_index);
                 // Replace metadata with a dummy one, so it will be picked up for replotting next
                 if let Some(existing_sector_metadata) = sectors_metadata
                     .write()
@@ -485,7 +487,9 @@ where
                     });
                 }
                 // Inform others that this sector is no longer being modified
-                sectors_being_modified.write().await.remove(&sector_index);
+                if marked_here {
+                    sectors_being_modified.write().await.remove(&sector_index);
+                }
             }
         } else {
             non_fatal_errors = 0;

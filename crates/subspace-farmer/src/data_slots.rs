@@ -4,16 +4,19 @@
 //! [`DataSlots`] is shared by the plotters, the farms and the refill pass of one farmer process. It
 //! learns `H`, `M` and the active live-set version from the node (`subspace_dataSlotsInfo`),
 //! fetches each version's live list once (`subspace_liveSet`) and builds its [`LiveSetTree`]
-//! locally. The active version's list is checked against the root the node reports for it, so the
-//! farmer never takes the target of a slot on trust: targets always come from
+//! locally. Every list, fetched or kept, is checked against the root and length chain state holds
+//! for its version (`subspace_dataSlotsInfo` for the active one, `subspace_liveSetVersionInfo` for
+//! any other), so the farmer never takes the target of a slot on trust: targets always come from
 //! [`derive_data_slot`] over a list whose root it checked, and commitments and statuses of data
-//! segments come from chain state (`subspace_dataSegment`).
+//! segments come from chain state (`subspace_dataSegment`). Before a tree is built from a list,
+//! the list is bounded by the number of data segments on chain ([`check_live_list_bounds`]): a
+//! tree's size follows its largest index, so an unbounded index would allocate without limit.
 //!
 //! Per plotting or refill run, [`DataSlots::context`] pins one block (`at`) and the active version:
 //! [`DataSlotsContext`] is the [`DataPieceSource`] for that run. Pieces are read from a local
 //! directory (`--poc2-data-pieces-dir`) laid out as `<dir>/data-segment-<index>/piece-<position>.bin`
-//! (raw bytes of one [`Piece`]); the file only supplies bytes, the segment commitment and position
-//! the piece is checked against come from chain state.
+//! (raw bytes of one [`Piece`]), on the blocking thread pool; the file only supplies bytes, the
+//! segment commitment and position the piece is checked against come from chain state.
 //!
 //! [`DataSlots`] is also the [`DataSlotWitnessProvider`] used when proving: the witness of a data
 //! slot comes from the local tree of the slot's stored version, and is withheld once the segment
@@ -22,20 +25,35 @@
 //! The node keeps the trees of the active version, the one before it and newer ones only (AIP-3
 //! Section 4a); older versions keep just their root and length on chain, so their lists are no
 //! longer served while slots filled at them still count. Each farm therefore keeps the list of
-//! every version it may have filled slots at, written when this process sees the version active
-//! and its list checked against the root: `<farm>/poc2-live-sets/<version>.bin`
+//! every version it may have filled slots at: `<farm>/poc2-live-sets/<version>.bin`
 //! ([`PersistedLiveSet`], SCALE). Lists are kept rather than per-slot proofs: one list serves the
 //! targets (refill) and the witnesses of every slot at its version, and at 541,000 live segments
 //! it is about 4.3 MB, whereas a proof is about 0.5 KB per slot (over 200 MB for 500,000 data
-//! slots). Kept lists are loaded on start, checked against the root and length recorded with
-//! them, and pruned by the refill pass once no data slot of the farm uses them.
+//! slots).
+//!
+//! A kept list is never trusted for being on disk: it is checked against the chain's root and
+//! length of its version when it is loaded (or, if the node cannot be asked then, before it is
+//! first used), and a list the chain disagrees with is removed (and written again from the node
+//! while the node still serves it). Only lists in memory, all checked, are written to farms. Two
+//! farms holding different lists for a version cannot both match the chain; the one that does is
+//! kept. Writes go through a temporary file unique to the writer, synced, renamed and the
+//! directory synced, on the blocking thread pool; stray temporary files are removed when a farm
+//! is added, and failed writes are retried on the next refresh. The refill pass prunes kept lists
+//! no data slot of the farm uses any more.
+//!
+//! PoC-2 limit: in cluster mode the controller forwards these calls to the node over NATS; a whole
+//! live list (4.3 MB at 541,000 segments) does not fit one NATS message (2 MiB `max_payload`), so
+//! it is transferred in chunks (`ClusterControllerDataSlotsRequest::LiveSetChunk`). Cluster mode
+//! has no pieces directory, so its data slots stay empty.
 
 use crate::node_client::NodeClient;
 use async_lock::Mutex as AsyncMutex;
 use parity_scale_codec::{Decode, Encode};
 use parking_lot::RwLock;
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use std::{fmt, fs, io};
@@ -50,8 +68,9 @@ use subspace_farmer_components::data_slots::{
     DataPiece, DataPieceSource, DataSlotWitnessProvider, DataSlotsOptions, EMPTY_DATA_SLOT_VERSION,
     is_fill_version,
 };
-use subspace_rpc_primitives::{DataSegmentState, DataSlotsInfo};
+use subspace_rpc_primitives::{DataSegmentState, DataSlotsInfo, LiveSetVersionInfo};
 use tokio::sync::watch;
+use tokio::task;
 use tracing::{debug, info, warn};
 
 /// How often [`DataSlots`] re-reads the active version and the status of the data segments
@@ -75,18 +94,53 @@ pub fn live_set_path(live_sets_dir: &Path, version: u32) -> PathBuf {
     live_sets_dir.join(format!("{version}.bin"))
 }
 
-/// A live list as kept on disk: the list, and the length and root chain state reported for the
-/// version when the list was checked (while the version was active). Checked again on load.
+/// Marker in the names of temporary files a kept list is written through
+/// (`<version>.bin.tmp-<pid>-<n>`)
+const TEMP_FILE_MARKER: &str = ".bin.tmp-";
+
+/// Bytes of an encoded [`PersistedLiveSet`] besides its segments (8 bytes each): version, length,
+/// root and at most 9 bytes of compact length prefix
+const PERSISTED_LIVE_SET_OVERHEAD: u64 = 4 + 8 + 32 + 9;
+
+/// A live list as kept on disk: the list, and the length and root chain state holds for the
+/// version. Checked against chain state again on load.
 #[derive(Debug, Encode, Decode)]
 pub struct PersistedLiveSet {
     /// Live-set version
     pub version: u32,
-    /// Length chain state reported for the version
+    /// Length chain state holds for the version
     pub len: u64,
-    /// Root chain state reported for the version
+    /// Root chain state holds for the version
     pub root: Blake3Hash,
     /// Live segments in increasing order
     pub segments: Vec<DataSegmentIndex>,
+}
+
+/// Bound a live list of `version` by `data_segment_count`, the number of data segments ever
+/// registered on chain (`DataSlotsInfo::data_segment_count`): every entry of a real list is
+/// below it, and so is its length. Checked before a tree is built from any list, since a tree's
+/// size follows its largest index.
+pub fn check_live_list_bounds(
+    version: u32,
+    segments: &[DataSegmentIndex],
+    data_segment_count: u64,
+) -> anyhow::Result<()> {
+    if segments.len() as u64 > data_segment_count {
+        return Err(anyhow::anyhow!(
+            "Live list of version {version} has {} entries, more than the {data_segment_count} data \
+            segments on chain",
+            segments.len()
+        ));
+    }
+    if let Some(max) = segments.iter().max()
+        && max.0 >= data_segment_count
+    {
+        return Err(anyhow::anyhow!(
+            "Live list of version {version} names data segment {}, chain has {data_segment_count}",
+            max.0
+        ));
+    }
+    Ok(())
 }
 
 /// Live list of one live-set version with its sum tree (AIP-3 Section 4a), built locally.
@@ -108,39 +162,58 @@ impl fmt::Debug for LiveSet {
 }
 
 impl LiveSet {
-    /// Build the tree of `segments`, the live list of `version`
-    pub fn new(version: u32, segments: &[DataSegmentIndex]) -> Self {
-        let tree = LiveSetTree::new(segments);
+    /// Build the tree of `segments`, the live list of `version`, once the list is bounded by
+    /// `data_segment_count` ([`check_live_list_bounds`]). Not checked against a root: see
+    /// [`Self::new_checked`].
+    pub fn new(
+        version: u32,
+        segments: &[DataSegmentIndex],
+        data_segment_count: u64,
+    ) -> anyhow::Result<Self> {
+        // Bounds checked first for a precise error; the bounded constructor checks the indexes
+        // again before it allocates
+        check_live_list_bounds(version, segments, data_segment_count)?;
+        let tree = LiveSetTree::new_bounded(segments, data_segment_count).ok_or_else(|| {
+            anyhow::anyhow!("Live list of version {version} is out of the data segment range")
+        })?;
         let root = tree.root();
-        Self {
+        Ok(Self {
             version,
             tree,
             root,
-        }
+        })
     }
 
-    /// [`Self::new`], checked against the length and root chain state reports for `version`.
-    /// A list that does not match is rejected: the farmer never derives targets from it.
+    /// [`Self::new`], checked against the version, length and root chain state holds
+    /// (`expected`). A list that does not match is rejected: the farmer never derives targets
+    /// from it.
     pub fn new_checked(
-        version: u32,
         segments: &[DataSegmentIndex],
-        expected_len: u64,
-        expected_root: &Blake3Hash,
+        data_segment_count: u64,
+        expected: &LiveSetVersionInfo,
     ) -> anyhow::Result<Self> {
-        let live_set = Self::new(version, segments);
-        live_set.check(expected_len, expected_root)?;
+        let live_set = Self::new(expected.version, segments, data_segment_count)?;
+        live_set.check(expected)?;
         Ok(live_set)
     }
 
-    fn check(&self, expected_len: u64, expected_root: &Blake3Hash) -> anyhow::Result<()> {
-        if self.len() != expected_len {
+    fn check(&self, expected: &LiveSetVersionInfo) -> anyhow::Result<()> {
+        if self.version != expected.version {
             return Err(anyhow::anyhow!(
-                "Live list of version {} has {} segments, chain says {expected_len}",
+                "Live list of version {} checked against version {}",
                 self.version,
-                self.len()
+                expected.version
             ));
         }
-        if &self.root != expected_root {
+        if self.len() != expected.len {
+            return Err(anyhow::anyhow!(
+                "Live list of version {} has {} segments, chain says {}",
+                self.version,
+                self.len(),
+                expected.len
+            ));
+        }
+        if self.root != expected.root {
             return Err(anyhow::anyhow!(
                 "Live list of version {} does not match the live-set root on chain",
                 self.version
@@ -149,35 +222,88 @@ impl LiveSet {
         Ok(())
     }
 
-    /// Read the list of `version` kept at `path` and check it against the length and root
-    /// recorded with it. A file that does not decode, names another version or does not match
-    /// its root and length is rejected.
-    pub fn read(path: &Path, version: u32) -> anyhow::Result<Self> {
+    /// Read the list kept at `path` and check it against `expected`, the version, length and root
+    /// chain state holds. A file larger than a list bounded by `data_segment_count` could be, one
+    /// that does not decode, names another version, records another root or length, or whose
+    /// list does not match is rejected.
+    ///
+    /// Blocking: reads the file.
+    pub fn read(
+        path: &Path,
+        expected: &LiveSetVersionInfo,
+        data_segment_count: u64,
+    ) -> anyhow::Result<Self> {
+        let max_size =
+            PERSISTED_LIVE_SET_OVERHEAD.saturating_add(data_segment_count.saturating_mul(8));
+        let size = fs::metadata(path)?.len();
+        if size > max_size {
+            return Err(anyhow::anyhow!(
+                "{} is {size} bytes, more than a list of at most {data_segment_count} segments",
+                path.display()
+            ));
+        }
         let bytes = fs::read(path)?;
         let persisted = PersistedLiveSet::decode(&mut bytes.as_slice())
             .map_err(|error| anyhow::anyhow!("Failed to decode {}: {error}", path.display()))?;
-        if persisted.version != version {
+        if persisted.version != expected.version {
             return Err(anyhow::anyhow!(
-                "{} holds version {} instead of {version}",
+                "{} holds version {} instead of {}",
                 path.display(),
-                persisted.version
+                persisted.version,
+                expected.version
             ));
         }
-        Self::new_checked(version, &persisted.segments, persisted.len, &persisted.root)
+        if persisted.len != expected.len || persisted.root != expected.root {
+            return Err(anyhow::anyhow!(
+                "{} records a root or length other than the chain's",
+                path.display()
+            ));
+        }
+        Self::new_checked(&persisted.segments, data_segment_count, expected)
     }
 
-    /// Write the list to `path` (through a temporary file and a rename, so a crash never leaves
-    /// a partial file under the final name)
+    /// Write the list to `path` through a temporary file unique to this writer, synced and renamed,
+    /// then sync the directory: a crash never leaves a partial file under the final name, and
+    /// concurrent writers of one version never share a temporary file.
+    ///
+    /// Blocking: writes the file.
     pub fn write(&self, path: &Path) -> io::Result<()> {
+        static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
         let persisted = PersistedLiveSet {
             version: self.version,
             len: self.len(),
             root: self.root,
             segments: self.tree.segments().to_vec(),
         };
-        let tmp = path.with_extension("bin.tmp");
-        fs::write(&tmp, persisted.encode())?;
-        fs::rename(&tmp, path)
+        let file_name = path
+            .file_name()
+            .ok_or_else(|| io::Error::other(format!("{} has no file name", path.display())))?;
+        let mut tmp_name = file_name.to_os_string();
+        tmp_name.push(format!(
+            ".tmp-{}-{}",
+            std::process::id(),
+            TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let tmp = path.with_file_name(tmp_name);
+
+        let result = (|| {
+            let mut file = fs::File::create(&tmp)?;
+            file.write_all(&persisted.encode())?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&tmp, path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        result?;
+        // Persist the rename (not supported for directories on every platform)
+        #[cfg(unix)]
+        if let Some(dir) = path.parent() {
+            fs::File::open(dir)?.sync_all()?;
+        }
+        Ok(())
     }
 
     /// Live-set version
@@ -242,17 +368,20 @@ impl LiveSet {
 
 #[derive(Debug, Default)]
 struct State {
-    /// Active version's list, checked against its root
+    /// Active version's list
     active: Option<Arc<LiveSet>>,
-    /// Lists of every version seen so far or loaded from a farm (a version's list never
-    /// changes)
+    /// Lists of every version seen so far or loaded from a farm, each checked against the root
+    /// and length chain state holds for its version (a version's list never changes). Only these
+    /// are written to farms.
     live_sets: HashMap<u32, Arc<LiveSet>>,
-    /// Versions in `live_sets` whose list was checked against a root: seen active by this
-    /// process, or loaded from a farm's kept lists. Only these are written to farms.
-    checked: HashSet<u32>,
-    /// `<farm>/poc2-live-sets` of every farm, where checked lists are kept (see
+    /// `<farm>/poc2-live-sets` of every farm, where lists are kept (see
     /// [`DataSlots::add_farm_directory`])
     live_sets_dirs: Vec<PathBuf>,
+    /// Lists whose write to a farm failed, retried on the next refresh
+    pending_writes: HashSet<(PathBuf, u32)>,
+    /// Number of data segments on chain, as of the last `subspace_dataSlotsInfo`: bounds every
+    /// list before a tree is built from it
+    data_segment_count: u64,
     /// Versions slots were filled at that are neither kept nor served by the node, logged once
     missing_versions: HashSet<u32>,
     /// Whether data segments count for solutions, as of the last refresh
@@ -325,6 +454,7 @@ impl DataSlots {
             history_slots = %info.history_slots,
             active_live_set_version = ?info.active_live_set_version,
             active_live_set_len = ?info.active_live_set_len,
+            data_segment_count = %info.data_segment_count,
             pieces_dir = ?data_slots.pieces_dir,
             "PoC-2: data slots"
         );
@@ -437,28 +567,39 @@ impl DataSlots {
         Ok(info)
     }
 
+    /// Number of data segments on chain as of the last `subspace_dataSlotsInfo`
+    fn data_segment_count(&self) -> u64 {
+        self.state.read().data_segment_count
+    }
+
     /// Make `info`'s active version current, fetching and checking its list if needed
     async fn update_active(&self, info: &DataSlotsInfo) -> anyhow::Result<Option<Arc<LiveSet>>> {
-        let mut replaced = false;
+        // Only grows on chain; a stale reply must not shrink the bound
+        let data_segment_count = {
+            let mut state = self.state.write();
+            state.data_segment_count = state.data_segment_count.max(info.data_segment_count);
+            state.data_segment_count
+        };
         let active = match (
             info.active_live_set_version,
             info.active_live_set_len,
             info.active_live_set_root,
         ) {
             (Some(version), Some(len), Some(root)) => {
-                // Cached lists may have been fetched while not active (unchecked) or kept by a farm
-                // for another chain: check now, and fetch again if they do not match
+                let expected = LiveSetVersionInfo { version, root, len };
+                // Lists in memory were checked against the chain when they were loaded or
+                // fetched; check again against the active root (cheap), and fetch again if they
+                // do not match
                 let cached =
                     self.state
                         .read()
                         .live_sets
                         .get(&version)
                         .cloned()
-                        .filter(|live_set| match live_set.check(len, &root) {
+                        .filter(|live_set| match live_set.check(&expected) {
                             Ok(()) => true,
                             Err(error) => {
                                 warn!(%error, "PoC-2: cached live list replaced from the node");
-                                replaced = true;
                                 false
                             }
                         });
@@ -474,7 +615,11 @@ impl DataSlots {
                                     "Node has no live list for active version {version}"
                                 )
                             })?;
-                        Arc::new(LiveSet::new_checked(version, &segments, len, &root)?)
+                        Arc::new(LiveSet::new_checked(
+                            &segments,
+                            data_segment_count,
+                            &expected,
+                        )?)
                     }
                 };
                 Some(live_set)
@@ -487,28 +632,30 @@ impl DataSlots {
             }
         };
 
-        let mut state = self.state.write();
-        let mut newly_checked = None;
-        if let Some(live_set) = &active {
-            state
-                .live_sets
-                .insert(live_set.version, Arc::clone(live_set));
-            state.missing_versions.remove(&live_set.version);
-            if state.checked.insert(live_set.version) || replaced {
-                newly_checked = Some((Arc::clone(live_set), state.live_sets_dirs.clone()));
+        let (previous, to_keep) = {
+            let mut state = self.state.write();
+            let mut to_keep = None;
+            if let Some(live_set) = &active {
+                let previous = state
+                    .live_sets
+                    .insert(live_set.version, Arc::clone(live_set));
+                state.missing_versions.remove(&live_set.version);
+                // New in memory (fetched now): keep it in every farm while the node still serves
+                // it, replacing what a farm may hold under that version without having been
+                // checked
+                if previous.is_none_or(|previous| !Arc::ptr_eq(&previous, live_set)) {
+                    to_keep = Some((Arc::clone(live_set), state.live_sets_dirs.clone()));
+                }
             }
-        }
-        let previous = state.active.as_ref().map(|live_set| live_set.version);
-        state.active.clone_from(&active);
-        drop(state);
+            let previous = state.active.as_ref().map(|live_set| live_set.version);
+            state.active.clone_from(&active);
+            (previous, to_keep)
+        };
 
-        // Keep the list in every farm while the node still serves it: once the version falls out
-        // of the node's kept window only its root is on chain, and slots filled at it still need
-        // witnesses for as long as their segment counts
-        if let Some((live_set, live_sets_dirs)) = newly_checked {
-            for live_sets_dir in &live_sets_dirs {
-                keep_live_set(live_sets_dir, &live_set, replaced);
-            }
+        // Once the version falls out of the node's kept window only its root is on chain, and
+        // slots filled at it still need witnesses for as long as their segment counts
+        if let Some((live_set, live_sets_dirs)) = to_keep {
+            self.keep_live_set(live_set, live_sets_dirs, true).await;
         }
 
         let current = active.as_ref().map(|live_set| live_set.version);
@@ -524,9 +671,9 @@ impl DataSlots {
         Ok(active)
     }
 
-    /// List of `version`: seen active by this process, kept by a farm, or else fetched at `at`.
-    /// Lists fetched for a version other than the active one cannot be checked against a root
-    /// (the node reports only the active root), so they are used but never kept in farms.
+    /// List of `version`, checked against the root and length chain state holds for it at `at`:
+    /// from memory, else kept by a farm, else fetched from the node at `at`. `None` if the
+    /// version is unknown on chain, or neither kept nor served.
     async fn live_set(
         &self,
         version: u32,
@@ -535,22 +682,117 @@ impl DataSlots {
         if let Some(live_set) = self.state.read().live_sets.get(&version) {
             return Ok(Some(Arc::clone(live_set)));
         }
-        let Some(segments) = self.node_client.live_set(version, at).await? else {
+        let Some(expected) = self.node_client.live_set_version_info(version, at).await? else {
             return Ok(None);
         };
-        debug!(%version, len = %segments.len(), "PoC-2: fetched live list of an inactive version");
-        let live_set = Arc::new(LiveSet::new(version, &segments));
-        Ok(Some(Arc::clone(
-            self.state
-                .write()
-                .live_sets
-                .entry(version)
-                .or_insert(live_set),
-        )))
+        if expected.version != version {
+            return Err(anyhow::anyhow!(
+                "Node answered version {} for version {version}",
+                expected.version
+            ));
+        }
+        let data_segment_count = self.data_segment_count();
+        let live_sets_dirs = self.state.read().live_sets_dirs.clone();
+
+        // Kept by a farm but not loaded yet (e.g. the chain could not be asked on start)
+        let kept = {
+            let expected = expected.clone();
+            task::spawn_blocking(move || {
+                load_kept_live_set(&live_sets_dirs, &expected, data_segment_count)
+            })
+            .await?
+        };
+        let (live_set, fetched) = match kept {
+            Some(live_set) => (Arc::new(live_set), false),
+            None => {
+                let Some(segments) = self.node_client.live_set(version, at).await? else {
+                    return Ok(None);
+                };
+                debug!(%version, len = %segments.len(), "PoC-2: fetched live list of an inactive version");
+                (
+                    Arc::new(LiveSet::new_checked(
+                        &segments,
+                        data_segment_count,
+                        &expected,
+                    )?),
+                    true,
+                )
+            }
+        };
+
+        let (live_set, inserted, live_sets_dirs) = {
+            let mut state = self.state.write();
+            let inserted = !state.live_sets.contains_key(&version);
+            let live_set = Arc::clone(state.live_sets.entry(version).or_insert(live_set));
+            (live_set, inserted, state.live_sets_dirs.clone())
+        };
+        if fetched
+            && inserted
+            && self
+                .keep_from()
+                .is_some_and(|keep_from| version >= keep_from)
+        {
+            self.keep_live_set(Arc::clone(&live_set), live_sets_dirs, true)
+                .await;
+        }
+        Ok(Some(live_set))
     }
 
-    /// Re-read the active version, fetch versions witnesses were asked for, and refresh the status
-    /// of every data segment witnesses were asked for
+    /// Write `live_set` to every directory of `live_sets_dirs` (replacing a file already there if
+    /// `replace`), on the blocking thread pool. Failed writes are retried on the next refresh.
+    async fn keep_live_set(
+        &self,
+        live_set: Arc<LiveSet>,
+        live_sets_dirs: Vec<PathBuf>,
+        replace: bool,
+    ) {
+        if live_sets_dirs.is_empty() {
+            return;
+        }
+        let version = live_set.version;
+        let failed = task::spawn_blocking({
+            let live_sets_dirs = live_sets_dirs.clone();
+            move || {
+                live_sets_dirs
+                    .into_iter()
+                    .filter(|live_sets_dir| !write_kept_live_set(live_sets_dir, &live_set, replace))
+                    .collect::<Vec<_>>()
+            }
+        })
+        .await
+        .unwrap_or_else(|error| {
+            warn!(%error, %version, "PoC-2: live list write task failed");
+            live_sets_dirs
+        });
+        if !failed.is_empty() {
+            self.state.write().pending_writes.extend(
+                failed
+                    .into_iter()
+                    .map(|live_sets_dir| (live_sets_dir, version)),
+            );
+        }
+    }
+
+    /// Retry the writes of kept lists that failed, for farms and versions still kept
+    async fn retry_pending_writes(&self) {
+        let pending = {
+            let mut state = self.state.write();
+            std::mem::take(&mut state.pending_writes)
+                .into_iter()
+                .filter(|(live_sets_dir, _version)| state.live_sets_dirs.contains(live_sets_dir))
+                .filter_map(|(live_sets_dir, version)| {
+                    Some((live_sets_dir, Arc::clone(state.live_sets.get(&version)?)))
+                })
+                .collect::<Vec<_>>()
+        };
+        for (live_sets_dir, live_set) in pending {
+            self.keep_live_set(live_set, vec![live_sets_dir], true)
+                .await;
+        }
+    }
+
+    /// Re-read the active version, fetch versions witnesses were asked for, retry failed writes of
+    /// kept lists, and refresh the status of every data segment witnesses were asked for
     pub async fn refresh(&self) -> anyhow::Result<()> {
         let info = self.info().await?;
         let at = Some(info.at);
@@ -558,16 +800,28 @@ impl DataSlots {
 
         let wanted_versions = std::mem::take(&mut self.state.write().wanted_versions);
         for version in wanted_versions {
-            if self.live_set(version, at).await?.is_some() {
-                self.state.write().missing_versions.remove(&version);
-            } else if self.state.write().missing_versions.insert(version) {
-                warn!(
-                    %version,
-                    "PoC-2: live list of a version stored in the plot is neither kept by a farm \
-                    nor served by the node, its data slots get no witness until refilled"
-                );
+            match self.live_set(version, at).await {
+                Ok(Some(_live_set)) => {
+                    self.state.write().missing_versions.remove(&version);
+                }
+                Ok(None) => {
+                    if self.state.write().missing_versions.insert(version) {
+                        warn!(
+                            %version,
+                            "PoC-2: live list of a version stored in the plot is neither kept by a \
+                            farm nor served by the node, its data slots get no witness until \
+                            refilled"
+                        );
+                    }
+                }
+                Err(error) => {
+                    warn!(%version, %error, "PoC-2: failed to get live list, retrying later");
+                    self.state.write().wanted_versions.insert(version);
+                }
             }
         }
+
+        self.retry_pending_writes().await;
 
         let segments = {
             let mut state = self.state.write();
@@ -604,86 +858,98 @@ impl DataSlots {
             .map(|active| active.version.saturating_sub(1))
     }
 
-    /// Keep live lists in the farm at `farm_dir` (`<farm_dir>/poc2-live-sets`): load the lists
-    /// kept there (each checked against the root and length recorded with it; files that fail are
-    /// skipped with a warning), write the checked lists of the versions from the one before the
-    /// active one up, and from now on write every newly active version's list there too.
-    ///
-    /// Blocking: reads and writes files.
-    pub fn add_farm_directory(&self, farm_dir: &Path) -> anyhow::Result<()> {
+    /// Keep live lists in the farm at `farm_dir` (`<farm_dir>/poc2-live-sets`): remove stray
+    /// temporary files, load the lists kept there, each checked against the root and length chain
+    /// state holds for its version (a list the chain disagrees with, or a version unknown on
+    /// chain, is removed; a list that cannot be checked now is left on disk and checked when
+    /// first used), write the lists of the versions from the one before the active one up, and
+    /// from now on write every newly active version's list there too.
+    pub async fn add_farm_directory(&self, farm_dir: &Path) -> anyhow::Result<()> {
         let live_sets_dir = farm_dir.join(LIVE_SETS_DIR);
-        fs::create_dir_all(&live_sets_dir)?;
+        let kept_versions = {
+            let live_sets_dir = live_sets_dir.clone();
+            task::spawn_blocking(move || prepare_live_sets_dir(&live_sets_dir)).await??
+        };
 
-        let mut loaded = Vec::new();
-        for entry in fs::read_dir(&live_sets_dir)? {
-            let path = entry?.path();
-            let Some(version) = kept_version(&path) else {
-                continue;
-            };
-            let result = LiveSet::read(&path, version).and_then(|live_set| {
-                // Two farms keeping different lists for one version: keep the first one loaded
-                // (both were checked against the root seen when they were written)
-                let state = self.state.read();
-                let conflicts = state.checked.contains(&version)
-                    && state
-                        .live_sets
-                        .get(&version)
-                        .is_some_and(|known| known.root() != live_set.root());
-                if conflicts {
-                    Err(anyhow::anyhow!(
-                        "another farm keeps a different list for it"
-                    ))
-                } else {
-                    Ok(live_set)
+        let data_segment_count = self.data_segment_count();
+        let mut rejected = Vec::new();
+        for version in kept_versions {
+            let path = live_set_path(&live_sets_dir, version);
+            let expected = match self.node_client.live_set_version_info(version, None).await {
+                Ok(Some(expected)) if expected.version == version => expected,
+                Ok(_) => {
+                    warn!(path = %path.display(), "PoC-2: kept live list of a version unknown on chain removed");
+                    remove_kept_live_set(path).await;
+                    continue;
                 }
-            });
-            match result {
-                Ok(live_set) => loaded.push(Arc::new(live_set)),
                 Err(error) => {
-                    // Rewritten from the node if the version is still kept there and active
+                    warn!(
+                        path = %path.display(),
+                        %error,
+                        "PoC-2: kept live list not checked against the chain now, checked when used"
+                    );
+                    continue;
+                }
+            };
+            let result = {
+                let path = path.clone();
+                task::spawn_blocking(move || LiveSet::read(&path, &expected, data_segment_count))
+                    .await?
+            };
+            match result {
+                Ok(live_set) => {
+                    debug!(%version, len = %live_set.len(), "PoC-2: loaded kept live list");
+                    let mut state = self.state.write();
+                    state.missing_versions.remove(&version);
+                    // Lists that match the same root and length are the same set: whichever was
+                    // loaded first is used
+                    state
+                        .live_sets
+                        .entry(version)
+                        .or_insert_with(|| Arc::new(live_set));
+                }
+                Err(error) => {
+                    // Written again below if another farm or the node gave a checked list
                     warn!(
                         path = %path.display(),
                         %error,
                         "PoC-2: kept live list rejected and removed"
                     );
-                    if let Err(error) = fs::remove_file(&path) {
-                        warn!(path = %path.display(), %error, "PoC-2: failed to remove kept live list");
-                    }
+                    remove_kept_live_set(path).await;
+                    rejected.push(version);
                 }
             }
         }
 
         let keep_from = self.keep_from();
-        let mut state = self.state.write();
-        for live_set in loaded {
-            debug!(version = %live_set.version, len = %live_set.len(), "PoC-2: loaded kept live list");
-            state.missing_versions.remove(&live_set.version);
-            if state.checked.insert(live_set.version) {
-                // A list fetched unchecked from the node is replaced by the checked one
-                state.live_sets.insert(live_set.version, live_set);
+        let to_write = {
+            let mut state = self.state.write();
+            let to_write = state
+                .live_sets
+                .iter()
+                .filter(|&(version, _live_set)| {
+                    rejected.contains(version)
+                        || keep_from.is_some_and(|keep_from| *version >= keep_from)
+                })
+                .map(|(_version, live_set)| Arc::clone(live_set))
+                .collect::<Vec<_>>();
+            if !state.live_sets_dirs.contains(&live_sets_dir) {
+                state.live_sets_dirs.push(live_sets_dir.clone());
             }
-        }
-        let to_write = state
-            .checked
-            .iter()
-            .filter(|&&version| keep_from.is_some_and(|keep_from| version >= keep_from))
-            .filter_map(|version| state.live_sets.get(version).cloned())
-            .collect::<Vec<_>>();
-        if !state.live_sets_dirs.contains(&live_sets_dir) {
-            state.live_sets_dirs.push(live_sets_dir.clone());
-        }
-        drop(state);
+            to_write
+        };
 
         for live_set in to_write {
-            keep_live_set(&live_sets_dir, &live_set, false);
+            self.keep_live_set(live_set, vec![live_sets_dir.clone()], false)
+                .await;
         }
         Ok(())
     }
 
     /// Remove from the farm at `farm_dir` the kept lists of versions none of its data slots use
-    /// any more (`versions_in_use`: every version stored in its data slots), except the active
-    /// version, the one before it and newer ones. Lists no farm keeps any more are dropped from
-    /// memory too.
+    /// any more (`versions_in_use`: every version stored in its data slots, of every sector),
+    /// except the active version, the one before it and newer ones. Lists no farm keeps any more
+    /// are dropped from memory too.
     ///
     /// Blocking: reads and removes files.
     pub fn prune_live_sets(&self, farm_dir: &Path, versions_in_use: &HashSet<u32>) {
@@ -721,12 +987,14 @@ impl DataSlots {
         let mut state = self.state.write();
         let live_sets_dirs = state.live_sets_dirs.clone();
         for version in pruned {
+            state
+                .pending_writes
+                .remove(&(live_sets_dir.clone(), version));
             let kept_elsewhere = live_sets_dirs
                 .iter()
                 .any(|dir| live_set_path(dir, version).exists());
             if !kept_elsewhere {
                 state.live_sets.remove(&version);
-                state.checked.remove(&version);
             }
         }
     }
@@ -752,19 +1020,94 @@ fn kept_version(path: &Path) -> Option<u32> {
     path.file_stem()?.to_str()?.parse().ok()
 }
 
-/// Write `live_set` to `live_sets_dir` unless it is already there (or replacing it); failures are
-/// logged
-fn keep_live_set(live_sets_dir: &Path, live_set: &LiveSet, replace: bool) {
+/// Create `live_sets_dir` if needed, remove stray temporary files left by an interrupted write, and
+/// return the versions of the lists kept there.
+///
+/// Blocking: reads and removes files.
+fn prepare_live_sets_dir(live_sets_dir: &Path) -> io::Result<Vec<u32>> {
+    fs::create_dir_all(live_sets_dir)?;
+    let mut versions = Vec::new();
+    for entry in fs::read_dir(live_sets_dir)? {
+        let path = entry?.path();
+        let is_temp = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.contains(TEMP_FILE_MARKER));
+        if is_temp {
+            match fs::remove_file(&path) {
+                Ok(()) => debug!(path = %path.display(), "PoC-2: removed stray temporary file"),
+                Err(error) => {
+                    warn!(path = %path.display(), %error, "PoC-2: failed to remove temporary file");
+                }
+            }
+        } else if let Some(version) = kept_version(&path) {
+            versions.push(version);
+        }
+    }
+    versions.sort_unstable();
+    Ok(versions)
+}
+
+/// The list of `expected.version` kept in one of `live_sets_dirs` that matches the chain
+/// (`expected`); kept files that do not are removed.
+///
+/// Blocking: reads and removes files.
+fn load_kept_live_set(
+    live_sets_dirs: &[PathBuf],
+    expected: &LiveSetVersionInfo,
+    data_segment_count: u64,
+) -> Option<LiveSet> {
+    for live_sets_dir in live_sets_dirs {
+        let path = live_set_path(live_sets_dir, expected.version);
+        if !path.exists() {
+            continue;
+        }
+        match LiveSet::read(&path, expected, data_segment_count) {
+            Ok(live_set) => {
+                debug!(path = %path.display(), "PoC-2: loaded kept live list");
+                return Some(live_set);
+            }
+            Err(error) => {
+                warn!(path = %path.display(), %error, "PoC-2: kept live list rejected and removed");
+                if let Err(error) = fs::remove_file(&path) {
+                    warn!(path = %path.display(), %error, "PoC-2: failed to remove kept live list");
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Remove a kept list file, on the blocking thread pool; failures are logged
+async fn remove_kept_live_set(path: PathBuf) {
+    let result = task::spawn_blocking({
+        let path = path.clone();
+        move || fs::remove_file(path)
+    })
+    .await
+    .unwrap_or_else(|error| Err(io::Error::other(error)));
+    if let Err(error) = result {
+        warn!(path = %path.display(), %error, "PoC-2: failed to remove kept live list");
+    }
+}
+
+/// Write `live_set` to `live_sets_dir` unless it is already there (or replacing it); `false` if
+/// the write failed (logged).
+///
+/// Blocking: writes the file.
+fn write_kept_live_set(live_sets_dir: &Path, live_set: &LiveSet, replace: bool) -> bool {
     let path = live_set_path(live_sets_dir, live_set.version);
     if !replace && path.exists() {
-        return;
+        return true;
     }
     match live_set.write(&path) {
         Ok(()) => {
             debug!(path = %path.display(), len = %live_set.len(), "PoC-2: kept live list");
+            true
         }
         Err(error) => {
-            warn!(path = %path.display(), %error, "PoC-2: failed to keep live list");
+            warn!(path = %path.display(), %error, "PoC-2: failed to keep live list, retrying later");
+            false
         }
     }
 }
@@ -892,24 +1235,27 @@ impl DataSlotsContext {
         self.segments.lock().await.insert(segment, state.clone());
         Ok(state)
     }
+}
 
-    fn read_piece(&self, path: &Path) -> Option<Piece> {
-        match fs::read(path) {
-            Ok(bytes) => match Piece::try_from(bytes) {
-                Ok(piece) => Some(piece),
-                Err(_) => {
-                    warn!(path = %path.display(), "PoC-2: data piece file is not one piece");
-                    None
-                }
-            },
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                debug!(path = %path.display(), "PoC-2: no data piece file, slot left empty");
+/// Read one data piece file; `None` if it is missing, unreadable or not one piece (logged).
+///
+/// Blocking: reads the file.
+fn read_piece(path: &Path) -> Option<Piece> {
+    match fs::read(path) {
+        Ok(bytes) => match Piece::try_from(bytes) {
+            Ok(piece) => Some(piece),
+            Err(_) => {
+                warn!(path = %path.display(), "PoC-2: data piece file is not one piece");
                 None
             }
-            Err(error) => {
-                warn!(path = %path.display(), %error, "PoC-2: failed to read data piece file");
-                None
-            }
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            debug!(path = %path.display(), "PoC-2: no data piece file, slot left empty");
+            None
+        }
+        Err(error) => {
+            warn!(path = %path.display(), %error, "PoC-2: failed to read data piece file");
+            None
         }
     }
 }
@@ -944,7 +1290,15 @@ impl DataPieceSource for DataSlotsContext {
             );
             return None;
         }
-        let piece = self.read_piece(&data_piece_path(pieces_dir, segment, target.position))?;
+        // On the blocking thread pool: callers run on the async executor
+        let path = data_piece_path(pieces_dir, segment, target.position);
+        let piece = match task::spawn_blocking(move || read_piece(&path)).await {
+            Ok(piece) => piece?,
+            Err(error) => {
+                warn!(%error, data_segment = %segment.0, "PoC-2: data piece read task failed");
+                return None;
+            }
+        };
         Some(DataPiece {
             piece,
             segment_commitment: state.commitment,
@@ -970,4 +1324,4 @@ impl DataPieceSource for DataSlotsContext {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

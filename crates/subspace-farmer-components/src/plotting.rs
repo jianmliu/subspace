@@ -8,8 +8,8 @@
 
 use crate::FarmerProtocolInfo;
 use crate::data_slots::{
-    DataPieceSource, DataSlotsOptions, HISTORY_SLOT_VERSION, check_data_piece,
-    err as data_slots_err, record_metadata_pos_seed,
+    DataPieceSource, DataSlotsOptions, HISTORY_SLOT_VERSION, err as data_slots_err,
+    fetch_checked_data_pieces, record_metadata_pos_seed,
 };
 use crate::sector::{
     EncodedChunksUsed, RawSector, RecordMetadata, SectorContentsMap, SectorMetadata,
@@ -385,40 +385,34 @@ where
 
         // PoC-2: data slots, at the current version or empty (AIP-6 Section 5.6)
         let first_data_slot = piece_indices.len();
-        let data_pieces = futures::future::join_all(
-            (PieceOffset::ZERO..)
-                .take(pieces_in_sector.into())
-                .skip(first_data_slot)
-                .map(|piece_offset| async move {
-                    if version == EMPTY_DATA_SLOT_VERSION {
-                        return None;
-                    }
-                    let data_piece = data_piece_source
-                        .data_piece(&sector_id, piece_offset, version)
-                        .await?;
-                    // PoC-2: a piece that does not open the data segment commitment at the slot's
-                    // position (wrong, corrupted, or not made of canonical scalars) is never
-                    // encoded: the slot is left empty and the piece reported
-                    check_data_piece(
-                        kzg,
-                        data_piece_source,
-                        &sector_id,
-                        piece_offset,
-                        version,
-                        &data_piece,
-                    )
-                    .then_some(data_piece.piece)
-                }),
-        )
-        .await;
-        for ((record, metadata), maybe_piece) in raw_sector
+        // PoC-2: a piece that does not open the data segment commitment at the slot's position
+        // (wrong, corrupted, or not made of canonical scalars) is never encoded: the slot is left
+        // empty and the piece reported. Pieces are fetched with bounded concurrency and checked
+        // off the async executor.
+        let data_pieces = if version == EMPTY_DATA_SLOT_VERSION {
+            Vec::new()
+        } else {
+            fetch_checked_data_pieces(
+                kzg,
+                data_piece_source,
+                &sector_id,
+                version,
+                (PieceOffset::ZERO..)
+                    .take(pieces_in_sector.into())
+                    .skip(first_data_slot),
+            )
+            .await?
+        };
+        let mut data_pieces = data_pieces
+            .into_iter()
+            .map(|(_piece_offset, data_piece)| data_piece.map(|data_piece| data_piece.piece));
+        for (record, metadata) in raw_sector
             .records
             .iter_mut()
             .zip(&mut raw_sector.metadata)
             .skip(first_data_slot)
-            .zip(data_pieces)
         {
-            match maybe_piece {
+            match data_pieces.next().flatten() {
                 Some(piece) => {
                     record
                         .as_flattened_mut()

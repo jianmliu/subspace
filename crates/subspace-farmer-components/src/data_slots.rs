@@ -20,7 +20,9 @@ use crate::sector::{
     RecordMetadata, SectorContentsMap, SectorMetadataChecksummed, sector_record_chunks_size,
     sector_record_metadata_size,
 };
+use futures::StreamExt;
 use parity_scale_codec::Decode;
+use rayon::prelude::*;
 use std::future::Future;
 use subspace_core_primitives::hashes::blake3_254_hash_to_scalar;
 use subspace_core_primitives::pieces::{Piece, PieceOffset, RecordCommitment};
@@ -151,30 +153,76 @@ pub fn is_data_piece_valid(kzg: &Kzg, data_piece: &DataPiece) -> bool {
     )
 }
 
-/// PoC-2: [`is_data_piece_valid`], and if the piece is invalid, log it and report it to `source`.
-pub(crate) fn check_data_piece<DS>(
+/// PoC-2: how many data-slot pieces are fetched from a [`DataPieceSource`] at once while a sector
+/// is downloaded or refilled
+pub const DATA_PIECE_FETCH_CONCURRENCY: usize = 32;
+
+/// PoC-2: fetch the pieces of data slots `piece_offsets` of `sector_id` at `version` from
+/// `source`, at most [`DATA_PIECE_FETCH_CONCURRENCY`] at a time, and check each with
+/// [`is_data_piece_valid`]. Results are in the order of `piece_offsets`: `None` for a slot with no
+/// piece or an invalid one (logged and reported to `source`).
+///
+/// The KZG checks (a commitment and an opening per piece) run on the rayon thread pool, never on
+/// the calling (async) thread; the caller only waits for them.
+pub(crate) async fn fetch_checked_data_pieces<DS, I>(
     kzg: &Kzg,
     source: &DS,
     sector_id: &SectorId,
-    piece_offset: PieceOffset,
     version: u32,
-    data_piece: &DataPiece,
-) -> bool
+    piece_offsets: I,
+) -> Result<Vec<(PieceOffset, Option<DataPiece>)>, PlottingError>
 where
     DS: DataPieceSource,
+    I: IntoIterator<Item = PieceOffset>,
 {
-    let valid = is_data_piece_valid(kzg, data_piece);
-    if !valid {
-        warn!(
-            ?sector_id,
-            %piece_offset,
-            %version,
-            position = %data_piece.position,
-            "Invalid data-slot piece, leaving the slot as it is"
-        );
-        source.invalid_data_piece(sector_id, piece_offset, version);
+    let fetched = futures::stream::iter(piece_offsets)
+        .map(|piece_offset| async move {
+            let data_piece = source.data_piece(sector_id, piece_offset, version).await;
+            (piece_offset, data_piece)
+        })
+        .buffered(DATA_PIECE_FETCH_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await;
+    if fetched.iter().all(|(_, data_piece)| data_piece.is_none()) {
+        return Ok(fetched);
     }
-    valid
+
+    let (sender, receiver) = futures::channel::oneshot::channel();
+    let kzg = kzg.clone();
+    rayon::spawn(move || {
+        let checked = fetched
+            .into_par_iter()
+            .map(|(piece_offset, data_piece)| {
+                let valid = data_piece
+                    .as_ref()
+                    .map(|data_piece| is_data_piece_valid(&kzg, data_piece));
+                (piece_offset, data_piece, valid)
+            })
+            .collect::<Vec<_>>();
+        // The receiver is only gone if the caller was dropped
+        let _ = sender.send(checked);
+    });
+    let checked = receiver
+        .await
+        .map_err(|_canceled| err("data piece check task failed".to_string()))?;
+
+    Ok(checked
+        .into_iter()
+        .map(|(piece_offset, data_piece, valid)| {
+            if let (Some(data_piece), Some(false)) = (&data_piece, valid) {
+                warn!(
+                    ?sector_id,
+                    %piece_offset,
+                    %version,
+                    position = %data_piece.position,
+                    "Invalid data-slot piece, leaving the slot as it is"
+                );
+                source.invalid_data_piece(sector_id, piece_offset, version);
+                return (piece_offset, None);
+            }
+            (piece_offset, data_piece)
+        })
+        .collect())
 }
 
 /// Source of data-slot pieces for plotting and refills.
@@ -342,40 +390,35 @@ where
         return Err(err(format!("cannot refill at version {current_version}")));
     }
     let versions = read_record_versions(sector, sector_metadata.pieces_in_sector)?;
+    let to_fill = (PieceOffset::ZERO..)
+        .zip(versions)
+        .filter(|&(piece_offset, version)| {
+            is_data_slot(piece_offset, history_slots)
+                && version != current_version
+                && (version == EMPTY_DATA_SLOT_VERSION || is_dead(piece_offset, version))
+        })
+        .map(|(piece_offset, _version)| piece_offset)
+        .collect::<Vec<_>>();
+    // PoC-2: checked against the data segment commitment before it is encoded
+    let data_pieces =
+        fetch_checked_data_pieces(kzg, data_piece_source, sector_id, current_version, to_fill)
+            .await?;
     let mut fills = Vec::new();
     let mut unavailable = Vec::new();
-    for (piece_offset, version) in (PieceOffset::ZERO..).zip(versions) {
-        if !is_data_slot(piece_offset, history_slots) || version == current_version {
-            continue;
-        }
-        if version != EMPTY_DATA_SLOT_VERSION && !is_dead(piece_offset, version) {
-            continue;
-        }
-        match data_piece_source
-            .data_piece(sector_id, piece_offset, current_version)
-            .await
-        {
-            // PoC-2: checked against the data segment commitment before it is encoded
-            Some(data_piece)
-                if check_data_piece(
-                    kzg,
-                    data_piece_source,
-                    sector_id,
-                    piece_offset,
-                    current_version,
-                    &data_piece,
-                ) =>
-            {
-                fills.push(DataSlotFill {
-                    piece_offset,
-                    version: current_version,
-                    piece: data_piece.piece,
-                })
-            }
-            Some(_) | None => unavailable.push(piece_offset),
+    for (piece_offset, data_piece) in data_pieces {
+        match data_piece {
+            Some(data_piece) => fills.push(DataSlotFill {
+                piece_offset,
+                version: current_version,
+                piece: data_piece.piece,
+            }),
+            None => unavailable.push(piece_offset),
         }
     }
-    let refilled = fills.iter().map(|fill| fill.piece_offset).collect::<Vec<_>>();
+    let refilled = fills
+        .iter()
+        .map(|fill| fill.piece_offset)
+        .collect::<Vec<_>>();
     if fills.is_empty() {
         return Ok(RefillOutcome {
             sector_metadata: None,

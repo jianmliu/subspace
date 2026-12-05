@@ -972,13 +972,14 @@ impl SingleDiskFarm {
 
         // PoC-2: load the live lists this farm keeps, and keep newly active versions' lists here
         if let Some(data_slots) = &data_slots {
-            task::block_in_place(|| data_slots.add_farm_directory(&directory)).map_err(
-                |error| {
+            data_slots
+                .add_farm_directory(&directory)
+                .await
+                .map_err(|error| {
                     SingleDiskFarmError::Io(io::Error::other(format!(
                         "Failed to set up kept PoC-2 live lists: {error}"
                     )))
-                },
-            )?;
+                })?;
         }
         // Farm directory for the refill pass, which prunes the live lists kept there
         let refill_directory = directory.clone();

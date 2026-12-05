@@ -13,8 +13,8 @@ use subspace_core_primitives::BlockHash;
 use subspace_core_primitives::pieces::{Piece, PieceIndex};
 use subspace_core_primitives::segments::{DataSegmentIndex, SegmentHeader, SegmentIndex};
 use subspace_rpc_primitives::{
-    DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership, RewardSignatureResponse,
-    RewardSigningInfo, SlotInfo, SolutionResponse,
+    DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership, LiveSetVersionInfo,
+    RewardSignatureResponse, RewardSigningInfo, SlotInfo, SolutionResponse,
 };
 
 /// TODO: Node is having a hard time responding for many piece requests, specifically this results
@@ -191,6 +191,17 @@ impl NodeClient for RpcNodeClient {
         Ok(self
             .client
             .request("subspace_liveSet", rpc_params![version, &at])
+            .await?)
+    }
+
+    async fn live_set_version_info(
+        &self,
+        version: u32,
+        at: Option<BlockHash>,
+    ) -> anyhow::Result<Option<LiveSetVersionInfo>> {
+        Ok(self
+            .client
+            .request("subspace_liveSetVersionInfo", rpc_params![version, &at])
             .await?)
     }
 
