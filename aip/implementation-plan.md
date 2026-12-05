@@ -131,7 +131,8 @@ Today's index space (5,300 leaves) costs 1.1% of normal dispatch at 512 updates.
   - The live set is now the sum tree. The version commitment is the tree's root, and `live_v[i]` is the `i`-th live segment in increasing order.
   - A data-slot witness carries the leaf word and the sibling nodes, 32 + 40 bytes per level: 832 bytes at 100×.
   - Status changes are queued and applied in `on_initialize` under `B_live`. The PoC's root call `advance_live_set_version` stands for the era boundary: it applies what is still queued and seals the working tree.
-  - Tree items are keyed by the hash of their node, so every sealed version stays readable without copying. The runtime serves `live_set_membership(version, i)` by reading one path.
+  - Tree items are keyed by the hash of their node, so every sealed version stays readable without copying.
+  - `SubspaceApi::live_set_memberships(version, indexes)` returns each index's segment and proof by reading one path of the tree. The RPCs `subspace_liveSetMembership` and `subspace_liveSetMemberships` use it in one runtime call per request, at most 1,024 indexes, so they no longer fetch the whole list and are no longer unsafe. `subspace_liveSet` still returns the whole list and stays unsafe.
   - Rerun on this version, the cost is the same: 1,022 reads and writes per block at 512 updates, 59 ms of weight, 4% of normal dispatch.
 - **Superseded items are not deleted yet.** At a saturated `B_live` that is about 0.6 MB a block. Pruning needs either reference counts, or farmers that keep the proof of each slot from when they filled it (a version's proofs never change), so that only versions within the activation window need their items.
 - **Not measured:**

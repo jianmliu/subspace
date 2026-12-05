@@ -269,3 +269,34 @@ fn queued_changes_respect_the_leaf_budget() {
         assert_eq!(members::<Test>(bands, &root).first(), Some(&DataSegmentIndex(LIVE_SET_LEAF_BITS)));
     });
 }
+
+/// The batch membership call reads one path per index of a sealed version, and the proofs verify
+/// against that version's commitment even after later versions.
+#[test]
+fn version_memberships_verify_after_later_changes() {
+    use crate::pallet::LiveSetVersions;
+    TestExternalities::new_empty().execute_with(|| {
+        let segments: Vec<(DataSegmentIndex, bool)> =
+            (0..50).map(|i| (DataSegmentIndex(i * 777), true)).collect();
+        crate::pallet::LiveSetChanges::<Test>::put(segments.clone());
+        crate::Pallet::<Test>::do_advance_live_set_version().unwrap();
+        // Version 2 drops half of them
+        let drops: Vec<(DataSegmentIndex, bool)> =
+            segments.iter().step_by(2).map(|(s, _)| (*s, false)).collect();
+        crate::pallet::LiveSetChanges::<Test>::put(drops);
+        crate::Pallet::<Test>::do_advance_live_set_version().unwrap();
+
+        for (version, len) in [(1u32, 50u64), (2, 25)] {
+            let info = LiveSetVersions::<Test>::get(version).unwrap();
+            assert_eq!(info.len, len);
+            let indexes: Vec<u64> = (0..=len).collect();
+            let found = crate::Pallet::<Test>::live_set_memberships(version, &indexes).unwrap();
+            assert!(found[len as usize].is_none());
+            for (index, entry) in found.iter().take(len as usize).enumerate() {
+                let (segment, proof) = entry.clone().unwrap();
+                assert!(verify_live_set_membership(&info.root, len, index as u64, segment, &proof));
+            }
+        }
+        assert_eq!(crate::Pallet::<Test>::live_set_memberships(3, &[0]), None);
+    });
+}

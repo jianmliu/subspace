@@ -37,14 +37,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use subspace_archiving::archiver::NewArchivedSegment;
-use subspace_core_primitives::data_slots::LiveSetTree;
 use subspace_core_primitives::hashes::Blake3Hash;
 use subspace_core_primitives::objects::GlobalObjectMapping;
 use subspace_core_primitives::pieces::{Piece, PieceIndex};
 use subspace_core_primitives::segments::{
     DataSegmentIndex, HistorySize, SegmentHeader, SegmentIndex,
 };
-use subspace_core_primitives::solutions::Solution;
+use subspace_core_primitives::solutions::{LiveSetProof, Solution};
 use subspace_core_primitives::{BlockHash, PublicKey, SlotNumber};
 use subspace_erasure_coding::ErasureCoding;
 use subspace_farmer_components::FarmerProtocolInfo;
@@ -89,26 +88,21 @@ pub enum Error {
     UnsafeRpcCalled(#[from] UnsafeRpcError),
 }
 
-/// PoC-2: the data segment at `live_index` of live list `list` of `version` (in increasing
-/// order, as the runtime returns it), with its proof from `tree` (built once from `list`).
+/// PoC-2: a membership as the runtime returns it, with the version and its length.
 fn live_set_membership(
     version: u32,
-    list: &[DataSegmentIndex],
-    tree: &LiveSetTree,
+    live_set_len: u64,
     live_index: u64,
-) -> Result<Option<LiveSetMembership>, Error> {
-    let (Some(data_segment), Some(live_set_proof)) =
-        (tree.segment(live_index), tree.proof(live_index))
-    else {
-        return Ok(None);
-    };
-    Ok(Some(LiveSetMembership {
+    found: Option<(DataSegmentIndex, LiveSetProof)>,
+) -> Option<LiveSetMembership> {
+    let (data_segment, live_set_proof) = found?;
+    Some(LiveSetMembership {
         version,
-        live_set_len: list.len() as u64,
+        live_set_len,
         live_index,
         data_segment,
         live_set_proof,
-    }))
+    })
 }
 
 /// PoC-2: runtime API failures of the data-slot RPCs. A client can cause them (for example with
@@ -223,10 +217,11 @@ pub trait SubspaceRpcApi {
         at: Option<BlockHash>,
     ) -> Result<Option<Vec<DataSegmentIndex>>, Error>;
 
-    /// PoC-2: the data segment at `live_index` of a version's live list and its Merkle proof,
-    /// i.e. a data-slot witness without the version, at `at` (default: the best block). Unsafe:
-    /// it builds the version's whole tree; prefer `subspace_liveSetMemberships` for many slots.
-    #[method(name = "subspace_liveSetMembership", with_extensions)]
+    /// PoC-2: the data segment at `live_index` of a live-set version and its proof, i.e. a
+    /// data-slot witness without the version, at `at` (default: the best block). The runtime
+    /// reads one path of the version's tree (AIP-3 Section 4a); prefer
+    /// `subspace_liveSetMemberships` for many slots.
+    #[method(name = "subspace_liveSetMembership")]
     fn live_set_membership(
         &self,
         version: u32,
@@ -234,10 +229,10 @@ pub trait SubspaceRpcApi {
         at: Option<BlockHash>,
     ) -> Result<Option<LiveSetMembership>, Error>;
 
-    /// PoC-2: memberships for many indexes of one version from one tree, at most
+    /// PoC-2: memberships for many indexes of one version in one runtime call, at most
     /// `MAX_LIVE_SET_MEMBERSHIPS_PER_REQUEST`, in request order (`None` for an index out of
-    /// range). `None` if the version is unknown. Unsafe, like `subspace_liveSetMembership`.
-    #[method(name = "subspace_liveSetMemberships", with_extensions)]
+    /// range). `None` if the version is unknown.
+    #[method(name = "subspace_liveSetMemberships")]
     fn live_set_memberships(
         &self,
         version: u32,
@@ -998,44 +993,51 @@ where
 
     fn live_set_membership(
         &self,
-        ext: &Extensions,
         version: u32,
         live_index: u64,
         at: Option<BlockHash>,
     ) -> Result<Option<LiveSetMembership>, Error> {
-        check_if_safe(ext)?;
-        match self.live_list(version, at)? {
-            Some(list) => {
-                live_set_membership(version, &list, &LiveSetTree::new(&list), live_index)
-            }
-            None => Ok(None),
-        }
+        Ok(self
+            .live_set_memberships(version, vec![live_index], at)?
+            .and_then(|mut memberships| memberships.pop().flatten()))
     }
 
     fn live_set_memberships(
         &self,
-        ext: &Extensions,
         version: u32,
         live_indexes: Vec<u64>,
         at: Option<BlockHash>,
     ) -> Result<Option<Vec<Option<LiveSetMembership>>>, Error> {
-        check_if_safe(ext)?;
         if live_indexes.len() > MAX_LIVE_SET_MEMBERSHIPS_PER_REQUEST {
             return Err(Error::StringError(format!(
                 "Too many live-set indexes: {} > {MAX_LIVE_SET_MEMBERSHIPS_PER_REQUEST}",
                 live_indexes.len()
             )));
         }
-        let Some(list) = self.live_list(version, at)? else {
+        let at = self.data_slots_block(at)?;
+        let runtime_api = self.client.runtime_api();
+        // Version info and memberships are read at the same block
+        let Some((_root, live_set_len)) = runtime_api
+            .live_set_version_info(at, version)
+            .map_err(runtime_api_error)?
+        else {
             return Ok(None);
         };
-        // One tree for every index
-        let tree = LiveSetTree::new(&list);
-        live_indexes
-            .into_iter()
-            .map(|live_index| live_set_membership(version, &list, &tree, live_index))
-            .collect::<Result<Vec<_>, _>>()
-            .map(Some)
+        let Some(found) = runtime_api
+            .live_set_memberships(at, version, live_indexes.clone())
+            .map_err(runtime_api_error)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(
+            live_indexes
+                .into_iter()
+                .zip(found)
+                .map(|(live_index, found)| {
+                    live_set_membership(version, live_set_len, live_index, found)
+                })
+                .collect(),
+        ))
     }
 
     fn data_segment(
@@ -1163,37 +1165,28 @@ where
 #[cfg(test)]
 mod poc2_tests {
     use super::live_set_membership;
-    use subspace_core_primitives::data_slots::{
-        LiveSetTree, live_set_root, verify_live_set_membership,
-    };
+    use subspace_core_primitives::data_slots::{LiveSetTree, verify_live_set_membership};
     use subspace_core_primitives::segments::DataSegmentIndex;
 
-    /// One tree serves every index (the batch RPC), and each proof verifies against the root
+    /// What the runtime returns becomes a membership that verifies against the version's root
     #[test]
     fn live_set_membership_verifies_against_the_root() {
-        let list = (0..5).map(|i| DataSegmentIndex(i * 3)).collect::<Vec<_>>();
+        let list = (0..5).map(|i| DataSegmentIndex(i * 300)).collect::<Vec<_>>();
         let tree = LiveSetTree::new(&list);
-        let root = live_set_root(&list);
         for live_index in 0..5 {
-            let membership = live_set_membership(7, &list, &tree, live_index)
-                .unwrap()
-                .unwrap();
+            let found = Some((tree.segment(live_index).unwrap(), tree.proof(live_index).unwrap()));
+            let membership = live_set_membership(7, tree.len(), live_index, found).unwrap();
             assert_eq!(membership.version, 7);
             assert_eq!(membership.live_set_len, 5);
             assert_eq!(membership.data_segment, list[live_index as usize]);
             assert!(verify_live_set_membership(
-                &root,
+                &tree.root(),
                 membership.live_set_len,
                 live_index,
                 membership.data_segment,
                 &membership.live_set_proof,
             ));
         }
-        assert!(live_set_membership(7, &list, &tree, 5).unwrap().is_none());
-        assert!(
-            live_set_membership(7, &[], &LiveSetTree::new(&[]), 0)
-                .unwrap()
-                .is_none()
-        );
+        assert!(live_set_membership(7, 5, 5, None).is_none());
     }
 }

@@ -175,6 +175,23 @@ impl<T: Config> Pallet<T> {
         crate::live_sum_tree::membership::<T>(info.tree_bands, &info.tree_root, index)
     }
 
+    /// Memberships for many indexes of one version, reading its record once and one path per
+    /// index. `None` if the version is unknown.
+    pub fn live_set_memberships(
+        version: u32,
+        live_indexes: &[u64],
+    ) -> Option<Vec<Option<(DataSegmentIndex, LiveSetProof)>>> {
+        let info = LiveSetVersions::<T>::get(version)?;
+        Some(
+            live_indexes
+                .iter()
+                .map(|index| {
+                    crate::live_sum_tree::membership::<T>(info.tree_bands, &info.tree_root, *index)
+                })
+                .collect(),
+        )
+    }
+
     /// Apply queued live-set changes, up to `max_leaves` distinct leaves (AIP-3 Section 4a).
     pub(crate) fn process_live_set_changes(max_leaves: u32) {
         let mut queue = LiveSetChanges::<T>::get();
