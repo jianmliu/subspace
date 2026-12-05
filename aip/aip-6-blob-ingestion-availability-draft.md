@@ -9,7 +9,7 @@
 | **Category** | Consensus, storage |
 | **Requires** | AIP-3 (retention predicates and data segments). Stage 1 also requires AIP-4 (Data Domain). Stage 2 is AIP-7 (data availability sampling). Independent of AIP-1, AIP-2 and AIP-5 |
 | **Created** | 2026-12-05 |
-| **Research and data** | WE storage chain research proposal, Section 7.2; Durable gate analysis, Sections 3, 6; `analysis/blob_da/`, `analysis/plot_throughput/`, `analysis/poas_deletion/` |
+| **Research and data** | WE storage chain research proposal, Section 7.2; Durable gate analysis, Sections 3, 6; `analysis/blob_da/`, `analysis/plot_throughput/`, `analysis/poas_deletion/`; [`aip-6-analysis/space_history`](./aip-6-analysis/space_history/) (public) |
 
 ## Abstract
 
@@ -22,7 +22,7 @@ AIP-3 adds data segments to Autonomys but leaves open how their bytes enter the 
 - **`Live → Plotted` proves recoverability.** It is decided by solutions on the blob's pieces, which only farmers who obtained the pieces can produce.
 - **Demotion.** A blob that is clearly under-replicated at its deadline leaves the live set, and its writer forfeits the storage escrow.
 
-Plotters never wait for unavailable pieces: a data slot whose piece cannot be fetched stays empty until the next refresh. A per-era blob quota with a congestion price keeps writes within the network's plotting capacity.
+Plotters never wait for unavailable pieces: a data slot whose piece cannot be fetched stays empty until the next refresh. A per-era blob quota, computed from the plotting rate measured on chain, and a congestion price keep writes within what the network actually plots.
 
 ## Motivation
 
@@ -144,10 +144,34 @@ Status is tracked per blob. Every segment of a blob shares its status. Predicate
 
 ### 6. Quota and congestion price
 
-- **Why a quota.** Writing needs plotting. At replication 25, one TiB of source data needs about 54 million record encodings: 1.08 million source records, doubled by parity, times 25. The network realizes 6,000–14,000 sectors, i.e. 6–14 million encodings, a day (`analysis/plot_throughput/`). One TiB therefore takes 4–9 days of all realized plotting.
-- **Quota.** Each era admits blobs up to a quota `Q` of source bytes. The target is `Q/2`.
-- **Congestion multiplier.** The replication charge `E` of AIP-3 is multiplied by a factor `μ`. After each era, `μ` rises by up to 12.5% if more than `Q/2` was admitted, falls by up to 12.5% if less, and never falls below 1, as in EIP-1559.
-- **Updating `Q`.** `Q` is a governance parameter. It is reviewed against the measured plotting rate and against the AIP-3 capacity `(1 − φ) × space / replication`. Writes beyond the free capacity are refused, whatever `μ` is.
+- **Why a quota.** Writing needs plotting. At replication `ρ`, one TiB of source data needs `e(ρ) = 2ρ × 2^40 / 1,015,808` record encodings: about 1.08 million source records, doubled by parity, times `ρ`. That is about 54 million at `ρ` = 25.
+- **Why the quota follows a measurement.** The network's plotting rate has varied by more than three orders of magnitude ([`aip-6-analysis/space_history`](./aip-6-analysis/space_history/)):
+  - space grew from zero to 562.5 PiB between November 2024 and February 2025, adding about 1.4 × 10^7 sectors a day over the fastest 30 days and 3.0 × 10^7 over the fastest week. That is enough encodings for about 255 and 550 TiB of source data a day at replication 25, half of which lands in data slots at `φ` = 0.5;
+  - by December 2026 space had fallen to 5–7 PiB, and the realized rate to about 6,000–14,000 sectors a day (`analysis/plot_throughput/`), or 0.11–0.26 TiB a day by the same conversion.
+
+  A fixed quota set at either level would be wrong at the other: at the low it would forbid writes the network can replicate, and at the high it would admit writes nobody plots. The quota is therefore computed from the plotting rate measured on chain.
+- **Measuring the plotting rate.** Every solution carries the `history_size` at which its sector was plotted (`Solution::history_size`), and contents depend on it, so a sector cannot claim a later one without being plotted at it. Over a window of the last `K_R` eras:
+
+  ```text
+  f    = share of solutions (blocks and votes) whose history_size > the history size at the window's start
+  S    = sectors implied by the current solution range (pieces / pieces per sector)
+  R̂    = f × S / window length in days                          (sectors plotted per day)
+  Ŵ    = (1 − φ) × R̂ × pieces per sector / e(ρ)                 (TiB of source data per day that the data slots of this plotting could replicate)
+  ```
+
+  Winning is uniform over sectors, so `f` estimates the share of sectors plotted in the window. `R̂` counts whole-sector plotting only; it omits AIP-3 record replacement and sectors plotted with an older `history_size`, so it errs low. Re-plotting of expired sectors counts, and rightly: a newly plotted sector fills its data slots at the current live-set version (AIP-3, Section 5), so it replicates new data whatever the reason it was plotted.
+- **Quota.** Each era admits blobs up to a quota `Q_e` of source bytes, with target `Q_e / 2`. `Q_e` is stated as a daily rate, and each era admits its share of it:
+
+  ```text
+  Q*_e = 2β × Ŵ_e                                              (target = β × Ŵ_e)
+  Q_e  = max( Q_min, clamp( Q*_e, Q_{e−1} × (1 − 1/8), Q_{e−1} × (1 + 1/8) ) )
+  ```
+
+  - `β` is the share of the measured data-slot plotting that admitted writes may use at the target. At `β` = 0.5, today's rate gives `Q` ≈ 0.06–0.13 TiB a day, and the rate of early 2025 about 130 TiB a day.
+  - The step limit of 12.5% per era lets `Q` grow about 2.3 times a day, so it follows a return of farmers within days, but not a burst of plotting lasting hours.
+  - `Q_min` keeps a small write path open when measured plotting collapses.
+- **Congestion multiplier.** The replication charge `E` of AIP-3 is multiplied by a factor `μ`. After each era, `μ` rises by up to 12.5% if more than `Q_e / 2` was admitted, falls by up to 12.5% if less, and never falls below 1, as in EIP-1559.
+- **Capacity bound.** Whatever `Q_e` and `μ` are, writes beyond the free AIP-3 capacity, `(1 − φ) × space / (2ρ)` of source data minus live data, are refused. At today's space that is about 64 TiB; at the peak of 562.5 PiB it would be about 5.6 PiB.
 
 ### 7. Fees
 
@@ -172,7 +196,11 @@ A blob pays, at `open_blob`:
 | `ρ_D`, `ε_D` | 0.25, 10^-6 | demotion only on strong evidence |
 | `T_min` | `L` + 2 versions (about 34 hours) | after refresh has had time to replicate |
 | `T_fetch` | 10 minutes | |
-| `Q` | 0.1 TiB of source data per day, as a per-era share | at the target `Q/2`, 20–45% of today's realized plotting at replication 25 (0.11–0.26 TiB a day); the 64 TiB capacity would fill in about 3.5 years at the target |
+| `β` (share of measured data-slot plotting at the target) | 0.5 | target `Q/2` is half of the writes the measured plotting's data slots could replicate; at today's rate `Q` ≈ 0.06–0.13 TiB a day, close to the earlier fixed proposal of 0.1 |
+| `K_R` (plotting-rate window) | 48 eras (about a week) | long enough for several segments to be archived, so `history_size` advances within it |
+| `Q` step limit | ±12.5% per era | about ×2.3 a day |
+| `Q_min` | 0.05 TiB of source data per day, as a per-era share | governance parameter; the only fixed part of the quota |
+| `ρ` for `e(ρ)` | 25 | the replication target of AIP-3 |
 
 ## Rationale
 
@@ -182,7 +210,7 @@ A blob pays, at `open_blob`:
 - **Staged availability.** Stage 1 depends on stake, against the principle of AIP-2 and AIP-3. But the Data Domain is needed anyway, and stage 1 lets AIP-3 ship before a sampling network exists. The verifier is replaceable without changing the segment format, so AIP-7 can follow independently.
 - **Empty slots, not substitutes.** Allowing a farmer to replace an unavailable piece with another of its choosing would let farmers steer replication. An empty slot costs the farmer a little and the network nothing.
 - **Demote on evidence.** The Durable gate analysis treats `Plotted` as statistical. AIP-6 keeps it that way and makes demotion conservative, so that honest small blobs are never penalised for the network's size.
-- **A quota tied to plotting.** In PoAS, writing costs encodings. The quota keeps admitted writes within what farmers can replicate, and `μ` prices contention.
+- **A quota tied to measured plotting.** In PoAS, writing costs encodings. The quota keeps admitted writes within what farmers can replicate, and `μ` prices contention. The rate is measured rather than set, because it has ranged from about 10^4 to 3 × 10^7 sectors a day on mainnet; a governance value would lag either way. The measurement uses only data that solutions already carry, so it needs no reporting by farmers. As demand returns, `μ · E` pays for plotting, measured plotting rises, and `Q` rises with it.
 
 ## Backward compatibility
 
@@ -200,6 +228,10 @@ A blob pays, at `open_blob`:
 - **Griefing honest writers.** Demotion needs strong statistical evidence (`ε_D` = 10^-6) of under-replication. Farmers cannot cause it cheaply: they would have to refuse to plot a blob's pieces, and then lose those slots' rewards.
 - **Selective plotting by farmers.** Data slots are assigned by hash, and the only choice a farmer has is to leave a slot empty, which loses rewards.
 - **Spam.** Every blob pays the storage escrow up front, plus `μ · E` and block space. The quota bounds admitted volume per era.
+- **Manipulating the measured rate.**
+  - *Raising `Q`* requires plotting sectors at a recent `history_size` and winning with them, which is real plotting work. A writer that plots in order to lower `μ` pays for the plotting, and raises `Q` by at most 12.5% per era. If it then discards those sectors, its blobs replicate more slowly, and AIP-6's `Plotted` and demotion apply as for any under-replicated blob. The capacity bound holds regardless.
+  - *Lowering `Q`* requires farmers not to plot, which forgoes the rewards of new sectors; `Q_min` bounds the effect.
+  - *Statistical noise.* At today's rate about 1% of a week's 10^6 solutions come from fresh sectors, so `f` rests on about 10^4 solutions.
 - **Sampler privacy (AIP-7).** Without anonymity, an adversary can serve only the nodes it knows to be samplers. That convinces those nodes but not plotters, and the blob is then demoted. Anonymous sampling would strengthen stage 2 but is not required.
 - **DSN load.** Publication puts each piece into piece caches. Cache capacity for `Pending` and `Live` pieces must be sized from `Q`.
 
@@ -213,7 +245,7 @@ A blob pays, at `open_blob`:
 | Sampling (stage 2, AIP-7) | about 48.6 KiB per segment per sampling node: about 400 MiB per TiB of source data |
 | Data Domain (stage 1) | `r` replicas until `Plotted`, at operators' prices |
 | Farmers | fetching and encoding pieces for data slots (AIP-3 record replacement); bounded fetch time |
-| Runtime state | per blob: status, hit counters per segment, quota accounting |
+| Runtime state | per blob: status, hit counters per segment, quota accounting; per era: counts of all and of fresh-sector solutions over the last `K_R` eras, and `Q_e` |
 
 ## Reference implementation (plan)
 
@@ -221,7 +253,7 @@ A blob pays, at `open_blob`:
    - `open_blob`, `add_records`, `close_blob`;
    - blob status and per-segment hit counters;
    - the Plotted and demotion tests;
-   - quota and `μ`;
+   - the plotting-rate estimator, the quota `Q_e`, and `μ`;
    - the stage 1 attestation handler, and a verifier interface for AIP-7.
 2. **`subspace-archiving`:** data segments from commitments alone.
 3. **Node:** DSN publication and caching of data pieces.
@@ -234,7 +266,7 @@ A blob pays, at `open_blob`:
 1. **Sampling network.** Moved to AIP-7.
 2. **Plotted and demotion statistics.** Simulate `ρ_P`, `ρ_D`, `ε_P`, `ε_D`, `h_seg`, and `T_min` against farmer churn and refresh lag.
 3. **Partial-segment withholding.** Whether a cell-level sampling target per segment, rather than per blob, should gate `Live` for value-bearing blobs.
-4. **`Q` and `μ`.** Calibrate against the network's plotting capacity rather than its realized rate (AIP-3, Open question 4).
+4. **`β`, `K_R` and `μ`.** `Q` now follows the measured plotting rate (Section 6). Open: validating the estimator `f` on mainnet solutions over the 2024–2026 history; whether `β` should rise when data slots are refreshed quickly; and how record replacement under AIP-3 should be counted.
 5. **Retrieval.** Addressed in research proposal Section 7.5: consensus cannot reward serving, so readers pay per piece off chain; the recovery bounty guarantees reads of PoAS data; caches stay at 1%, and cold reads from plots cost about 300 CPU core-hours per TiB. Open: the off-chain service protocol.
 6. **Bundling.** An aggregator protocol for small writers that share a predicate instance.
 
@@ -265,7 +297,11 @@ A blob pays, at `open_blob`:
   - 降级只看证据：只有在置信上界显示复制度明显不足（ε = 10^-6）时才降级，所以诚实的小 blob 不会因为网络规模大、证据积累慢而被罚；被降级的 blob 移出活数据集合，存储押金被没收（一期同步罚没背书副本的 `b_avail`）；
   - 绘图者取不到 piece 时，等待不超过 10 分钟；超时则跳过编码、写入全零占位 chunk 并在 `RecordMetadata` 标记哨兵版本 `v = EMPTY`（保持 `SectorContentsMap` 桶偏移布局不变），该槽位在下次刷新前无法中奖，也不允许拿别的数据替代，以免 farmer 挑选复制哪些数据。
 - **配额与拥堵价格**：
-  - 写入要靠重绘，复制度 25 时 1 TiB 约需 5,400 万次编码，相当于现在全网 4–9 天的绘图量；
-  - 每个 era 有写入配额 Q（建议每天 0.1 TiB，目标用量为一半，约占现在实际绘图量的 20–45%），复制费 E 再乘以按 EIP-1559 方式调整的系数 μ。
+  - 写入要靠重绘，复制度 25 时 1 TiB 约需 5,400 万次编码；
+  - 全网绘图速率变化超过三个数量级：2024-11 到 2025-02 空间从零涨到 562.5 PiB，最快 30 天每天新增约 1,400 万个扇区（按复制 25 份约够每天 255 TiB 源数据，φ = 0.5 时其中一半落在数据槽）；2026-12 空间只剩 5–7 PiB，每天约 6,000–14,000 个扇区（0.11–0.26 TiB）。固定配额在哪个水平都会出错；
+  - 因此配额 Q 按链上实测的绘图速率自动计算：每个 solution 都带有其扇区绘制时的 history_size，最近约一周内“新扇区”的 solution 占比乘以全网扇区数，就是绘图速率，再按数据槽份额换算成可复制的写入量 Ŵ；
+  - Q = 2β·Ŵ（Ŵ 只计数据槽，即乘以 1 − φ；β = 0.5，目标用量 Q/2），每个 era 最多变化 ±12.5%（约每天 2.3 倍），下限 Q_min（每天 0.05 TiB）；按现在的速率 Q 约为每天 0.06–0.13 TiB，按 2025 年初的速率约为每天 130 TiB；
+  - 复制费 E 再乘以按 EIP-1559 方式调整的系数 μ；无论 Q 和 μ 是多少，超出 AIP-3 剩余容量的写入都会被拒绝（现在约 64 TiB，按峰值空间约 5.6 PiB）；
+  - 抬高实测速率需要真的绘图，压低速率需要放弃新扇区的奖励，所以都难以操纵。
 - **费用**：存储押金 P（Dropped 时全额退还，Demoted 时没收）、复制费 μ·E、承诺占用的区块空间，一期另加 Data Domain 租约；读取由读者在链下按 piece 付费。
-- **待定**：Plotted 和降级的统计参数；段内部分扣留；Q 和 μ 的校准；链下读取服务协议；小数据打包。
+- **待定**：Plotted 和降级的统计参数；段内部分扣留；β、K_R 和 μ 的校准（用 2024–2026 年主网 solution 数据验证估计量）；链下读取服务协议；小数据打包。

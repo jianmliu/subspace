@@ -37,7 +37,7 @@ Block history, its archiving, and its sector expiry are unchanged.
   - If half of each new sector served a data class at replication 25, the network could hold about **64 TiB of live source data** (`analysis/poas_deletion/`).
   - That is a small budget. Without deletion it fills once and stays full.
 - **Deletion must be designed together with writing.** In PoAS a piece is replicated only by being plotted into sectors, and existing sectors never change.
-  - The network now plots only about 6,000–14,000 sectors a day, roughly one high-end GPU's work (`analysis/plot_throughput/`, from sampled block solutions).
+  - The network now plots only about 6,000–14,000 sectors a day, roughly one high-end GPU's work (`analysis/plot_throughput/`, from sampled block solutions). This is a low point, not a capacity: while space grew to 562.5 PiB in early 2025, it added about 1.4 × 10^7 sectors a day over 30 days ([`aip-6-analysis/space_history`](./aip-6-analysis/space_history/)). AIP-6 therefore ties its write quota to the measured rate.
   - Without a paid mechanism, newly written data would take more than a year to reach replication.
 
 ## Specification
@@ -247,7 +247,7 @@ A write into the data class pays two parts.
 1. **Data availability** of blobs before `Live`: addressed by AIP-6 (Data Domain attestation, then sampling; `Plotted` by solutions; demotion).
 2. **`φ`:** history replication against data capacity. Should it adjust with demand?
 3. **`L` and the replotting pool:** refresh work against replication latency, and fine-tuning the streaming schedule of `E`.
-4. **The network's plotting capacity,** as opposed to its realized rate. It decides how fast `E` can buy replication.
+4. **The network's plotting capacity,** as opposed to its realized rate. It decides how fast `E` can buy replication. History shows a realized rate of up to about 3 × 10^7 sectors a day in late 2024 (AIP-6 analysis); AIP-6 measures the rate on chain rather than assuming it.
 5. **Escrow pricing scale and AI3 price exposure** (research proposal Section 7.3.7): using the full `CreditSupply` in `pallet-transaction-fees` over 64 TiB prices `P` at about 15,250 AI3 per GiB upfront, so the data class may warrant its own numerator scale.
 6. **Composition of predicates** (`Any`, `All`), and the governance of source allow-listing.
 
@@ -273,7 +273,7 @@ A write into the data class pays two parts.
 - **为什么**：
   - 很多数据有自然的终点：已 peg-out 的数据、条件已满足的 WE 密文、过了挑战期的数据、所有者想删除的数据。
   - 网络能容纳的这类数据很少：按当前约 6.4 PiB 的规模，复制 25 倍时约 64 TiB。
-  - PoAS 里只有绘图才能复制数据，而全网现在每天只绘约 6,000–14,000 个扇区，没有付费机制，新数据要一年以上才能复制到位。
+  - PoAS 里只有绘图才能复制数据，而全网现在每天只绘约 6,000–14,000 个扇区（这是低谷，不是上限：2024 年底空间增长期最快每天约 3,000 万个），没有付费机制，新数据要一年以上才能复制到位。
 - **关键规则**：
   - 数据段不计入 `history_size`，否则一次大写入会让全部扇区同时过期。
   - 每个扇区前 `⌊φ · max_pieces_in_sector⌋`（建议 φ = 0.5）的槽位取自区块历史，其余是数据槽位，映射到当时版本的活数据集合。

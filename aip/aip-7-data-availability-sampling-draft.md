@@ -128,12 +128,14 @@ The total is 664 bytes for `c` = 16. A sampler checks the multi-proof, which nee
 
 | Item | Cost |
 |---|---|
-| Writer: proofs | FK20 for 4,096 multi-proofs per record, 8.0 s on one core (2.7 s on four): 0.57 core-hours per segment, 4,829 per TiB of source data (31% of the CPU cost of plotting it at replication 25); 10 cores keep up with AIP-6's target rate (0.05 TiB a day) |
+| Writer: proofs | FK20 for 4,096 multi-proofs per record, 8.0 s on one core (2.7 s on four): 0.57 core-hours per segment, 4,829 per TiB of source data (31% of the CPU cost of plotting it at replication 25); 10 cores keep up with AIP-6's target rate at today's plotting (0.05 TiB a day) |
 | Proof sets in caches | 192 KiB per record (19%), only while `Pending` |
-| Sampling bandwidth per node | 75 × 664 B = 48.6 KiB per segment; about 20 MiB a day at AIP-6's target rate |
-| Sample verification | a multi-proof check (1.55 ms on one core) and a record-witness check per sample: about 0.12 s per segment, under a minute a day at the target rate |
+| Sampling bandwidth per node | 75 × 664 B = 48.6 KiB per segment; about 20 MiB a day at AIP-6's target rate at today's plotting; about 401 MiB per TiB, so about 25 GiB a day (2.5 Mbit/s) at the target rate of early 2025's plotting (64 TiB a day) |
+| Sample verification | a multi-proof check (1.55 ms on one core) and a record-witness check per sample: about 0.12 s per segment, under a minute a day at today's target rate, about 18 core-hours a day at early 2025's |
 | Serving | an FFT of the row (21 ms per record) and a lookup per sample |
 | Chain | one `mark_live` inherent per blob |
+
+The daily costs above scale linearly with AIP-6's quota, which follows the network's measured plotting rate. At the rates of early 2025, per-node sampling bandwidth becomes the main cost for light clients (Open question 5).
 
 ## Reference implementation (plan)
 
