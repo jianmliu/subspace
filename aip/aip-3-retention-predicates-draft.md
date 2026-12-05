@@ -108,7 +108,7 @@ Sources:
   - its predicate, `object` identifier and refund account.
 - Record commitments do not enter blocks. Each piece holds its own, verified against the segment commitment, as for history pieces. AIP-6 specifies how nodes check that a writer's segment commitment is a consistent erasure code.
 - A data segment starts as `Pending`. It becomes `Live` once data availability is confirmed. A `Pending` segment is not selectable for plotting.
-- The submission extrinsics, publication, and the availability mechanism (stage 1 Data Domain attestation, stage 2 sampling, `Plotted`, demotion) are specified in AIP-6.
+- The submission extrinsics, publication, and the availability mechanism (stage 1 Data Domain attestation, stage 2 sampling, `Plotted`, `Recoverable`, demotion) are specified in AIP-6.
 
 ### 4. Status, live set, and rate limit
 
@@ -133,7 +133,7 @@ Sources:
   ```
 
   `v` is the version the slot was last filled at. It is stored per record in the sector's `RecordMetadata`.
-- **A data slot counts while its segment counts.** A slot filled at version `v` counts for solutions as long as its `data_index` is `Live`, `Plotted`, or `SoftExpired`, however old `v` is. There is no forced refresh.
+- **A data slot counts while its segment counts.** A slot filled at version `v` counts for solutions as long as its `data_index` is `Live` (including its `Plotted` and `Recoverable` milestones) or `SoftExpired`, however old `v` is. There is no forced refresh.
 - **Dead slots.** A slot whose segment has hard-expired, been demoted (AIP-6), or which was left empty, stops counting. The farmer may **refill** it at the current version (Section 6), when the slot's expected rewards justify the encoding.
 - **How new data is replicated.** New data reaches plots through newly plotted sectors, whose data slots use the current version, and through refilled dead slots. Both are paid for by the replication charge `E` (Section 8). Replication speed is thus bounded by the network's plotting capacity, which AIP-6's write quota follows.
 - **Why no forced refresh.** An earlier draft let a slot count only within `L` versions of the current one. A slot's piece and its `pos_seed_data` depend on `v`, so every data slot would then be re-encoded every `L + 1` versions.
@@ -166,7 +166,7 @@ Sources:
 - The verifier:
   - checks that version `v` is active, i.e. its root is known and it is not newer than the current active version;
   - recomputes `(data_index, position)` from `(sector, offset, v)` using version `v`'s live list;
-  - checks that `data_index` is `Live`, `Plotted`, or `SoftExpired` at the block's height;
+  - checks that `data_index` is `Live` (including its `Plotted` and `Recoverable` milestones) or `SoftExpired` at the block's height;
   - verifies the proof of space against `pos_seed_data` (which uses `v` and `solution.record_commitment`, adding zero extra inputs to `verify_solution`);
   - then verifies the record against that segment's commitment, as today.
 - History slots verify exactly as today.
@@ -270,7 +270,7 @@ A write into the data class pays two parts.
 
 ## Open questions
 
-1. **Data availability** of blobs before `Live`: addressed by AIP-6 (Data Domain attestation, then sampling; `Plotted` by solutions; demotion).
+1. **Data availability** of blobs before `Live`: addressed by AIP-6 (Data Domain attestation, then sampling; `Plotted` and per-segment `Recoverable` by solutions; demotion).
 2. **`φ`:** history replication against data capacity. Should it adjust with demand?
 3. **The replotting pool:** attributing replotting rewards to new sectors and refilled slots, the streaming window `W_E`, and the hard-expiry rate `x` against refill capacity.
 4. **The network's plotting capacity,** as opposed to its realized rate. It decides how fast `E` can buy replication. History shows a realized rate of up to about 3 × 10^7 sectors a day in late 2024 (AIP-6 analysis); AIP-6 measures the rate on chain rather than assuming it.
@@ -304,7 +304,7 @@ A write into the data class pays two parts.
   - 数据段不计入 `history_size`，否则一次大写入会让全部扇区同时过期。
   - 每个扇区前 `⌊φ · max_pieces_in_sector⌋`（建议 φ = 0.5）的槽位取自区块历史，其余是数据槽位，映射到当时版本的活数据集合。
   - 数据槽位的 PoSpace 种子绑定 `(sector_id, piece_offset, v, record_commitment)`，防止攻击者在机械盘存一次性纯掩码、单块 SSD 存明文实时异或来逃避重绘并伪造 `Plotted`；GPU 端无需修改着色器即可支持。
-  - 数据槽只要所指的段还计分（Live、Plotted、SoftExpired）就一直有效，**不强制刷新**；段硬过期、被降级或槽为空时才失效，由 farmer 自行决定是否重填。原来“落后 L 个版本就失效”的规则被 PoC-1 实测否定：它等于每个数据槽每 L+1 个版本重编码一次，成本约为全网近期实际绘图量的 230 倍。
+  - 数据槽只要所指的段还计分（Live，包括 Plotted 和 Recoverable 阶段，以及 SoftExpired）就一直有效，**不强制刷新**；段硬过期、被降级或槽为空时才失效，由 farmer 自行决定是否重填。原来“落后 L 个版本就失效”的规则被 PoC-1 实测否定：它等于每个数据槽每 L+1 个版本重编码一次，成本约为全网近期实际绘图量的 230 倍。
   - 重填只重编码这些记录（实测每条 0.31 秒，与绘图相同），但每次都要重写整个扇区（约 1 GiB），应按扇区批量进行。写入和删除共用这一个操作。
   - 运行时永久保留每个 era 的活数据集合根（每年约 83 KB）；较旧版本的数据槽 solution 携带 Merkle 证明（约 640 字节）。
   - 验证时检查该版本是否已激活、数据段是否仍然计分；区块在区块导入时检查，投票在 runtime 里通过分页 rank-select 位图（2 次存储读）检查。

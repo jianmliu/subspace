@@ -1,6 +1,6 @@
 # Storage tickets: rates, volume and cost
 
-Supports AIP-6 Section 5.4 (storage tickets for `Plotted`) and Section 3 of the [scale review](../../scale-review-100x.md).
+Supports AIP-6 Section 5.4 (storage tickets for `Plotted` and `Recoverable`) and Section 3 of the [scale review](../../scale-review-100x.md).
 
 ```bash
 python3 -I ticket_capacity.py
@@ -29,4 +29,6 @@ Assumptions:
 - about 500 bytes per ticket;
 - 0.5 ms per ticket with batched KZG checks, or 3 ms unbatched;
 - `E_P` = 48 and `R_min` = 2, as in AIP-6;
-- 2 `E_P` tickets per segment before it becomes `Plotted`.
+- 2 `E_P` tickets per segment before it becomes `Recoverable`.
+
+The simulation of the `Plotted` and `Recoverable` tests with consensus hits alone is in [`../plotted_stats`](../plotted_stats/).

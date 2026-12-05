@@ -14,12 +14,12 @@
 
 ## Abstract
 
-AIP-6 confirms blobs in two steps: `Pending → Live` detects withholding, and `Live → Plotted` proves recoverability. It leaves the first step to a replaceable verifier, which in its stage 1 is attestation by stake-secured Data Domain operators. AIP-7 specifies **stage 2**: data availability sampling (DAS) on the two-dimensional erasure code that every Subspace segment already is.
+AIP-6 confirms blobs in two steps: `Pending → Live` detects withholding, and `Live → Plotted → Recoverable` shows replication and then, segment by segment, recoverability. It leaves the first step to a replaceable verifier, which in its stage 1 is attestation by stake-secured Data Domain operators. AIP-7 specifies **stage 2**: data availability sampling (DAS) on the two-dimensional erasure code that every Subspace segment already is.
 
 - **Samples.** Each node samples random cell groups of every pending data segment. A cell group is a coset of 16 cells in a row. Each sample is checked with a KZG multi-proof against the record commitment, and the record commitment against the segment header.
 - **Proofs from the writer.** The writer computes all coset proofs with FK20 and publishes them with the pieces, as in Ethereum's PeerDAS. Servers only look them up. Computing proofs on demand would cost a 2^15-point MSM per sample, which does not scale with the number of samplers (measured).
 - **Fork choice.** A block that marks a blob `Live` is valid, for a given node, only once that node's own samples of the blob have succeeded. No on-chain attestation is needed, as in Ethereum's Danksharding.
-- **Effect on trust.** After AIP-7, no stake is needed for availability. Availability then rests on storage (through AIP-6's `Plotted`) and on honest samplers, in line with AIP-2 and AIP-3.
+- **Effect on trust.** After AIP-7, no stake is needed for availability. Availability then rests on storage (through AIP-6's `Recoverable`) and on honest samplers, in line with AIP-2 and AIP-3.
 
 ## Motivation
 
@@ -68,7 +68,7 @@ The total is 664 bytes for `c` = 16. A sampler checks the multi-proof, which nee
 - **Validity for a node.** A node treats a block containing `mark_live(blob_id)` as **pending validity** until the blob is available to it.
   - The node neither builds on such a block, nor counts its weight in fork choice, nor advances local irreversible archiving (`K = 100` blocks) past it until all `mark_live` blobs in its ancestry are available to the node.
   - `T_retry` MUST be strictly smaller than the confirmation/archiving depth `K = 100` (proposed `T_retry = 60` blocks), so a pending branch resolves before any convinced peer could irreversibly archive across it. If the blob does not become available to the node within `T_retry`, the node treats the block as invalid.
-- **Light clients** that enable DAS apply the same rule to headers, and MUST verify that the segment commitment derives from `extend_commitments` over the 128 source record commitments (the 6 KiB manifest per segment, or a succinct validity proof thereof) so a malicious writer cannot commit to inconsistent parity rows; AIP-6's fraud proof removes such a blob if one is found later. Light clients that do not enable DAS trust the chain's weight as today, plus AIP-6's `Plotted` for value-bearing data.
+- **Light clients** that enable DAS apply the same rule to headers, and MUST verify that the segment commitment derives from `extend_commitments` over the 128 source record commitments (the 6 KiB manifest per segment, or a succinct validity proof thereof) so a malicious writer cannot commit to inconsistent parity rows; AIP-6's fraud proof removes such a blob if one is found later. Light clients that do not enable DAS trust the chain's weight as today, plus AIP-6's `Recoverable` for value-bearing data.
 - **Dropped blobs.** A blob not marked `Live` by `T_live` becomes `Dropped` (AIP-6, Section 5.1).
 
 ### 5. Serving samples
@@ -82,7 +82,7 @@ The total is 664 bytes for `c` = 16. A sampler checks the multi-proof, which nee
 
 ### 6. Privacy (optional)
 
-- **Without privacy.** An adversary that can tell samplers' requests apart can answer some nodes' samples and not others. A node that has received all its samples is convinced. AIP-6's `Plotted` and demotion still protect plotters and value-bearing data, so privacy is not required.
+- **Without privacy.** An adversary that can tell samplers' requests apart can answer some nodes' samples and not others. A node that has received all its samples is convinced. AIP-6's `Recoverable` and demotion still protect plotters and value-bearing data, so privacy is not required.
 - **With privacy.** Nodes MAY route sample requests through relays, so that one peer sees requests from many nodes for few cells each. This raises the number of samplers an adversary must serve before a blob looks available to the network.
 
 ### 7. Parameters
@@ -98,7 +98,7 @@ The total is 664 bytes for `c` = 16. A sampler checks the multi-proof, which nee
 
 ## Rationale
 
-- **Sampling only detects.** Sampling shows that a segment is recoverable from the network as a whole. It cannot show that plotters obtain whole pieces, because samples (664 bytes) and piece fetches (1 MiB) can be told apart. AIP-6's `Plotted` and demotion cover that. AIP-7 therefore needs neither anonymity nor indistinguishable requests.
+- **Sampling only detects.** Sampling shows that a segment is recoverable from the network as a whole. It cannot show that plotters obtain whole pieces, because samples (664 bytes) and piece fetches (1 MiB) can be told apart. AIP-6's `Recoverable` and demotion cover that. AIP-7 therefore needs neither anonymity nor indistinguishable requests.
 - **Fork choice, not attestation.** An attestation committee would reintroduce stake or a quorum. Making availability a condition of validity for each node is what Danksharding does. It costs each node a fixed amount of sampling.
 - **The native code.** Reusing the archiver's two-dimensional code keeps the data segment format of AIP-3 and AIP-6 unchanged. The stage switch is then a runtime and client upgrade only.
 - **The writer computes the proofs, not the servers.** An opening on demand is a full 2^15-point MSM: 292 ms on one core (measured with Subspace's KZG library). With 1,000 sampling nodes, that is 6.0 core-hours per segment and 106 busy cores at AIP-6's target rate, growing with the number of samplers. FK20 computed once by the writer costs a fixed amount per segment, whatever the number of samplers. It is cheaper above about 95 samplers.
@@ -119,11 +119,11 @@ The total is 664 bytes for `c` = 16. A sampler checks the multi-proof, which nee
   - The nodes that saw the samples hold verified cells, but cannot by themselves reconstruct the segment and serve the rest.
   - Because `T_retry < K` and unconvinced nodes hold back local archiving across pending-validity blocks, no irreversible archiving split occurs; the split resolves when `T_retry` expires and the block is invalid for the unconvinced majority.
   - Block authors that include `mark_live` for such a blob risk orphaned blocks, which deters them.
-  - AIP-6's `Plotted` still gates value-bearing data.
+  - AIP-6's `Recoverable` still gates value-bearing data.
 - **Answering samplers, withholding pieces from plotters.** Not detectable by sampling. It is handled by AIP-6's demotion with fee forfeiture.
 - **Denial of service on servers.** Serving is a lookup and an FFT, and servers MAY rate-limit per peer. Writers have an incentive to serve their own blobs, because an unsampleable blob is `Dropped`.
 - **Wrong or missing proofs.** A writer that publishes wrong proofs, or none, only makes its own blob fail sampling. A server cannot forge a proof for a cell it does not hold.
-- **Light clients without DAS.** They rely on the chain's weight for availability, as for any non-sampling client. Value-bearing data still waits for `Plotted`.
+- **Light clients without DAS.** They rely on the chain's weight for availability, as for any non-sampling client. Value-bearing data still waits for `Recoverable`.
 
 ## Costs
 
@@ -169,7 +169,7 @@ The daily costs above scale linearly with AIP-6's quota, which follows the netwo
 
 **AIP-7：数据段的数据可用性抽样（草案）**
 
-- **定位**：原来 AIP-6 的二期单独成为提案。AIP-6 把 `Pending → Live` 交给一个可替换的验证方式，一期由 Data Domain 运营者证明。AIP-7 把它换成抽样，从此可用性不再需要质押，只依赖存储（AIP-6 的 Plotted）和诚实的抽样节点。
+- **定位**：原来 AIP-6 的二期单独成为提案。AIP-6 把 `Pending → Live` 交给一个可替换的验证方式，一期由 Data Domain 运营者证明。AIP-7 把它换成抽样，从此可用性不再需要质押，只依赖存储（AIP-6 的 Recoverable）和诚实的抽样节点。
 - **网格**：
   - 数据段本来就是二维纠删码：256 行（128 条源记录 + 128 条校验记录）× 65,536 列（2^15 个 chunk 扩展到 2^16），每格 32 字节，每行有一个 KZG 承诺（内置 `subspace-kzg` SRS 仅含 `2^15` 个 G1 幂次，天然强制多项式次数 `< 2^15`）；
   - 每行再按陪集分成 4,096 组，每组 16 格，抽样以组为单位；
@@ -188,7 +188,7 @@ The daily costs above scale linearly with AIP-6's quota, which follows the netwo
   - 如果改由提供方临时计算，每个样本都要一次 2^15 点的 MSM（单核 292 ms），1,000 个抽样节点在目标写入速率下要占用 106 个核，而且随节点数增长；
   - 证明写错或缺失，只会让写入者自己的 blob 抽样失败、被丢弃；
   - Pending 段的 piece 必须一直缓存到 Live 或 Dropped。
-- **隐私可选**：抽样只负责检测；“回应抽样但不给绘图者 piece”的攻击由 AIP-6 的 Plotted 和降级处理，所以不需要匿名。
+- **隐私可选**：抽样只负责检测；“回应抽样但不给绘图者 piece”的攻击由 AIP-6 的 Recoverable 和降级处理，所以不需要匿名。
 - **成本**：每个节点每段约 48.6 KiB，按 AIP-6 的目标写入速率约每天 20 MiB，校验 CPU 每天不到一分钟。
 - **兼容**：数据段格式不变；一期和二期可以并存，由每个 blob 自己选择验证方式。
 - **待定**：提供样本的成本已回答（写入者用 FK20、16 格一组），剩下 GPU 加速和批量校验；中继隐私；选择性提供样本时 `T_retry`（`< 100`）的仿真；是否像 PeerDAS 那样让节点托管部分列；轻客户端的抽样预算。

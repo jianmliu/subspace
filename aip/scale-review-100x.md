@@ -42,8 +42,8 @@ Recommended order of work:
 ## 3. Solutions are a fixed-bandwidth measurement
 
 **Status: fixed for AIP-6; not applicable to AIP-1.**
-- **AIP-6.** Section 5.4 now adds storage tickets: the consensus audit at a wider range, set each era from the measured plotting rate and the live set, counted only for blobs not yet `Plotted`.
-  - Each segment gets about 48 tickets by the time it reaches two copies per piece, whatever the size of the network; the total is about 96 tickets per segment written, so it follows the write rate.
+- **AIP-6.** Section 5.4 now adds storage tickets: the consensus audit at a wider range, set each era from the measured plotting rate and the live set, counted only for blobs not yet `Recoverable` (the per-segment milestone AIP-6 now has).
+  - Each segment gets about 48 tickets, enough for the per-segment `Recoverable` bound, by the time it reaches two copies per piece, whatever the size of the network; the total is about 96 tickets per segment written, so it follows the write rate.
   - Stage E1 carries tickets in blocks, up to about 0.28 TiB a day of writes. Stage E2 keeps them off chain, at about 3.8 GiB a day per node at 10 TiB a day.
   - Tickets only promote; demotion still uses consensus solutions.
   - Figures: [`aip-6-analysis/tickets`](./aip-6-analysis/tickets/).
