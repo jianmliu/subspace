@@ -148,7 +148,7 @@ pub mod pallet {
     use subspace_core_primitives::segments::{
         DataSegmentIndex, HistorySize, SegmentHeader, SegmentIndex,
     };
-    use subspace_core_primitives::solutions::{RewardSignature, SolutionRange};
+    use subspace_core_primitives::solutions::{DataSlotWitness, RewardSignature, SolutionRange};
     use subspace_core_primitives::{PublicKey, Randomness, ScalarBytes};
 
     pub(super) struct InitialSolutionRanges<T: Config> {
@@ -699,6 +699,22 @@ pub mod pallet {
     pub(super) type DataSlotSolutionsPerVersion<T> =
         StorageMap<_, Twox64Concat, u32, u64, ValueQuery>;
 
+    /// PoC-2: the data-slot witness of this block's own solution, counted for `Plotted` in
+    /// `on_finalize` only if the block author's reward was not revoked for equivocation.
+    #[pallet::storage]
+    pub(super) type PendingBlockDataSlotHit<T> = StorageValue<_, DataSlotWitness, OptionQuery>;
+
+    /// PoC-2: data-slot witnesses of this block's votes, one per solution, counted for `Plotted`
+    /// in `on_finalize` only if the voter's reward was not revoked for equivocation. Votes that
+    /// re-sign the same solution, or repeat the block's own solution, therefore add no hits: the
+    /// same rule as rewards (AIP-6 Section 5.4).
+    #[pallet::storage]
+    pub(super) type PendingDataSlotHits<T> = StorageValue<
+        _,
+        BTreeMap<(PublicKey, SectorIndex, PieceOffset, ScalarBytes, Slot), DataSlotWitness>,
+        ValueQuery,
+    >;
+
     /// PoC-2: hits per data segment from slots filled at or after its blob became listed.
     #[pallet::storage]
     pub(super) type SegmentHits<T> = StorageMap<_, Twox64Concat, DataSegmentIndex, u32, ValueQuery>;
@@ -1187,10 +1203,14 @@ impl<T: Config> Pallet<T> {
             (Option<T::AccountId>, RewardSignature),
         >::default());
 
-        // PoC-2: `Plotted` counting of the block's solution (verified in block import), then
-        // predicate expiry and, at era boundaries, hard expiry (AIP-3 Section 4, AIP-6 Section 5.4)
-        if let Some(witness) = &pre_digest.solution().data_slot {
-            Self::note_data_slot_solution(witness);
+        // PoC-2: the block's data-slot solution (verified in block import) is counted for
+        // `Plotted` in `on_finalize`, once votes of this block had their chance to reveal an
+        // equivocation; then predicate expiry and, at era boundaries, hard expiry (AIP-3
+        // Section 4, AIP-6 Section 5.4)
+        PendingDataSlotHits::<T>::kill();
+        match &pre_digest.solution().data_slot {
+            Some(witness) => PendingBlockDataSlotHit::<T>::put(witness.clone()),
+            None => PendingBlockDataSlotHit::<T>::kill(),
         }
         Self::process_data_segment_expiry(block_number, Self::should_era_change(block_number));
 
@@ -1341,6 +1361,24 @@ impl<T: Config> Pallet<T> {
     }
 
     fn do_finalize(_block_number: BlockNumberFor<T>) {
+        // PoC-2: count this block's data-slot solutions for `Plotted`, each solution once, and only
+        // those whose reward survived equivocation checks (AIP-6 Section 5.4)
+        if let Some(witness) = PendingBlockDataSlotHit::<T>::take()
+            && CurrentBlockAuthorInfo::<T>::get()
+                .is_some_and(|(.., reward_address)| reward_address.is_some())
+        {
+            Self::note_data_slot_solution(&witness);
+        }
+        let voters = CurrentBlockVoters::<T>::get().unwrap_or_default();
+        for (key, witness) in PendingDataSlotHits::<T>::take() {
+            if voters
+                .get(&key)
+                .is_some_and(|(reward_address, _signature)| reward_address.is_some())
+            {
+                Self::note_data_slot_solution(&witness);
+            }
+        }
+
         // Deposit the next solution range in the block finalization to account for solution range override extrinsic and
         // era change happens in the same block.
         if let Some(next_solution_range) = SolutionRanges::<T>::get().next {
@@ -1433,13 +1471,26 @@ impl<T: Config> Pallet<T> {
         let Vote::V0 {
             height,
             parent_hash,
+            slot,
             solution,
             ..
         } = signed_vote.vote;
 
-        // PoC-2: `Plotted` counting of the vote's solution, verified by `check_vote`
+        // PoC-2: the vote's data-slot solution, verified by `check_vote`, is counted for `Plotted`
+        // in `on_finalize`, once per solution and only if not revoked for equivocation. An
+        // equivocating vote still dispatches (its pre-dispatch revokes rewards), so it must not
+        // be counted here.
         if let Some(witness) = &solution.data_slot {
-            Self::note_data_slot_solution(witness);
+            let key = (
+                solution.public_key,
+                solution.sector_index,
+                solution.piece_offset,
+                solution.chunk,
+                slot,
+            );
+            PendingDataSlotHits::<T>::mutate(|hits| {
+                hits.insert(key, witness.clone());
+            });
         }
 
         Self::deposit_event(Event::FarmerVote {

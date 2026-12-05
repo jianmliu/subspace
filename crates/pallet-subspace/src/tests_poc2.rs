@@ -330,6 +330,23 @@ fn data_slot_vote(
     )
 }
 
+/// A data-slot vote at the current slot, as pre-dispatch (block already initialized) requires.
+fn data_slot_vote_for_dispatch(
+    keypair: &Keypair,
+    height: u64,
+    witness: DataSlotWitness,
+) -> sp_consensus_subspace::SignedVote<u64, <Test as frame_system::Config>::Hash, u64> {
+    create_data_slot_signed_vote(
+        keypair,
+        height,
+        frame_system::Pallet::<Test>::block_hash(height - 1),
+        Subspace::current_slot(),
+        create_archived_segment(),
+        witness,
+        1,
+    )
+}
+
 fn assert_invalid_solution(result: Result<(), CheckVoteError>, expected: &str) {
     match result {
         Err(CheckVoteError::InvalidSolution(error)) => {
@@ -350,8 +367,13 @@ fn data_slot_vote_verifies() {
         let witness = setup_data_slot_chain(&keypair, 5);
         let signed_vote = data_slot_vote(&keypair, 5, witness.clone());
         assert_ok!(super::check_vote::<Test>(&signed_vote, false));
-        // A verified vote counts for `Plotted` counting (AIP-6 Section 5.4)
-        assert_ok!(Subspace::do_vote(signed_vote.clone()));
+        // A verified vote counts for `Plotted` counting (AIP-6 Section 5.4), at block
+        // finalization (see `equivocating_data_slot_votes_add_no_hits`)
+        let dispatched = data_slot_vote_for_dispatch(&keypair, 5, witness.clone());
+        Subspace::pre_dispatch_vote(&dispatched).unwrap();
+        assert_ok!(Subspace::do_vote(dispatched));
+        assert_eq!(pallet::DataSlotSolutionsPerVersion::<Test>::get(1), 0);
+        <Subspace as frame_support::traits::Hooks<u64>>::on_finalize(5);
         assert_eq!(pallet::DataSlotSolutionsPerVersion::<Test>::get(1), 1);
 
         // Still counts after soft expiry
@@ -910,5 +932,112 @@ fn plotted_counting_from_data_slot_solutions() {
         assert_eq!(status(0), DataSegmentStatus::Live);
         // Plotted still counts, and soft-expires on release like Live
         assert_eq!(pallet::CountingDataSegments::<Test>::get(), 2);
+    });
+}
+
+/// Review finding 1: an equivocating vote still dispatches (its pre-dispatch revokes rewards), so
+/// counting it directly would let a farmer re-sign one solution many times and make a blob
+/// `Plotted` from a single piece. Counting happens at finalization, once per solution, and only
+/// for solutions whose reward survived the equivocation checks.
+#[test]
+fn equivocating_data_slot_votes_add_no_hits() {
+    use crate::extensions::weights::WeightInfo as _;
+    use frame_support::traits::Hooks;
+
+    // An honest vote counts once
+    new_test_ext(allow_all_pot_extension()).execute_with(|| {
+        let keypair = Keypair::generate();
+        let witness = setup_data_slot_chain(&keypair, 5);
+        let vote = data_slot_vote_for_dispatch(&keypair, 5, witness);
+        Subspace::pre_dispatch_vote(&vote).unwrap();
+        assert_ok!(Subspace::do_vote(vote));
+        <Subspace as Hooks<u64>>::on_finalize(5);
+        assert_eq!(pallet::DataSlotSolutionsPerVersion::<Test>::get(1), 1);
+        assert!(pallet::PendingDataSlotHits::<Test>::get().is_empty());
+    });
+
+    // The same solution re-signed: both copies are revoked, neither counts
+    new_test_ext(allow_all_pot_extension()).execute_with(|| {
+        let keypair = Keypair::generate();
+        let witness = setup_data_slot_chain(&keypair, 5);
+        let vote = data_slot_vote_for_dispatch(&keypair, 5, witness.clone());
+        let resigned = data_slot_vote_for_dispatch(&keypair, 5, witness);
+        assert_eq!(vote.vote, resigned.vote);
+        assert_ne!(vote.signature, resigned.signature, "sr25519 signing is randomized");
+
+        Subspace::pre_dispatch_vote(&vote).unwrap();
+        assert_ok!(Subspace::do_vote(vote.clone()));
+        // The copy is an equivocation, yet pre-dispatch succeeds (with the equivocation weight)
+        // so the call dispatches
+        let solution = vote.vote.solution();
+        let key = (
+            solution.public_key,
+            solution.sector_index,
+            solution.piece_offset,
+            solution.chunk,
+            *vote.vote.slot(),
+        );
+        assert!(
+            pallet::CurrentBlockVoters::<Test>::get().unwrap()[&key].0.is_some(),
+            "the first copy is a valid vote"
+        );
+        assert_eq!(
+            Subspace::pre_dispatch_vote(&resigned).unwrap(),
+            <Test as crate::Config>::ExtensionWeightInfo::vote_with_equivocation()
+        );
+        assert_ok!(Subspace::do_vote(resigned));
+        assert!(
+            pallet::CurrentBlockVoters::<Test>::get().unwrap()[&key].0.is_none(),
+            "the equivocation revoked the solution's reward"
+        );
+
+        <Subspace as Hooks<u64>>::on_finalize(5);
+        assert_eq!(pallet::DataSlotSolutionsPerVersion::<Test>::get(1), 0);
+        assert_eq!(pallet::SegmentHits::<Test>::get(DataSegmentIndex(0)), 0);
+    });
+
+    // The block's own data-slot solution repeated as a vote: the block author's reward is
+    // revoked, so the block's solution does not count either
+    new_test_ext(allow_all_pot_extension()).execute_with(|| {
+        let keypair = Keypair::generate();
+        let witness = setup_data_slot_chain(&keypair, 5);
+        let vote = data_slot_vote_for_dispatch(&keypair, 5, witness.clone());
+        let solution = vote.vote.solution();
+        pallet::CurrentBlockAuthorInfo::<Test>::put((
+            solution.public_key,
+            solution.sector_index,
+            solution.piece_offset,
+            solution.chunk,
+            *vote.vote.slot(),
+            Some(solution.reward_address),
+        ));
+        pallet::PendingBlockDataSlotHit::<Test>::put(witness);
+
+        Subspace::pre_dispatch_vote(&vote).unwrap();
+        assert_ok!(Subspace::do_vote(vote));
+        // The vote's equivocation revoked the block author's reward
+        assert!(pallet::CurrentBlockAuthorInfo::<Test>::get().unwrap().5.is_none());
+
+        <Subspace as Hooks<u64>>::on_finalize(5);
+        assert_eq!(pallet::DataSlotSolutionsPerVersion::<Test>::get(1), 0);
+    });
+
+    // Without equivocation, the block's own data-slot solution counts at finalization
+    new_test_ext(allow_all_pot_extension()).execute_with(|| {
+        let keypair = Keypair::generate();
+        let witness = setup_data_slot_chain(&keypair, 5);
+        let vote = data_slot_vote_for_dispatch(&keypair, 5, witness.clone());
+        let solution = vote.vote.solution();
+        pallet::CurrentBlockAuthorInfo::<Test>::put((
+            solution.public_key,
+            solution.sector_index,
+            solution.piece_offset,
+            solution.chunk,
+            *vote.vote.slot(),
+            Some(solution.reward_address),
+        ));
+        pallet::PendingBlockDataSlotHit::<Test>::put(witness);
+        <Subspace as Hooks<u64>>::on_finalize(5);
+        assert_eq!(pallet::DataSlotSolutionsPerVersion::<Test>::get(1), 1);
     });
 }
