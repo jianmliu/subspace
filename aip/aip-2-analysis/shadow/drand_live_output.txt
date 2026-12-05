@@ -1,0 +1,7 @@
+1199 rounds (60.0 min), rounds 34563286-34564484
+randomness == SHA-256(signature) violations: 0; rounds where relays disagree: 0
+https://api.drand.sh: missing 0, errors 0; latency after emission median 1.15 s, 99th percentile 1.32 s, max 1.37 s; slot margin min 1.63 s; rounds a slot would wait for: 0
+https://api2.drand.sh: missing 0, errors 1; latency after emission median 1.26 s, 99th percentile 1.47 s, max 1.55 s; slot margin min 1.45 s; rounds a slot would wait for: 0
+https://api3.drand.sh: missing 0, errors 0; latency after emission median 1.54 s, 99th percentile 1.99 s, max 2.12 s; slot margin min 0.88 s; rounds a slot would wait for: 0
+https://drand.cloudflare.com: missing 0, errors 0; latency after emission median 1.18 s, 99th percentile 1.34 s, max 2.34 s; slot margin min 0.66 s; rounds a slot would wait for: 0
+any relay (first seen): missing 0, errors 0; latency after emission median 1.11 s, 99th percentile 1.25 s, max 1.31 s; slot margin min 1.69 s; rounds a slot would wait for: 0
