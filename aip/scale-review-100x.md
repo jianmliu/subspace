@@ -150,13 +150,13 @@ Arithmetic: [`aip-3-analysis/runtime_work`](./aip-3-analysis/runtime_work/).
 
 ## 7. AIP-7: every node samples every segment
 
-**Load per node grows with total writes.** Each node fetches 75 samples of 664 bytes, 48.6 KiB, from every pending segment:
+**Load per node grows with total writes.** Each node fetches 75 samples of 568 bytes, 41.6 KiB, from every pending segment:
 
 | Write rate | Samples per node per day |
 |---|---|
 | 0.05 TiB/day (today's target) | 0.02 GiB |
-| 5 TiB/day (100×) | 1.96 GiB |
-| 64 TiB/day (late 2024 target) | 25.1 GiB |
+| 5 TiB/day (100×) | 1.68 GiB |
+| 64 TiB/day (late 2024 target) | 21.5 GiB |
 
 **Load on servers grows with the number of samplers.** FK20 by the writer removed the compute cost of serving. The bandwidth cost remains, and the writer and piece caches carry it:
 
@@ -174,9 +174,9 @@ Arithmetic: [`aip-3-analysis/runtime_work`](./aip-3-analysis/runtime_work/).
 **Status: fixed in AIP-7 (Sections 3a and 5),** with rows in place of columns:
 
 - **Custody by row and stratum.** Each segment is its own code, so no column crosses segments, and a row is a piece, which the DSN already caches by key. While a segment is `Pending`, each row is held by the `r_c` = 4 nodes closest to a key derived from the row, the segment's stratum and the era. The number of strata `S_e` grows with the number of farmers seen on chain, so every node custodies one to two topics.
-- **Samples go to custodians.** Each node then serves, on average, what it samples, at any number of nodes. Before, the writer and caches served 38 times the source data per segment at 100,000 nodes.
+- **Samples go to custodians.** Each node then serves, on average, what it samples, at any number of nodes. Before, the writer and caches served 33 times the source data per segment at 100,000 nodes.
 - **Custody per node falls as nodes join.** It is about `r_c × 2.4 × W / n` received, and as much forwarded. At 5 TiB a day: 1.0 GiB a day per node with 100,000 nodes, 10 GiB with 10,000, and 100 GiB with 1,000. So 100 times the writes needs a larger network too.
-- **Sampling still grows with writes, by design.** Full nodes keep sampling every segment: 0.04% of the write rate, 2.0 GiB a day at 5 TiB a day. Sharing segments among full nodes would turn fork choice into trusting other nodes' reports. Light clients may sample a share `f` and report availability at that confidence.
+- **Sampling still grows with writes, by design.** Full nodes keep sampling every segment: 0.03% of the write rate, 1.7 GiB a day at 5 TiB a day. Sharing segments among full nodes would turn fork choice into trusting other nodes' reports. Light clients may sample a share `f` and report availability at that confidence.
 - **Bursts.** Sampling starts when a segment becomes `Pending`, and the runtime caps segments made `Pending` per block at `A_blk`, four times the quota's average rate.
 - **Recovery without the writer.** A node treats a blob as available only once it holds its custody rows. Recovery from honest custodians fails only if all four custodians of 129 rows are bad or offline: below `10^-80` with half the nodes bad.
 

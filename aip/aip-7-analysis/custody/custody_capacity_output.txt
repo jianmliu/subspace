@@ -3,28 +3,28 @@
   custody unit 1.188 MiB (record + proof set); all custody per segment 4 x 304 MiB = 9.8x the source
    TiB/day    nodes   S_e topics/node   sample    serve  custody    total  Mbit/s  (GiB/day)
       0.05    1,000     1        1.02     0.02     0.02     1.00     1.04    0.10
-      0.05   10,000    16        1.64     0.02     0.02     0.10     0.14    0.01
-      0.05  100,000   128        1.31     0.02     0.02     0.01     0.05    0.00
-      0.13    1,000     1        1.02     0.05     0.05     2.61     2.71    0.27
-      0.13   10,000    16        1.64     0.05     0.05     0.26     0.36    0.04
-      0.13  100,000   128        1.31     0.05     0.05     0.03     0.13    0.01
-         5    1,000     1        1.02     1.96     1.96   100.42   104.34   10.37
-         5   10,000    16        1.64     1.96     1.96    10.04    13.96    1.39
-         5  100,000   128        1.31     1.96     1.96     1.00     4.93    0.49
-        13    1,000     1        1.02     5.10     5.10   261.09   271.28   26.97
-        13   10,000    16        1.64     5.10     5.10    26.11    36.31    3.61
-        13  100,000   128        1.31     5.10     5.10     2.61    12.81    1.27
-        64    1,000     1        1.02    25.10    25.10  1285.35  1335.55  132.78
-        64   10,000    16        1.64    25.10    25.10   128.54   178.74   17.77
-        64  100,000   128        1.31    25.10    25.10    12.85    63.06    6.27
-       130    1,000     1        1.02    50.99    50.99  2610.87  2712.84  269.71
-       130   10,000    16        1.64    50.99    50.99   261.09   363.06   36.10
-       130  100,000   128        1.31    50.99    50.99    26.11   128.08   12.73
+      0.05   10,000    16        1.64     0.02     0.02     0.10     0.13    0.01
+      0.05  100,000   128        1.31     0.02     0.02     0.01     0.04    0.00
+      0.13    1,000     1        1.02     0.04     0.04     2.61     2.70    0.27
+      0.13   10,000    16        1.64     0.04     0.04     0.26     0.35    0.03
+      0.13  100,000   128        1.31     0.04     0.04     0.03     0.11    0.01
+         5    1,000     1        1.02     1.68     1.68   100.42   103.77   10.32
+         5   10,000    16        1.64     1.68     1.68    10.04    13.40    1.33
+         5  100,000   128        1.31     1.68     1.68     1.00     4.36    0.43
+        13    1,000     1        1.02     4.36     4.36   261.09   269.81   26.82
+        13   10,000    16        1.64     4.36     4.36    26.11    34.83    3.46
+        13  100,000   128        1.31     4.36     4.36     2.61    11.33    1.13
+        64    1,000     1        1.02    21.47    21.47  1285.35  1328.29  132.06
+        64   10,000    16        1.64    21.47    21.47   128.54   171.48   17.05
+        64  100,000   128        1.31    21.47    21.47    12.85    55.80    5.55
+       130    1,000     1        1.02    43.61    43.61  2610.87  2698.10  268.25
+       130   10,000    16        1.64    43.61    43.61   261.09   348.32   34.63
+       130  100,000   128        1.31    43.61    43.61    26.11   113.34   11.27
 
 == 2. Serving load per segment, before and after
-    1,000 samplers: v1    49.8 MB from writer and caches ( 0.38x source); v2    48.6 KB per custodian of a row it holds (0.039x its unit); a node custodies rows of about 1 in 1 segments
-   10,000 samplers: v1   498.0 MB from writer and caches ( 3.83x source); v2   486.3 KB per custodian of a row it holds (0.391x its unit); a node custodies rows of about 1 in 10 segments
-  100,000 samplers: v1  4980.0 MB from writer and caches (38.30x source); v2  4863.3 KB per custodian of a row it holds (3.906x its unit); a node custodies rows of about 1 in 98 segments
+    1,000 samplers: v1    42.6 MB from writer and caches ( 0.33x source); v2    41.6 KB per custodian of a row it holds (0.033x its unit); a node custodies rows of about 1 in 1 segments
+   10,000 samplers: v1   426.0 MB from writer and caches ( 3.28x source); v2   416.0 KB per custodian of a row it holds (0.334x its unit); a node custodies rows of about 1 in 10 segments
+  100,000 samplers: v1  4260.0 MB from writer and caches (32.76x source); v2  4160.2 KB per custodian of a row it holds (3.341x its unit); a node custodies rows of about 1 in 98 segments
   per node per day, serving equals its own sampling on average (section 1), whatever n.
 
 == 3. Recoverability from custodians alone
@@ -44,9 +44,9 @@
   unreachable 0.33: 1.23e-02 of samples fall back to reconstructors; P(at least one of 75 samples falls back) = 0.606
 
 == 5. Bursts: A_blk caps segments made Pending per block
-  quota   0.13 TiB/day =     1,099 segments/day: A_blk =   8; worst-case sampling  0.53 Mbit/s for at most D_s = 100 blocks
-  quota      5 TiB/day =    42,281 segments/day: A_blk =  12; worst-case sampling  0.80 Mbit/s for at most D_s = 100 blocks
-  quota    130 TiB/day = 1,099,314 segments/day: A_blk = 306; worst-case sampling 20.32 Mbit/s for at most D_s = 100 blocks
+  quota   0.13 TiB/day =     1,099 segments/day: A_blk =   8; worst-case sampling  0.45 Mbit/s for at most D_s = 100 blocks
+  quota      5 TiB/day =    42,281 segments/day: A_blk =  12; worst-case sampling  0.68 Mbit/s for at most D_s = 100 blocks
+  quota    130 TiB/day = 1,099,314 segments/day: A_blk = 306; worst-case sampling 17.38 Mbit/s for at most D_s = 100 blocks
 
 == 6. Finding custodians
     1,000 nodes: S_e =   1,    256 topics; one DHT lookup per topic per era =   0.1 lookups per block per sampler, cached for the era

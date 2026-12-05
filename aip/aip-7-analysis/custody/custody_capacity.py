@@ -12,7 +12,7 @@ ROWS = 256                              # records per segment, source and parity
 RECORD = 2**20                          # a record (piece payload) is 2^15 chunks of 32 bytes
 PROOF_SET = 4096 * 48                   # coset proofs per record for c = 16: 192 KiB
 UNIT = RECORD + PROOF_SET               # one custody unit: one row with its proof set
-SAMPLE, K = 664, 75                     # bytes per sample, samples per segment
+SAMPLE, K = 568, 75                     # bytes per sample, samples per segment
 BLOCKS_PER_DAY = 14_400
 ERA_BLOCKS = 2_016
 R_C = 4                                 # target custodians per row and stratum

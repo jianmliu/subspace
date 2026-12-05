@@ -34,7 +34,7 @@ This document turns AIP-7 into a code-level plan for PoC-4: what the PoC answers
 
 | Crate | Contents |
 |---|---|
-| `subspace-das` (new) | grid types (`DataIndex`, row, group, coset); the 664-byte `Sample`; **verification** of a sample (multi-proof against `C_row` with `check_proof_multi`, and `C_row` against the segment commitment); **FK20 multi-proofs** for all 4,096 groups of a record and the 192 KiB proof-set format; **batched proof-set check** (random linear combination, as `verify_cell_kzg_proof_batch` in EIP-7594); row extension by FFT; custody keys and strata; the commitment-manifest consistency check (`extend_commitments` over the 128 source commitments) |
+| `subspace-das` (new) | grid types (`DataIndex`, row, group, coset); the `Sample` (568 bytes in AIP-7 since PoC-4 step 1); **verification** of a sample (multi-proof against `C_row` with `check_proof_multi`, and `C_row` against the segment commitment); **FK20 multi-proofs** for all 4,096 groups of a record and the 192 KiB proof-set format; **batched proof-set check** (random linear combination, as `verify_cell_kzg_proof_batch` in EIP-7594); row extension by FFT; custody keys and strata; the commitment-manifest consistency check (`extend_commitments` over the 128 source commitments) |
 | `subspace-networking` | two request-response protocols (Section 4); no change to existing protocols |
 | `sc-das` (new) | the node components: `CustodyManager`, `CustodyStore`, `Sampler`, `Server`, `Reconstructor`, and an availability cache per segment and blob; driven by a `PendingFeed` (a mock in steps 1–4, the chain in step 5) |
 | `das-writer` (tool) | builds segments from bytes, computes proof sets, pushes rows to custodians; adversarial modes |
@@ -58,7 +58,7 @@ pub struct DasSampleResponse {
 }
 ```
 
-One group costs 512 + 48 bytes, plus 96 bytes per response for the commitment and its witness: 664 bytes for a single group, as AIP-7 states, less when groups share a row. A server answers from its custody store: it extends the row by FFT once per row (cached while hot) and looks up the proofs.
+One group costs 512 + 48 bytes plus the 8 index bytes: 568 bytes for a single group (AIP-7 Section 2). The row commitment comes from the manifest the sampler has already checked, so responses carry no commitment or witness; the `row_commitment` and `row_witness` fields below are dropped in step 2. A server answers from its custody store: it extends the row by FFT once per row (cached while hot) and looks up the proofs.
 
 **`/subspace/das-row/0.1.0`.** For custody: the writer's push, replication among custodians, repair, and reconstruction.
 
@@ -111,7 +111,7 @@ The writer's push uses the same protocol in the other direction (`DasRowOffer`: 
 | Quantity | Compared with |
 |---|---|
 | Time for a node to finish one segment's 75 samples; requests per segment; retries | `T_s` = 30 s; `D_s` = 100 blocks |
-| Bytes sampled and bytes served per node, per segment and over the run | AIP-7: equal on average; 48.6 KiB sampled per segment |
+| Bytes sampled and bytes served per node, per segment and over the run | AIP-7: equal on average; 41.6 KiB sampled per segment |
 | Custody bytes received and forwarded per node | [`custody/`](./custody/) model |
 | Agreement between self-assigned custodians and those found by lookup | — |
 | Detection rate of withholding, false alarms for available segments | `(3/4)^75`; zero |
@@ -131,7 +131,7 @@ The writer's push uses the same protocol in the other direction (`DasRowOffer`: 
 
 [`crates/subspace-das`](../../crates/subspace-das) implements the grid (columns in natural order: even columns are the record's chunks, odd ones the erasure-coding extension, as farmers' s-buckets), row extension, FK20 proof sets in natural group order, the 664-byte sample and its verification, the batched proof-set check, custody keys and strata, and the manifest check. Tests pin the ordering against the archiver and farmer code, compare FK20 with on-demand proofs, and reject every corrupted sample field and every single-bit flip of an encoded sample. On one core ([`das_costs/`](./das_costs/)): FK20 7.88 s per record (0.56 core-hours per segment; AIP-7 cites 8.0 s); a sample's multi-proof check 1.49 ms, and 2.5–2.8 ms with decoding and the row witness; the **batched check of a row's 4,096 proofs 113 ms**, against about 6.1 s one by one; a custodian's full check of a row about 0.6 s; the manifest check about 0.1 s.
 
-Two findings for AIP-7: the sample's 8 index bytes need a 40-bit `data_index`; and a sampler that has checked the manifest already knows every record commitment, so the row commitment and its witness could be dropped from samples (568 bytes, about 1.5 ms per check).
+Two findings, adopted in AIP-7 Section 2: the sample's 8 index bytes carry a 40-bit `data_index`; and since a sampler that has checked the manifest already knows every record commitment, samples drop the row commitment and its witness (568 bytes, about 1.5 ms per check). `subspace-das` still encodes the 664-byte form with both fields; step 2 switches it to the 568-byte form.
 
 ## 11. Work breakdown
 
@@ -163,7 +163,7 @@ Steps 1–4 (4–4.5 person-weeks) answer questions 1–4 and the simulated half
   - 用 PoC-1 的 `subspace-data-segments` 生成带真实承诺的合成数据段，用模拟的链来源通知 Pending 段和 era；
   - 不做中继隐私、真实链上的 blob（要等 PoC-2）、GPU FK20 和女巫攻击。
 - **代码**：
-  - 新 crate `subspace-das`：网格、664 字节样本、校验、从 CPU 基准移植的 FK20 证明集、证明集批量校验、清单一致性检查；
+  - 新 crate `subspace-das`：网格、样本（AIP-7 现为 568 字节）、校验、从 CPU 基准移植的 FK20 证明集、证明集批量校验、清单一致性检查；
   - `subspace-networking` 新增 `/subspace/das-sample/0.1.0`（同一行可一次请求多组）和 `/subspace/das-row/0.1.0`（托管推送、复制、修复）；
   - 新 crate `sc-das`：托管、抽样、服务、重建；
   - 写入工具和测试网络框架。
