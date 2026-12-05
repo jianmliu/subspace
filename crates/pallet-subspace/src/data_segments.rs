@@ -11,11 +11,12 @@
 //! resolves the chain state a data-slot witness names with
 //! [`Pallet::data_slot_piece_check_params`], so every verifier uses one source.
 
+use crate::live_sum_tree::LiveTreeRoot;
 use crate::pallet::{
     BlobHits, Blobs, Config, CountingDataSegments, CurrentLiveSetVersion, DataSegments,
     DataSlotSolutionsPerVersion, Error, Event, HardExpiryQueue, HistorySlots, LiveSetAdded,
-    LiveSetChanges, LiveSetVersions, LiveTreeKeptFrom, LiveWorkingTree, NextDataSegmentIndex, Pallet, SegmentHits,
-    SoftExpiryAt,
+    LiveSetChanges, LiveSetVersions, LiveTreeKeptFrom, LiveWorkingTree, NextDataSegmentIndex,
+    Pallet, SegmentHits, SoftExpiryAt,
 };
 #[cfg(not(feature = "std"))]
 use alloc::{vec, vec::Vec};
@@ -29,14 +30,12 @@ use sp_runtime::{SaturatedConversion, Saturating};
 use subspace_core_primitives::data_slots::{
     DataSegmentStatus, LIVE_SET_LEAF_BITS, live_set_commitment,
 };
-use crate::live_sum_tree::LiveTreeRoot;
-use subspace_core_primitives::solutions::LiveSetProof;
 use subspace_core_primitives::hashes::Blake3Hash;
 use subspace_core_primitives::pieces::RecordCommitment;
 use subspace_core_primitives::segments::{
     DataSegmentIndex, RecordedHistorySegment, SegmentCommitment,
 };
-use subspace_core_primitives::solutions::DataSlotWitness;
+use subspace_core_primitives::solutions::{DataSlotWitness, LiveSetProof};
 use subspace_verification::DataSlotPieceCheckParams;
 
 /// What the chain keeps about a data segment.
@@ -167,7 +166,9 @@ impl<T: Config> Pallet<T> {
     /// `i`-th. For farmers and tests; it reads the whole tree, so prefer
     /// [`Self::live_set_membership`]. `None` if the version is unknown or no longer kept.
     pub fn live_set(version: u32) -> Option<Vec<DataSegmentIndex>> {
-        Some(crate::live_sum_tree::members::<T>(&Self::kept_live_tree(version)?))
+        Some(crate::live_sum_tree::members::<T>(&Self::kept_live_tree(
+            version,
+        )?))
     }
 
     /// The `index`-th live segment of a version and its proof, reading one path of its tree.
@@ -201,12 +202,10 @@ impl<T: Config> Pallet<T> {
 
     /// Advance the kept window to the active version and delete retired items of versions before
     /// it, at most `max_deletions` (AIP-3 Section 4a).
-    pub(crate) fn prune_live_set_trees(
-        max_deletions: u32,
-    ) -> crate::live_sum_tree::UpdateStats {
+    pub(crate) fn prune_live_set_trees(max_deletions: u32) -> crate::live_sum_tree::UpdateStats {
         if let Some(active) = Self::active_live_set_version() {
-            let target = active
-                .saturating_sub(crate::live_sum_tree::LIVE_SET_TREE_VERSIONS_BEFORE_ACTIVE);
+            let target =
+                active.saturating_sub(crate::live_sum_tree::LIVE_SET_TREE_VERSIONS_BEFORE_ACTIVE);
             LiveTreeKeptFrom::<T>::mutate(|kept_from| *kept_from = (*kept_from).max(target));
         }
         crate::live_sum_tree::prune::<T>(LiveTreeKeptFrom::<T>::get(), max_deletions)
@@ -233,7 +232,12 @@ impl<T: Config> Pallet<T> {
         let rest = queue.split_off(take);
         crate::live_sum_tree::apply_segment_changes::<T>(&queue);
         LiveSetAdded::<T>::mutate(|added| {
-            added.extend(queue.iter().filter(|(_, live)| *live).map(|(segment, _)| *segment))
+            added.extend(
+                queue
+                    .iter()
+                    .filter(|(_, live)| *live)
+                    .map(|(segment, _)| *segment),
+            )
         });
         LiveSetChanges::<T>::put(rest);
     }
