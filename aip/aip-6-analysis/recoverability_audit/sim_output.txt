@@ -1,0 +1,20 @@
+era 3.43 h; m = 64 positions, pass if q = 56 reach c_min; audits start at E_copies ≥ 6; holders answer with p = 0.9; c_min = min(15, max(3, ceil(0.6 · E_copies))); 300 trials; one-year horizon
+
+n   N         fill/day | E_copies at f=1 | honest: Recoverable, median time | proofs per segment | withheld 129/256: false Recoverable
+1   10,000     5.00%   |           1,344 | 100.0%,    0.3 d          |     1106 ( 1080 KiB) |  0.00%
+1   10,000     0.15%   |           1,344 | 100.0%,    3.7 d          |     1591 ( 1554 KiB) |  0.00%
+1   541,000    5.00%   |              25 | 100.0%,    5.3 d          |      966 (  944 KiB) |  0.00%
+1   541,000    0.15%   |              25 | 100.0%,  162.4 d          |     2340 ( 2285 KiB) |  0.00%
+8   10,000     5.00%   |           1,344 | 100.0%,    0.3 d          |      839 (  819 KiB) |  0.00%
+8   10,000     0.15%   |           1,344 | 100.0%,    4.9 d          |     1790 ( 1748 KiB) |  0.00%
+8   541,000    5.00%   |              25 | 100.0%,    7.3 d          |     2100 ( 2050 KiB) |  0.00%
+8   541,000    0.15%   |              25 | 100.0%,  165.5 d          |     3292 ( 3215 KiB) |  0.00%
+64  10,000     5.00%   |           1,344 | 100.0%,    0.4 d          |      809 (  790 KiB) |  0.00%
+64  10,000     0.15%   |           1,344 | 100.0%,    5.5 d          |     1824 ( 1781 KiB) |  0.00%
+64  541,000    5.00%   |              25 | 100.0%,    7.9 d          |     2160 ( 2110 KiB) |  0.00%
+64  541,000    0.15%   |              25 | 100.0%,  168.1 d          |     3469 ( 3388 KiB) |  0.00%
+
+Faking copies of withheld pieces (adversarial writer plotting its own sectors, ground so that one
+data slot of each lands on its segment): sectors needed ≈ withheld positions × c_min
+  N = 10,000: c_min at f = 1 is 15; about 1,935 sectors (~1,935 GiB plotted, ~142 CPU-hours at 0.264 s per record on 4 vCPU, ~4.0 GPU-hours)
+  N = 541,000: c_min at f = 1 is 15; about 1,935 sectors (~1,935 GiB plotted, ~142 CPU-hours at 0.264 s per record on 4 vCPU, ~4.0 GPU-hours)
