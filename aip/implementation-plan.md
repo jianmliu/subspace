@@ -4,7 +4,7 @@
 |---|---|
 | **Covers** | AIP-2 to AIP-7 (draft numbers); see the [series overview](./aip-series-overview.md) |
 | **Author** | Jianming Liu |
-| **Status** | Draft, 2026-12-05. PoC-1, its follow-ups, and the AIP-6 estimator check done; PoC-2 next |
+| **Status** | Draft, 2026-12-05. PoC-1, its follow-ups, and the AIP-6 estimator check done; PoC-2 lifecycle on a development chain done (Section 5.1), storage tickets next |
 
 ## 1. Purpose
 
@@ -105,6 +105,57 @@ Code: crate `crates/subspace-data-segments` and module `crates/subspace-farmer-c
   - The first attempt failed: the computer listed its folders but did not offer them to cloud sessions. Updating the Claude desktop app, or keeping the folder outside hidden directories and `~/Library`, are the usual fixes.
   - The two machines differ in architecture, so measurements are compared only on the same machine.
 
+### 5.1 Results so far: the lifecycle on a development chain
+
+Code: branch `claude/poc2-data-segment-lifecycle` (stages 0 to 3: verifier, `pallet-subspace`, block import, farmer RPC, `subspace-farmer-components`, `subspace-farmer`, and the new crate `subspace-poc2-tools` with the blob writer, lifecycle driver and benchmarks). Raw logs and CSVs: [`poc2-results/`](./poc2-results/). Platform: Mac mini M4 (4 performance and 6 efficiency cores, 32 GB), release builds, run directly on the Mac mini.
+
+**Setup.** A single-node `--dev` chain built with the runtime feature `poc2-dev-params` (era 20 blocks, `D_v` 10, `G` 10, `T_open` 100; default builds unchanged), one farmer with 2 GiB (2 sectors, `M` = 1,000, `H` = 500), and one blob of one data segment (124 MiB) written with `poc2-tools`. `Live` is set by sudo in place of attestation.
+
+**The lifecycle ran end to end** (`poc2-results/lifecycle.log`):
+
+| Block | Time | Step |
+|---|---|---|
+| #16 | 33 s | blob written: `open_blob`, `add_records` (commitment computed on chain), `close_blob`: **Pending** |
+| #17 | 35 s | `set_blob_live`: **Live** |
+| #18 | 36 s | live-set version 1 lists the segment |
+| #27 | 75 s | version 1 **active** (`D_v` = 10); the farmer refills its 1,000 data slots from the writer's pieces |
+| #51 | 339 s | first data-slot block solution, verified in block import and counted |
+| #125 | 733 s | **Plotted** after 36 hits (the Chernoff test needs about 36 with one blob in the live set) |
+| #126 | 737 s | owner release: **SoftExpired** |
+| #140 | 786 s | **HardExpired** (`G`, then the era boundary) |
+| #141–#150 | 788–844 s | version 2 without the segment, then active |
+
+A second blob (version 3) then showed the last step: **dead slots refilled with new data**. The farmer rewrote 1,000 data slots that pointed at the hard-expired segment (`dead=500` per sector) in one pass. Writing and deleting are one operation, as AIP-3 Section 6 intends.
+
+**The chain rejected exactly what it should.** The node rejected 4 solutions in the run, each with its own error (`poc2-results/node1-invalid-solutions.log`):
+- **2 × `History piece at data-slot offset`.** A bootstrap farmer had plotted with `H = M` before `H` was set, so its offsets 500–999 held history pieces. This is the attack the slot-kind check closes. It also shows, on a running chain, that setting `H` mid-chain invalidates the upper half of every existing sector.
+- **2 × `Data segment status HardExpired does not count`.** These came in the seconds after hard expiry, before the farmer's status refresh (about 6 s) stopped building witnesses for that segment.
+
+**Measurements**
+
+| What | Result |
+|---|---|
+| `verify_solution` with the full piece check, history slot / data slot | 1.14 ms / 1.13 ms |
+| `verify_solution` without a piece check, history slot / data slot | 0.565 ms / 0.563 ms |
+| Data-slot witness check alone (version, live-set membership, segment status) | 1.3–2.8 µs |
+| Live-set membership proof check at 541,000 segments (depth 20) | 1.2–2.7 µs |
+| `LiveSetTree` build / root at 541,000 segments | 69–92 ms / 58–83 ms; one proof 0.1 µs |
+| Block import on a syncing node, history-slot / data-slot block solution (median of 74 / 46 blocks) | 78.8 / 67.2 ms, of which the verifier 75.9 / 64.5 ms |
+| Import minus verifier (`import_block`: full piece check and block execution), history / data | median 2.62 / 2.56 ms, mean 3.84 / 3.86 ms |
+| Refill of 500 data slots per sector while farming | 235–267 s: **0.47–0.53 s per record** |
+| First sector plotted (CPU, release) | about 2.5 min |
+
+- `verify_solution` times are the minimum over 1,000 iterations, in two runs. Medians were bimodal (about 1.14 or 2.2 ms) and swapped between the two kinds from one run to the next. The cause is scheduling across performance and efficiency cores, not the slot kind.
+- **A data-slot solution costs the same as a history-slot one, to within the witness check of a few microseconds.** At block level, import time does not differ by solution kind. Import is dominated by the verifier (about 95%), which runs no piece check; it checks the header, the proof of space and the proof-of-time checkpoints, none of which PoC-2 changes. The split within the verifier was not profiled.
+- Refill ran at about 1.6 times PoC-1's isolated 0.31 s per record (4 vCPU), because it shared the CPU with farming and the node.
+- No votes were produced on the development chain, so vote verification is covered only by the `verify_solution` benchmark, which votes use as well.
+
+**Design consequences and open items**
+1. **`H` must be fixed at genesis, or bound to each sector** (review finding, now observed). Setting it later invalidates existing sectors. It also forces an awkward bootstrap: `set_history_slots` needs blocks, blocks need a farmer, and that farmer must not have plotted yet. The run used a throwaway bootstrap farmer.
+2. **`Plotted` follows the earlier AIP-6 Section 5.4** (blob-wide, consensus solutions only). In the revised AIP-6, a blob with one unrecoverable segment can become `Plotted`, so storage tickets and the per-segment `Recoverable` milestone (stage E1 above) replace this counting. That is the next PoC-2 stage.
+3. **Refill competes with farming.** During refills, and in some later periods, solutions reached the node after their slot (about 7 a minute right after the first refill, none after the third). The cause is not yet separated from CPU load; the next stage instruments data-slot proving.
+4. **Not covered:** vote solutions on chain, GPU plotting with data slots (implemented, not run), cluster mode (data slots stay empty), a crash-safe refill (sectors are rewritten in place), DSN publication of data pieces (the farmer reads a local directory), fees and escrow, and demotion.
+
 ## 6. AIP-6 estimator check (done)
 
 - **Question:** AIP-6 sets its write quota from a plotting rate it measures on chain. Does the estimate follow real plotting?
@@ -143,7 +194,7 @@ After PoC-1 (done) and PoC-2 have produced data. The AIP drafts are edited in th
   - 测量结果回填到 AIP 的成本表，并注明平台。
 - **六个 PoC**：
   - PoC-1：AIP-3/6 核心（库级），已完成；
-  - PoC-2：开发链上的数据段完整生命周期，下一步；
+  - PoC-2：开发链上的数据段完整生命周期已跑通（第 5.1 节）：写入 → Pending → Live → 激活 → 数据槽出块 → Plotted → 释放 → 软过期 → 硬过期 → 死槽重填。数据槽的解校验开销与历史槽相同（多出的 witness 检查只有几微秒），区块导入耗时不受影响；重填在 farmer 同时出块时约 0.5 秒/记录。H 必须在创世时确定或与扇区绑定。下一步：storage ticket 与 Recoverable；
   - PoC-3：用 drand 加比特币锚点替换 PoT，先做影子模式，再做替换分支；
   - PoC-4：AIP-7 抽样；
   - PoC-5：最小版 Data Domain；
