@@ -165,6 +165,8 @@ The daily costs above scale linearly with AIP-6's quota, which follows the netwo
 
 ## Reference implementation (plan)
 
+A code-level design of the proof of concept, on the DSN with synthetic segments, adversaries, and a fork-choice simulation, is in [`aip-7-analysis/poc-4-design.md`](./aip-7-analysis/poc-4-design.md).
+
 1. **Sample protocol in `subspace-networking`:** request, response, and advertisement under `data_index`-derived keys.
 2. **Sampler and custody:** secret randomness, routing to custodians, retries, and an availability cache per blob; strata, custody keys, row fetch and checks, replication among custodians, and reconstructors.
 3. **Fork-choice and archiving integration in `sc-consensus-subspace`:** pending validity, holding back local archiving across pending-validity blocks, and the `T_retry = 60` (`< K = 100`) window.

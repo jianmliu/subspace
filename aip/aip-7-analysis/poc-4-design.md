@@ -1,0 +1,170 @@
+# PoC-4 design: data availability sampling (AIP-7)
+
+| | |
+|---|---|
+| **Covers** | [AIP-7](../aip-7-data-availability-sampling-draft.md): the 16-cell group sample protocol, row custody by stratum, samples routed to custodians, writer-computed FK20 proof sets, and the pending-validity rule |
+| **Plan** | [implementation plan](../implementation-plan.md), PoC-4: `subspace-networking`, fork choice, level L2, 4–6 person-weeks |
+| **Status** | Design, 2026-12-05. No code yet |
+| **Code base** | this repository at `6cb26d4c6` |
+
+This document turns AIP-7 into a code-level plan for PoC-4: what the PoC answers, the crates and messages, how custody and sampling work on the existing DSN, a test network with adversaries, the fork-choice part, measurements, and tests. AIP-7's figures so far come from a CPU benchmark (FK20 and sample checks, `analysis/das_serving` in the research material) and a capacity model ([`custody/`](./custody/)). PoC-4 is the first test on a real network.
+
+## 1. What PoC-4 must answer
+
+1. **Does sampling work on the DSN?** Latency of a 75-sample round per segment, retries, and the share of samples served by the first custodian asked.
+2. **Does custody place rows where samplers look for them?** Custodians decide for themselves that they are among the `r_c` closest nodes to a custody key; samplers find custodians by a DHT lookup. How often do the two views agree, and how does that change with churn?
+3. **Is serving equal to sampling per node?** AIP-7's central scaling claim, measured on real traffic, not averaged in a model.
+4. **Is withholding detected, and how does selective serving split views?** With a withholding writer, wrong proofs, and adversarial custodians.
+5. **Does pending validity resolve within `T_retry` < `K`?** First in an event simulation, then in the node's fork choice.
+
+## 2. Scope
+
+| In | Out (and why) |
+|---|---|
+| The sample and row protocols on `subspace-networking`, real libp2p | relay-based privacy (AIP-7 Section 6, optional) |
+| Synthetic data segments with real commitments, built by PoC-1's `subspace-data-segments` | real blobs from a chain (needs PoC-2) |
+| A chain feed that announces `Pending` segments and eras to the test network | the runtime's `mark_live` inherent and `S_e` from `n̂_e` (step 5, after PoC-2) |
+| Custody, sampling, serving, reconstruction, writer FK20 | GPU FK20 |
+| Fork choice: event simulation first, then `sc-consensus-subspace` | light clients with a sampling share `f` (a parameter of the sampler only) |
+| Adversarial writer, custodians, and churn | Sybil placement near custody keys (the same attack and defences as for piece caches) |
+
+**Dependency on PoC-2.** Steps 1–4 use no chain and touch neither `pallet-subspace` nor block import, so they run in parallel with PoC-2. Step 5, the fork-choice integration, edits `sc-consensus-subspace`'s block import, which PoC-2 also edits, so it follows PoC-2.
+
+## 3. Crates
+
+| Crate | Contents |
+|---|---|
+| `subspace-das` (new) | grid types (`DataIndex`, row, group, coset); the 664-byte `Sample`; **verification** of a sample (multi-proof against `C_row` with `check_proof_multi`, and `C_row` against the segment commitment); **FK20 multi-proofs** for all 4,096 groups of a record and the 192 KiB proof-set format; **batched proof-set check** (random linear combination, as `verify_cell_kzg_proof_batch` in EIP-7594); row extension by FFT; custody keys and strata; the commitment-manifest consistency check (`extend_commitments` over the 128 source commitments) |
+| `subspace-networking` | two request-response protocols (Section 4); no change to existing protocols |
+| `sc-das` (new) | the node components: `CustodyManager`, `CustodyStore`, `Sampler`, `Server`, `Reconstructor`, and an availability cache per segment and blob; driven by a `PendingFeed` (a mock in steps 1–4, the chain in step 5) |
+| `das-writer` (tool) | builds segments from bytes, computes proof sets, pushes rows to custodians; adversarial modes |
+| `das-testnet` (harness) | runs many nodes, a writer, a chain feed, and adversaries; collects measurements |
+| `sc-consensus-subspace` (step 5) | pending validity in block import and fork choice, and holding back archiving (Section 7) |
+
+FK20 is taken from the CPU benchmark behind AIP-7's cost figures (rust-kzg-blst at the revision Subspace pins, with the 2^15 G1 powers embedded in `subspace-kzg`), which already checked every multi-proof against on-demand openings.
+
+## 4. Protocols
+
+Both follow `GenericRequest` (`crates/subspace-networking/src/protocols/request_response/handlers/generic_request_handler.rs`), like `CachedPieceByIndexRequest`.
+
+**`/subspace/das-sample/0.1.0`.** Several samples of one row per request, because a sampler's draws on the same row go to the same custodians.
+
+```rust
+pub struct DasSampleRequest { pub data_index: u64, pub row: u8, pub groups: Vec<u16> }   // up to 16 groups
+pub struct DasSampleResponse {
+    pub row_commitment: [u8; 48],
+    pub row_witness: [u8; 48],                  // C_row against the segment commitment
+    pub cells: Vec<Option<([[u8; 32]; 16], [u8; 48])>>,   // per group: 16 cells and the multi-proof
+}
+```
+
+One group costs 512 + 48 bytes, plus 96 bytes per response for the commitment and its witness: 664 bytes for a single group, as AIP-7 states, less when groups share a row. A server answers from its custody store: it extends the row by FFT once per row (cached while hot) and looks up the proofs.
+
+**`/subspace/das-row/0.1.0`.** For custody: the writer's push, replication among custodians, repair, and reconstruction.
+
+```rust
+pub struct DasRowRequest { pub data_index: u64, pub row: u8 }
+pub struct DasRowResponse { pub record: Option<Vec<u8>>, pub proof_set: Option<Vec<u8>> }  // 1 MiB, 192 KiB
+```
+
+The writer's push uses the same protocol in the other direction (`DasRowOffer`: the custodian then requests the row), so a node never accepts unsolicited megabytes.
+
+## 5. Custody
+
+- **Keys.** For row `r` of a segment in stratum `t = H(data_index) mod S_e`, the key is `H("aip7-custody" ‖ r ‖ t ‖ era)`. In steps 1–4 `S_e` and `era` come from the harness; step 5 reads them from the runtime.
+- **Who custodies.** At each era change, a node computes the `256 · S_e` keys and, for each, whether it is among the `r_c` closest peers to the key in its own routing table. That is a local computation over the Kademlia buckets, no network traffic.
+- **How samplers find custodians.** `get_closest_peers(key)` (`crates/subspace-networking/src/node.rs:186`) once per topic per era, cached.
+- **Measuring agreement.** The two views can differ: a custodian's routing table is not the global truth. The harness records, per topic, the set of nodes that consider themselves custodians and the set samplers find, and reports the overlap. A sampler that reaches a non-custodian gets an empty response and tries the next; the cost is counted.
+- **Filling custody.** When a segment becomes `Pending`, the writer pushes each row once to one custodian it found. Custodians of the same topic find one another by the same lookup and replicate. Custodians check the record against `C_row` (one commitment, a 2^15-point MSM, about 0.3 s), `C_row` against the segment header, and the proof set by one batched check. They keep both until the blob is `Live` or `Dropped`, then keep the record as a piece-cache entry until `Recoverable` and drop the proof set.
+- **Churn.** At an era change, or when a custodian sees a closer peer join, it hands rows over with the row protocol; a joining custodian pulls the rows of its topics from the others. The harness kills and starts nodes at a set rate and measures rows that fall below `r_c` holders and time to recover.
+- **Reconstructors.** Nodes configured as reconstructors custody whole strata. One that holds 128 rows of a segment extends it to 256 and re-seeds custodians that lack rows. Samples whose custodians all fail may go to them.
+
+## 6. Sampling
+
+- For each `Pending` segment the sampler draws `k` = 75 (row, group) pairs from a secret seed, groups them by row, and sends each row's request to a random custodian of the row, retrying the others for up to `T_s`, then reconstructors.
+- It verifies every returned group (1.55 ms each on one core, measured) and the row commitment's witness, and checks the segment's commitment manifest once.
+- A segment is available to the node when all 75 samples verified, the manifest is consistent, and the node holds the rows it custodies in that segment. A blob is available when all its segments are. The result goes to an availability cache that block import reads in step 5.
+
+## 7. Fork choice (step 5, after PoC-2)
+
+- **Event simulation first** (in `das-testnet`, no chain): nodes, blocks containing `mark_live`, per-node availability from the sampling results, the pending-validity rule (no building on, no weight for, no archiving past a pending block), and `T_retry` = 60 against `K` = 100. Adversaries serve selectively so that a chosen share of nodes is convinced. The simulation measures how long views stay split and confirms that no node archives across a pending block (AIP-7 open question 3).
+- **Then in the node.** In `sc-consensus-subspace` block import:
+  - a block whose body contains `mark_live` for a blob that is not yet available to the node is imported with `ForkChoiceStrategy::Custom(false)` and marked pending in aux storage;
+  - when the blob becomes available, the block's weight is counted and fork choice is re-run for its descendants;
+  - after `T_retry` blocks it is treated as invalid;
+  - the archiver does not archive past a pending block (the archiving point waits);
+  - the slot worker does not author on a pending block.
+
+## 8. Adversaries in the test network
+
+| Adversary | Behaviour | Expected |
+|---|---|---|
+| Withholding writer | pushes fewer than 3/4 of the groups (withholds whole rows from custodians, or groups within rows) | every honest sampler finds the segment unavailable with probability `1 − (3/4)^75`; the blob is not marked `Live` |
+| Wrong proofs | proof sets with wrong multi-proofs for some groups | custodians' batched check rejects the row; samplers see those groups as unavailable |
+| Inconsistent parity | parity rows that are not the extension of the source rows | the manifest check rejects the segment |
+| Selective custodians | adversarial custodians answer only chosen samplers | views split; the split lasts at most `T_retry` (simulation, Section 7) |
+| Silent custodians | adversarial custodians answer nobody | samplers retry other custodians; the extra latency and fallback rate are measured |
+| Churn | nodes leave and join at a set rate | custody recovers; sampling succeeds |
+
+## 9. Measurements
+
+| Quantity | Compared with |
+|---|---|
+| Time for a node to finish one segment's 75 samples; requests per segment; retries | `T_s` = 30 s; `D_s` = 100 blocks |
+| Bytes sampled and bytes served per node, per segment and over the run | AIP-7: equal on average; 48.6 KiB sampled per segment |
+| Custody bytes received and forwarded per node | [`custody/`](./custody/) model |
+| Agreement between self-assigned custodians and those found by lookup | — |
+| Detection rate of withholding, false alarms for available segments | `(3/4)^75`; zero |
+| Writer: FK20 proof sets per segment, wall time on N cores | 0.57 core-hours per segment |
+| Server: FFT and lookup time per request | 21 ms per record extension |
+| Pending-validity split duration under selective serving | `T_retry` = 60 < `K` = 100 |
+
+**Scale.** A four-core cloud machine runs about 32–64 nodes in one process; the Mac mini or several machines are needed for a few hundred. At these sizes AIP-7's formula gives `S_e` = 1, so strata are tested by setting `S_e` above the formula (2, 4 and 8 with 64 nodes), which raises each node's custody share accordingly; the measurements are reported per topic so they extrapolate.
+
+## 10. Tests
+
+- **L0 (`subspace-das`):** a sample from a real segment verifies and every corrupted field fails; FK20 proof sets match on-demand openings at random groups; the batched proof-set check rejects a set with one wrong proof; custody keys and strata are deterministic; the manifest check rejects an inconsistent parity row.
+- **L0 (`sc-das`):** sampler, custody manager, and server against an in-memory network: retries, fallback, availability cache, era change and handover.
+- **L2 (`das-testnet`):** the scenarios of Section 8, each with honest controls; then the fork-choice simulation; then, in step 5, a small network of dev nodes with pending validity in block import.
+
+## 11. Work breakdown
+
+| Step | Content | Effort (person-weeks) |
+|---|---|---|
+| 1 | `subspace-das`: grid, samples, verification, FK20 port, batched proof-set check, manifest check; L0 tests | 1 |
+| 2 | The two protocols in `subspace-networking`; `sc-das` custody, sampler, server, reconstructor | 1.5 |
+| 3 | `das-writer`, `das-testnet`, adversaries, churn | 1 |
+| 4 | Measurements and the fork-choice event simulation; report | 0.5–1 |
+| 5 | Fork choice and archiving in `sc-consensus-subspace` (after PoC-2) | 1 |
+| | **Total** | **5–5.5** |
+
+Steps 1–4 (4–4.5 person-weeks) answer questions 1–4 and the simulated half of question 5, and can run in parallel with PoC-2.
+
+---
+
+## 中文摘要
+
+**PoC-4 详细设计：数据可用性抽样（AIP-7）**
+
+- **要回答的问题**：
+  - 抽样在真实的 DSN 上能否跑通，一轮 75 个样本要多久、要重试多少次；
+  - 托管节点自己判断“我是离托管键最近的 r_c 个节点之一”，抽样节点靠 DHT 查找托管节点，两种视图有多一致，节点进出时如何变化；
+  - 每个节点的服务量是否真的等于抽样量（AIP-7 的核心扩展性论断，此前只有模型）；
+  - 写入者扣留数据、错误证明、对抗性托管节点下能否检测，选择性服务造成的视图分裂多久收敛；
+  - 待定有效性在 T_retry = 60 < K = 100 内能否收敛。
+- **范围**：
+  - 用真实 libp2p 实现抽样和整行两个请求响应协议；
+  - 用 PoC-1 的 `subspace-data-segments` 生成带真实承诺的合成数据段，用模拟的链来源通知 Pending 段和 era；
+  - 不做中继隐私、真实链上的 blob（要等 PoC-2）、GPU FK20 和女巫攻击。
+- **代码**：
+  - 新 crate `subspace-das`：网格、664 字节样本、校验、从 CPU 基准移植的 FK20 证明集、证明集批量校验、清单一致性检查；
+  - `subspace-networking` 新增 `/subspace/das-sample/0.1.0`（同一行可一次请求多组）和 `/subspace/das-row/0.1.0`（托管推送、复制、修复）；
+  - 新 crate `sc-das`：托管、抽样、服务、重建；
+  - 写入工具和测试网络框架。
+- **与 PoC-2 的关系**：前四步不碰 `pallet-subspace` 和区块导入，可以和 PoC-2 并行；第五步把待定有效性接入 `sc-consensus-subspace` 的区块导入，与 PoC-2 改同一处，放在 PoC-2 之后。
+- **分叉选择**：
+  - 先在测试框架里做事件模拟；
+  - 再接进节点：含 `mark_live` 而本节点尚未确认可用的区块按待定导入，不计权重、不在其上出块、不越过它归档，可用后补算权重，T_retry 后视为无效。
+- **对抗场景**：扣留数据的写入者、错误证明、不一致的校验行、选择性托管节点、沉默托管节点、节点进出。
+- **规模**：4 核云主机单进程约 32–64 个节点，几百个节点要用 Mac mini 或多台机器。这个规模下公式给出 S_e = 1，分层通过人为调高 S_e 来测，结果按主题报告以便外推。
+- **工作量**：约 5–5.5 人周；前四步 4–4.5 人周，可与 PoC-2 并行。
