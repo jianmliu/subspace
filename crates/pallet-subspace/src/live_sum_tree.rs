@@ -3,14 +3,32 @@
 //! The tree is the one `subspace_core_primitives::data_slots` defines: leaves are 256-bit words of
 //! the live bitvector, and every node carries the number of live segments below it. Storage holds
 //! it in items of 16 entries (four levels): band 0 items hold 16 leaf words, items of higher bands
-//! hold 16 nodes. Each item is keyed by the hash of the node it reduces to, so items are immutable:
-//! an update writes new items along the changed paths, and every sealed version stays readable from
-//! its root. Empty subtrees are the empty node and take no storage.
+//! hold 16 nodes. Empty subtrees are the empty node and take no storage.
 //!
-//! Not in the PoC: deleting items no kept version needs (reference counts, or farmers keeping the
-//! proofs of their slots once filled).
+//! Items are keyed by their position (band and first leaf) and their *birth*, the version they were
+//! written for: the working tree is the next version, its generation. Each node item also stores
+//! the births of its entries, so a reader descends from a root and its birth. That gives:
+//!
+//! - **Copy on write per version.** Changing an item of the current generation overwrites it in
+//!   place, so the many updates between two versions leave no garbage. Changing an item born
+//!   earlier writes a new one, and the old one stays for the sealed versions that hold it.
+//! - **No sharing.** Two equal subtrees at different positions are different items, so an item has
+//!   exactly one position and one lifetime: from its birth up to the generation that replaced it.
+//!   When an item born at `b` is replaced in generation `g > b`, versions `b..g` hold it, and it
+//!   is recorded as retired at `g - 1`, its last version. It is deleted once version `g - 1` is
+//!   no longer kept ([`prune`]). An item replaced in its own generation is in no version and is
+//!   deleted at once.
+//!
+//! Roots and lengths of every version stay in `LiveSetVersions`; only the items of old versions
+//! go. A farmer keeps the proof of a slot from when it filled it: a version's proofs never change.
 
-use crate::pallet::{Config, LiveTreeLeafItems, LiveTreeNodeItems, LiveWorkingTree};
+use crate::pallet::{
+    CurrentLiveSetVersion, LiveTreeLeafItems, LiveTreeNodeItems, LiveTreePruneCursor,
+    LiveTreeRetired, LiveWorkingTree,
+};
+use crate::Config;
+use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
+use scale_info::TypeInfo;
 use sp_std::collections::btree_map::BTreeMap;
 use sp_std::vec::Vec;
 use subspace_core_primitives::data_slots::{
@@ -25,13 +43,86 @@ use subspace_core_primitives::solutions::LiveSetProof;
 /// dispatch at 100 times today's live set (implementation plan, Section 5.1).
 pub const LIVE_SET_LEAF_UPDATES_PER_BLOCK: u32 = 512;
 
-/// Storage traffic and hashing of one update.
+/// Retired items deleted per block. At 100 times today's live set the whole tree is about 22,500
+/// items, so even a version that replaced all of them is pruned in 44 blocks.
+pub const LIVE_SET_ITEM_DELETIONS_PER_BLOCK: u32 = 512;
+
+/// Versions before the active one whose items are kept, so that farmers switching from the
+/// previous version can still fetch its proofs.
+pub const LIVE_SET_TREE_VERSIONS_BEFORE_ACTIVE: u32 = 1;
+
+/// Where an item is: the version it was written for, its band and its first leaf.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Encode,
+    Decode,
+    DecodeWithMemTracking,
+    TypeInfo,
+    MaxEncodedLen,
+)]
+pub struct LiveTreeItemKey {
+    /// Version the item was written for
+    pub birth: u32,
+    /// Band: 0 for items of leaf words
+    pub band: u8,
+    /// First leaf below the item
+    pub first_leaf: u64,
+}
+
+/// An item of band 1 or higher: 16 nodes and the births of their items.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen)]
+pub struct LiveTreeNodeItem {
+    /// Entries
+    pub entries: [LiveSetNode; LIVE_SET_GROUP],
+    /// Birth of each entry's item; 0 for empty entries
+    pub births: [u32; LIVE_SET_GROUP],
+}
+
+impl LiveTreeNodeItem {
+    const EMPTY: Self = Self {
+        entries: [LiveSetNode::EMPTY; LIVE_SET_GROUP],
+        births: [0; LIVE_SET_GROUP],
+    };
+}
+
+/// A tree: its bands, root node, and the birth of its root item.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
+)]
+pub struct LiveTreeRoot {
+    /// Bands; 0 for the empty tree
+    pub bands: u8,
+    /// Root node
+    pub node: LiveSetNode,
+    /// Birth of the root item; 0 for the empty tree
+    pub birth: u32,
+}
+
+impl Default for LiveTreeRoot {
+    fn default() -> Self {
+        Self {
+            bands: 0,
+            node: LiveSetNode::EMPTY,
+            birth: 0,
+        }
+    }
+}
+
+/// Storage traffic and hashing of one update or pruning step.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct UpdateStats {
     /// Items read
     pub reads: u32,
-    /// Items written
+    /// Items written, and retirements recorded
     pub writes: u32,
+    /// Items and retirement records deleted
+    pub deletes: u32,
     /// Distinct leaves changed
     pub leaves: u32,
 }
@@ -56,30 +147,60 @@ fn apply_leaf_change(word: &mut LiveSetWord, change: &LeafChange) {
     }
 }
 
-fn leaf_item<T: Config>(node: &LiveSetNode, stats: &mut UpdateStats) -> [LiveSetWord; LIVE_SET_GROUP] {
+/// The version the working tree will be sealed as.
+pub fn working_generation<T: Config>() -> u32 {
+    CurrentLiveSetVersion::<T>::get().map_or(1, |version| version + 1)
+}
+
+fn key(birth: u32, band: u8, first_leaf: u64) -> LiveTreeItemKey {
+    LiveTreeItemKey {
+        birth,
+        band,
+        first_leaf,
+    }
+}
+
+fn leaf_item<T: Config>(
+    node: &LiveSetNode,
+    key: LiveTreeItemKey,
+    stats: &mut UpdateStats,
+) -> [LiveSetWord; LIVE_SET_GROUP] {
     if node.is_empty() {
         return [[0; 32]; LIVE_SET_GROUP];
     }
     stats.reads += 1;
-    LiveTreeLeafItems::<T>::get(node.hash).expect("items of reachable nodes are kept; qed")
+    LiveTreeLeafItems::<T>::get(key).expect("items of kept trees are kept; qed")
 }
 
-fn node_item<T: Config>(node: &LiveSetNode, stats: &mut UpdateStats) -> [LiveSetNode; LIVE_SET_GROUP] {
+fn node_item<T: Config>(
+    node: &LiveSetNode,
+    key: LiveTreeItemKey,
+    stats: &mut UpdateStats,
+) -> LiveTreeNodeItem {
     if node.is_empty() {
-        return [LiveSetNode::EMPTY; LIVE_SET_GROUP];
+        return LiveTreeNodeItem::EMPTY;
     }
     stats.reads += 1;
-    LiveTreeNodeItems::<T>::get(node.hash).expect("items of reachable nodes are kept; qed")
+    LiveTreeNodeItems::<T>::get(key).expect("items of kept trees are kept; qed")
 }
 
-/// Entries of the item under `node` at `band`, as nodes.
-fn item_entries<T: Config>(band: u8, node: &LiveSetNode) -> [LiveSetNode; LIVE_SET_GROUP] {
-    let mut stats = UpdateStats::default();
-    if band == 0 {
-        let words = leaf_item::<T>(node, &mut stats);
-        core::array::from_fn(|i| live_set_word_node(&words[i]))
+fn remove_item<T: Config>(key: LiveTreeItemKey) {
+    if key.band == 0 {
+        LiveTreeLeafItems::<T>::remove(key);
     } else {
-        node_item::<T>(node, &mut stats)
+        LiveTreeNodeItems::<T>::remove(key);
+    }
+}
+
+/// The item at `key` is no longer in the working tree of `generation`.
+fn retire<T: Config>(key: LiveTreeItemKey, generation: u32, stats: &mut UpdateStats) {
+    if key.birth == generation {
+        // In no sealed version
+        remove_item::<T>(key);
+        stats.deletes += 1;
+    } else {
+        LiveTreeRetired::<T>::insert(generation - 1, key, ());
+        stats.writes += 1;
     }
 }
 
@@ -87,29 +208,54 @@ fn leaves_per_entry(band: u8) -> u64 {
     (LIVE_SET_GROUP as u64).pow(u32::from(band))
 }
 
-/// Apply `changes` (sorted by leaf, all within the item) to the item under `node` at `band`, whose
-/// first leaf is `first_leaf`, and return the item's new node.
+/// After an item at `band`, `first_leaf` changed from `(old, birth)` to `new`: store it, retire
+/// the old item if needed, and return the new node and birth.
+fn replace<T: Config>(
+    band: u8,
+    first_leaf: u64,
+    (old, birth): (LiveSetNode, u32),
+    new: LiveSetNode,
+    generation: u32,
+    stats: &mut UpdateStats,
+    store: impl FnOnce(LiveTreeItemKey),
+) -> (LiveSetNode, u32) {
+    if new == old {
+        return (old, birth);
+    }
+    if !old.is_empty() && (new.is_empty() || birth != generation) {
+        retire::<T>(key(birth, band, first_leaf), generation, stats);
+    }
+    if new.is_empty() {
+        return (LiveSetNode::EMPTY, 0);
+    }
+    // Overwrites the old item if it is of this generation
+    store(key(generation, band, first_leaf));
+    stats.writes += 1;
+    (new, generation)
+}
+
+/// Apply `changes` (sorted by leaf, all within the item) to the item at `band`, `first_leaf`
+/// under `(node, birth)`, and return the item's new node and birth.
 fn update<T: Config>(
     band: u8,
-    node: LiveSetNode,
+    (node, birth): (LiveSetNode, u32),
     first_leaf: u64,
     changes: &[(u64, LeafChange)],
+    generation: u32,
     stats: &mut UpdateStats,
-) -> LiveSetNode {
+) -> (LiveSetNode, u32) {
     if band == 0 {
-        let mut words = leaf_item::<T>(&node, stats);
+        let mut words = leaf_item::<T>(&node, key(birth, 0, first_leaf), stats);
         for (leaf, change) in changes {
             apply_leaf_change(&mut words[(leaf - first_leaf) as usize], change);
         }
         let entries = core::array::from_fn(|i| live_set_word_node(&words[i]));
         let new = live_set_reduce(&entries);
-        if !new.is_empty() && new != node {
-            LiveTreeLeafItems::<T>::insert(new.hash, words);
-            stats.writes += 1;
-        }
-        return new;
+        return replace::<T>(0, first_leaf, (node, birth), new, generation, stats, |key| {
+            LiveTreeLeafItems::<T>::insert(key, words)
+        });
     }
-    let mut entries = node_item::<T>(&node, stats);
+    let mut item = node_item::<T>(&node, key(birth, band, first_leaf), stats);
     let span = leaves_per_entry(band);
     let mut start = 0;
     while start < changes.len() {
@@ -118,21 +264,20 @@ fn update<T: Config>(
         while end < changes.len() && ((changes[end].0 - first_leaf) / span) as usize == slot {
             end += 1;
         }
-        entries[slot] = update::<T>(
+        (item.entries[slot], item.births[slot]) = update::<T>(
             band - 1,
-            entries[slot],
+            (item.entries[slot], item.births[slot]),
             first_leaf + slot as u64 * span,
             &changes[start..end],
+            generation,
             stats,
         );
         start = end;
     }
-    let new = live_set_reduce(&entries);
-    if !new.is_empty() && new != node {
-        LiveTreeNodeItems::<T>::insert(new.hash, entries);
-        stats.writes += 1;
-    }
-    new
+    let new = live_set_reduce(&item.entries);
+    replace::<T>(band, first_leaf, (node, birth), new, generation, stats, |key| {
+        LiveTreeNodeItems::<T>::insert(key, item)
+    })
 }
 
 /// Apply leaf changes to the working tree, growing or shrinking it to its minimal height.
@@ -141,37 +286,50 @@ pub fn apply_leaf_changes<T: Config>(changes: BTreeMap<u64, LeafChange>) -> Upda
         leaves: changes.len() as u32,
         ..Default::default()
     };
-    let (mut bands, mut root) = LiveWorkingTree::<T>::get();
     let Some(last_leaf) = changes.keys().next_back().copied() else {
         return stats;
     };
+    let generation = working_generation::<T>();
+    let mut tree = LiveWorkingTree::<T>::get();
     // Grow: the old root becomes entry 0 of a new top item
     let needed = live_set_bands(last_leaf + 1);
-    while bands < needed {
-        if !root.is_empty() && bands >= 1 {
-            let mut entries = [LiveSetNode::EMPTY; LIVE_SET_GROUP];
-            entries[0] = root;
-            root = live_set_reduce(&entries);
-            LiveTreeNodeItems::<T>::insert(root.hash, entries);
+    while tree.bands < needed {
+        if !tree.node.is_empty() {
+            let mut item = LiveTreeNodeItem::EMPTY;
+            item.entries[0] = tree.node;
+            item.births[0] = tree.birth;
+            tree.node = live_set_reduce(&item.entries);
+            tree.birth = generation;
+            LiveTreeNodeItems::<T>::insert(key(generation, tree.bands, 0), item);
             stats.writes += 1;
         }
-        bands += 1;
+        tree.bands += 1;
     }
     let changes: Vec<(u64, LeafChange)> = changes.into_iter().collect();
-    root = update::<T>(bands - 1, root, 0, &changes, &mut stats);
+    (tree.node, tree.birth) = update::<T>(
+        tree.bands - 1,
+        (tree.node, tree.birth),
+        0,
+        &changes,
+        generation,
+        &mut stats,
+    );
     // Shrink while the top item holds only entry 0
-    while bands > 1 && !root.is_empty() {
-        let entries = item_entries::<T>(bands - 1, &root);
-        if entries[1..].iter().any(|entry| !entry.is_empty()) {
+    while tree.bands > 1 && !tree.node.is_empty() {
+        let top = key(tree.birth, tree.bands - 1, 0);
+        let item = node_item::<T>(&tree.node, top, &mut stats);
+        if item.entries[1..].iter().any(|entry| !entry.is_empty()) {
             break;
         }
-        root = entries[0];
-        bands -= 1;
+        retire::<T>(top, generation, &mut stats);
+        tree.node = item.entries[0];
+        tree.birth = item.births[0];
+        tree.bands -= 1;
     }
-    if root.is_empty() {
-        bands = 0;
+    if tree.node.is_empty() {
+        tree = LiveTreeRoot::default();
     }
-    LiveWorkingTree::<T>::put((bands, root));
+    LiveWorkingTree::<T>::put(tree);
     stats
 }
 
@@ -192,22 +350,59 @@ pub fn apply_segment_changes<T: Config>(changes: &[(DataSegmentIndex, bool)]) ->
     apply_leaf_changes::<T>(by_leaf)
 }
 
-/// Every live segment of the tree `(bands, root)`, in increasing order.
-pub fn members<T: Config>(bands: u8, root: &LiveSetNode) -> Vec<DataSegmentIndex> {
+/// Delete items retired at versions before `kept_from`, in order of versions, doing at most
+/// `max_deletions` units of work (one per item deleted, one per version found drained).
+pub fn prune<T: Config>(kept_from: u32, max_deletions: u32) -> UpdateStats {
+    let mut stats = UpdateStats::default();
+    let mut cursor = LiveTreePruneCursor::<T>::get();
+    let mut work = 0u32;
+    while cursor < kept_from && work < max_deletions {
+        let budget = max_deletions - work;
+        let mut drained = 0u32;
+        for (key, ()) in LiveTreeRetired::<T>::drain_prefix(cursor).take(budget as usize) {
+            remove_item::<T>(key);
+            drained += 1;
+        }
+        // Each one: read and delete the record, delete the item
+        stats.reads += drained;
+        stats.deletes += 2 * drained;
+        work += drained;
+        if drained == budget {
+            break;
+        }
+        // The version is drained: that took one more read
+        stats.reads += 1;
+        work += 1;
+        cursor += 1;
+    }
+    LiveTreePruneCursor::<T>::put(cursor);
+    stats
+}
+
+/// Every live segment of `tree`, in increasing order.
+pub fn members<T: Config>(tree: &LiveTreeRoot) -> Vec<DataSegmentIndex> {
     let mut out = Vec::new();
-    if bands > 0 {
-        collect::<T>(bands - 1, root, 0, &mut out);
+    if tree.bands > 0 {
+        collect::<T>(tree.bands - 1, (tree.node, tree.birth), 0, &mut out);
     }
     out
 }
 
-fn collect<T: Config>(band: u8, node: &LiveSetNode, first_leaf: u64, out: &mut Vec<DataSegmentIndex>) {
+fn collect<T: Config>(
+    band: u8,
+    (node, birth): (LiveSetNode, u32),
+    first_leaf: u64,
+    out: &mut Vec<DataSegmentIndex>,
+) {
     if node.is_empty() {
         return;
     }
+    let mut stats = UpdateStats::default();
     if band == 0 {
-        let mut stats = UpdateStats::default();
-        for (slot, word) in leaf_item::<T>(node, &mut stats).iter().enumerate() {
+        for (slot, word) in leaf_item::<T>(&node, key(birth, 0, first_leaf), &mut stats)
+            .iter()
+            .enumerate()
+        {
             for bit in 0..LIVE_SET_LEAF_BITS {
                 if live_set_word_bit(word, bit) {
                     out.push(DataSegmentIndex(
@@ -219,33 +414,38 @@ fn collect<T: Config>(band: u8, node: &LiveSetNode, first_leaf: u64, out: &mut V
         return;
     }
     let span = leaves_per_entry(band);
-    for (slot, entry) in item_entries::<T>(band, node).iter().enumerate() {
-        collect::<T>(band - 1, entry, first_leaf + slot as u64 * span, out);
+    let item = node_item::<T>(&node, key(birth, band, first_leaf), &mut stats);
+    for slot in 0..LIVE_SET_GROUP {
+        collect::<T>(
+            band - 1,
+            (item.entries[slot], item.births[slot]),
+            first_leaf + slot as u64 * span,
+            out,
+        );
     }
 }
 
-/// The `index`-th live segment of the tree `(bands, root)` and its proof, by descending by counts.
+/// The `index`-th live segment of `tree` and its proof, by descending by counts.
 pub fn membership<T: Config>(
-    bands: u8,
-    root: &LiveSetNode,
+    tree: &LiveTreeRoot,
     mut index: u64,
 ) -> Option<(DataSegmentIndex, LiveSetProof)> {
-    if bands == 0 || index >= root.count {
+    if tree.bands == 0 || index >= tree.node.count {
         return None;
     }
-    let mut node = *root;
+    let mut stats = UpdateStats::default();
+    let (mut node, mut birth) = (tree.node, tree.birth);
     let mut first_leaf = 0u64;
     // Siblings per band, top band first
-    let mut per_band = Vec::with_capacity(usize::from(bands));
-    for band in (1..bands).rev() {
-        let entries = item_entries::<T>(band, &node);
-        let slot = pick(&entries, &mut index)?;
-        per_band.push(live_set_item_siblings(&entries, slot));
+    let mut per_band = Vec::with_capacity(usize::from(tree.bands));
+    for band in (1..tree.bands).rev() {
+        let item = node_item::<T>(&node, key(birth, band, first_leaf), &mut stats);
+        let slot = pick(&item.entries, &mut index)?;
+        per_band.push(live_set_item_siblings(&item.entries, slot));
         first_leaf += slot as u64 * leaves_per_entry(band);
-        node = entries[slot];
+        (node, birth) = (item.entries[slot], item.births[slot]);
     }
-    let mut stats = UpdateStats::default();
-    let words = leaf_item::<T>(&node, &mut stats);
+    let words = leaf_item::<T>(&node, key(birth, 0, first_leaf), &mut stats);
     let entries = core::array::from_fn(|i| live_set_word_node(&words[i]));
     let slot = pick(&entries, &mut index)?;
     per_band.push(live_set_item_siblings(&entries, slot));

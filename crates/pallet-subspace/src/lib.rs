@@ -668,33 +668,52 @@ pub mod pallet {
     pub(super) type LiveSetVersions<T: Config> =
         StorageMap<_, Twox64Concat, u32, LiveSetVersionInfo<BlockNumberFor<T>>>;
 
-    /// PoC-2: live-set tree items of band 0 (16 leaf words), keyed by the hash of the node they
-    /// reduce to (AIP-3 Section 4a). Items are written once and shared by every version that
-    /// contains them; the PoC never deletes them.
+    /// PoC-2: live-set tree items of band 0 (16 leaf words), keyed by birth and position (AIP-3
+    /// Section 4a, see `live_sum_tree`). Items of versions no longer kept are deleted.
     #[pallet::storage]
     pub(super) type LiveTreeLeafItems<T> = StorageMap<
         _,
-        Identity,
-        Blake3Hash,
+        Twox64Concat,
+        crate::live_sum_tree::LiveTreeItemKey,
         [subspace_core_primitives::data_slots::LiveSetWord;
             subspace_core_primitives::data_slots::LIVE_SET_GROUP],
     >;
 
-    /// PoC-2: live-set tree items of bands 1 and up (16 nodes), keyed by the hash of the node they
-    /// reduce to.
+    /// PoC-2: live-set tree items of bands 1 and up (16 nodes and their births), keyed by birth
+    /// and position.
     #[pallet::storage]
     pub(super) type LiveTreeNodeItems<T> = StorageMap<
         _,
-        Identity,
-        Blake3Hash,
-        [subspace_core_primitives::data_slots::LiveSetNode;
-            subspace_core_primitives::data_slots::LIVE_SET_GROUP],
+        Twox64Concat,
+        crate::live_sum_tree::LiveTreeItemKey,
+        crate::live_sum_tree::LiveTreeNodeItem,
     >;
 
-    /// PoC-2: the tree of the next live-set version, as changes are applied: bands and root node.
+    /// PoC-2: the tree of the next live-set version, as changes are applied.
     #[pallet::storage]
     pub(super) type LiveWorkingTree<T> =
-        StorageValue<_, (u8, subspace_core_primitives::data_slots::LiveSetNode), ValueQuery>;
+        StorageValue<_, crate::live_sum_tree::LiveTreeRoot, ValueQuery>;
+
+    /// PoC-2: items replaced in the working tree, by the last version that holds them; deleted
+    /// once that version is no longer kept.
+    #[pallet::storage]
+    pub(super) type LiveTreeRetired<T> = StorageDoubleMap<
+        _,
+        Twox64Concat,
+        u32,
+        Twox64Concat,
+        crate::live_sum_tree::LiveTreeItemKey,
+        (),
+    >;
+
+    /// PoC-2: oldest live-set version whose tree items are kept; older versions keep only their
+    /// root and length.
+    #[pallet::storage]
+    pub(super) type LiveTreeKeptFrom<T> = StorageValue<_, u32, ValueQuery>;
+
+    /// PoC-2: versions before this one have had their retired items deleted.
+    #[pallet::storage]
+    pub(super) type LiveTreePruneCursor<T> = StorageValue<_, u32, ValueQuery>;
 
     /// PoC-2: queued changes to the live set, `(segment, counts)`, applied in order under a
     /// per-block budget of leaf updates (AIP-3 Section 4a).
@@ -766,6 +785,8 @@ pub mod pallet {
             Self::do_initialize(block_number);
             // PoC-2: apply queued live-set changes under B_live (AIP-3 Section 4a)
             Self::process_live_set_changes(crate::live_sum_tree::LIVE_SET_LEAF_UPDATES_PER_BLOCK);
+            // PoC-2: delete tree items of versions no longer kept
+            Self::prune_live_set_trees(crate::live_sum_tree::LIVE_SET_ITEM_DELETIONS_PER_BLOCK);
             Weight::zero()
         }
 

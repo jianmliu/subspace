@@ -210,6 +210,7 @@ pub trait SubspaceRpcApi {
 
     /// PoC-2: the live list of a live-set version, at `at` (default: the best block). Unsafe: a
     /// list can be megabytes. A version's list never changes, so fetch it once per version.
+    /// `None` if the version is unknown or its tree is no longer kept.
     #[method(name = "subspace_liveSet", with_extensions)]
     fn live_set(
         &self,
@@ -231,7 +232,8 @@ pub trait SubspaceRpcApi {
 
     /// PoC-2: memberships for many indexes of one version in one runtime call, at most
     /// `MAX_LIVE_SET_MEMBERSHIPS_PER_REQUEST`, in request order (`None` for an index out of
-    /// range). `None` if the version is unknown.
+    /// range). `None` if the version is unknown; an error if its tree is no longer kept (only
+    /// the active version, the one before it and newer ones are).
     #[method(name = "subspace_liveSetMemberships")]
     fn live_set_memberships(
         &self,
@@ -1023,11 +1025,15 @@ where
         else {
             return Ok(None);
         };
+        // The version exists, so `None` means its tree items have been pruned
         let Some(found) = runtime_api
             .live_set_memberships(at, version, live_indexes.clone())
             .map_err(runtime_api_error)?
         else {
-            return Ok(None);
+            return Err(Error::StringError(format!(
+                "Live-set version {version} is no longer kept: only its root is; farmers keep \
+                proofs from when they fill a slot"
+            )));
         };
         Ok(Some(
             live_indexes
