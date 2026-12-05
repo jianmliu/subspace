@@ -175,8 +175,8 @@ A retrieval challenge proves that a replica holds a record, not that it delivers
 | Item | Cost |
 |---|---|
 | Domain state | per object: commitments (48 bytes per record), lease, assignments; per challenge: a commitment and a key hash |
-| On-chain verification | hash checks per answered challenge; pairings only in disputes |
-| Operators | storage and bandwidth for `r` replicas; repair traffic |
+| On-chain verification | one hash per answered challenge; in disputes 0.85 ms (D1) or 1.3 ms per constraint (D2), natively; a publish answer 10.3 ms natively plus 1 MiB of block space ([`aip-4-analysis/challenge_costs`](./aip-4-analysis/challenge_costs/)) |
+| Operators | storage and bandwidth for `r` replicas; repair traffic; 0.29 core-seconds per answered challenge (an opening of a 1 MiB record at a fresh point), so one core answers about 42,000 challenges per era |
 | Writers | lease at the assigned operators' prices; challenge share |
 
 ## Reference implementation (plan)

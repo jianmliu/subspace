@@ -4,7 +4,7 @@
 |---|---|
 | **Covers** | [AIP-4](../aip-4-data-domain-draft.md): object registry and CRUD, replica assignment and caps, leases, retrieval challenges, publish challenges, repair and exit |
 | **Plan** | [implementation plan](../implementation-plan.md), PoC-5: "a standalone pallet first, without the domains framework", level L1, 6–8 person-weeks |
-| **Status** | Design, 2026-12-05. No code yet |
+| **Status** | Design, 2026-12-05. Step 1's cryptography built and measured (Section 10a) |
 | **Code base** | this repository at `b5d40918c` |
 
 This document turns AIP-4 into a code-level plan for PoC-5. It fixes what the PoC answers and leaves out, the crates and their interfaces, the on-chain state machine, the operator and client software, the measurements, and the tests. It also lists the questions the PoC settles for AIP-4 and for the retrieval challenge scheme `aigg:storage:kzg-we-challenge:v1` (Section 9).
@@ -225,6 +225,10 @@ For AIP-4:
 5. Audit duties among replicas as the source of protocol challenges (AIP-4 open question 5, at PoC scale).
 
 For the retrieval challenge scheme: its open issues 1 (`GT` serialization), 2 (record mapping), 4 (commitments as a Merkle root), and 7 (audit duties), with measured costs for its Section 13. Its issue 3 (the beacon) follows AIP-2: block randomness from the beacon challenges.
+
+## 10a. Step 1 results
+
+The cryptography of step 1 is in [`crates/sp-data-domain`](../../crates/sp-data-domain), with results in [`challenge_costs/`](./challenge_costs/). On one core: encapsulation 1.9 ms per constraint; the replica's opening at a fresh point 291 ms (a full 2^15-point MSM, which FHS24's 1 ms decapsulation figure excludes); answer check 0.2 µs; D1 0.85 ms; D2 1.3 ms per constraint; publish check 10.3 ms. Consequences: `ℓ` = 1 by default; a replica's audit cost follows its number of objects (one core answers about 42,000 challenges per era), so AIP-4 should set a minimum object size or challenge per volume of data. Still to do in step 1: `no_std` for the runtime, and test vectors.
 
 ## 10. Work breakdown
 

@@ -1,0 +1,108 @@
+//! Publish challenges (AIP-4 Section 5a) with a Fiat–Shamir point (PoC-5 design, Section 5.4).
+//!
+//! The respondent publishes a record's 2^15 scalars on chain with an opening at
+//! `z = HashToFr(H(com ‖ BLAKE3(data)))`. The runtime evaluates the published values'
+//! polynomial at `z` by the barycentric formula over the 2^15 domain and checks the opening.
+//! Wrong data would need `z` to be one of at most 2^15 roots of a nonzero polynomial.
+
+use crate::curve::{self, Fr};
+use crate::{RECORD_SCALARS, Record, Setup, check_opening};
+use kzg::{FFTSettings, Fr as _};
+use rust_kzg_blst::types::g1::FsG1;
+
+/// Domain tag of the Fiat–Shamir point.
+pub const POINT_TAG: &[u8] = b"autonomys-data-domain-publish-point-v1";
+
+/// The point for a commitment and the published scalars.
+pub fn point(com: &[u8; 48], data: &[[u8; 32]]) -> Fr {
+    let mut h = blake3::Hasher::new();
+    for s in data {
+        h.update(s);
+    }
+    let data_hash = h.finalize();
+    let mut x = Vec::with_capacity(POINT_TAG.len() + 80);
+    x.extend_from_slice(POINT_TAG);
+    x.extend_from_slice(com);
+    x.extend_from_slice(data_hash.as_bytes());
+    curve::hash_to_fr(&x)
+}
+
+/// Respondent: `(y, π)` for its record and the published data (its own scalars).
+pub fn answer(setup: &Setup, record: &Record) -> (Fr, FsG1) {
+    let data: Vec<[u8; 32]> = record.values.iter().map(|v| v.to_bytes()).collect();
+    let z = point(&record.commitment_bytes(), &data);
+    (record.evaluate(&z), record.open(setup, &z))
+}
+
+/// Barycentric evaluation at `z` of the polynomial whose values on the domain `ω^i`
+/// (natural order) are `values`: `f(z) = (z^n − 1)/n · Σ v_i ω^i / (z − ω^i)`.
+/// `None` if `z` is in the domain (then `f(z)` is a value; not reachable with a hashed point
+/// except with negligible probability).
+pub fn evaluate_barycentric(setup: &Setup, values: &[Fr], z: &Fr) -> Option<Fr> {
+    let n = values.len();
+    let roots: Vec<Fr> = (0..n)
+        .map(|i| setup.fft.get_expanded_roots_of_unity_at(i))
+        .collect();
+    let mut den: Vec<Fr> = roots.iter().map(|w| z.sub(w)).collect();
+    if den.iter().any(|d| d.is_zero()) {
+        return None;
+    }
+    // Batch inversion (Montgomery's trick): one inversion for all n denominators.
+    let mut prefix = Vec::with_capacity(n);
+    let mut acc = Fr::one();
+    for d in &den {
+        prefix.push(acc);
+        acc = acc.mul(d);
+    }
+    let mut inv = acc.inverse();
+    for i in (0..n).rev() {
+        let d = den[i];
+        den[i] = inv.mul(&prefix[i]);
+        inv = inv.mul(&d);
+    }
+    let mut sum = Fr::zero();
+    for ((v, w), d) in values.iter().zip(&roots).zip(&den) {
+        sum = sum.add(&v.mul(w).mul(d));
+    }
+    let zn = z.pow(n).sub(&Fr::one());
+    let n_inv = Fr::from_u64(n as u64).inverse();
+    Some(zn.mul(&n_inv).mul(&sum))
+}
+
+/// Why a publish answer fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublishError {
+    Length,
+    Scalar(usize),
+    Commitment,
+    WrongValue,
+    BadOpening,
+}
+
+/// The runtime's check of a publish answer.
+pub fn verify(
+    setup: &Setup,
+    com_bytes: &[u8; 48],
+    data: &[[u8; 32]],
+    y: &Fr,
+    proof: &FsG1,
+) -> Result<(), PublishError> {
+    if data.len() != RECORD_SCALARS {
+        return Err(PublishError::Length);
+    }
+    let values = data
+        .iter()
+        .enumerate()
+        .map(|(i, b)| curve::fr_decode(b).ok_or(PublishError::Scalar(i)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let com = curve::g1_decode(com_bytes).ok_or(PublishError::Commitment)?;
+    let z = point(com_bytes, data);
+    let fz = evaluate_barycentric(setup, &values, &z).ok_or(PublishError::WrongValue)?;
+    if !fz.equals(y) {
+        return Err(PublishError::WrongValue);
+    }
+    if !check_opening(setup, &com, &z, y, proof) {
+        return Err(PublishError::BadOpening);
+    }
+    Ok(())
+}

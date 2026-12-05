@@ -14555,6 +14555,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "sp-data-domain"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "blst",
+ "hex",
+ "kzg",
+ "rand 0.10.4",
+ "rust-kzg-blst",
+ "subspace-kzg",
+]
+
+[[package]]
 name = "sp-database"
 version = "10.0.0"
 source = "git+https://github.com/autonomys/polkadot-sdk?rev=c2ece7ab11f8245193c3fe4c398e192e096e5394#c2ece7ab11f8245193c3fe4c398e192e096e5394"
