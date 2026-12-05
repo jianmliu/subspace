@@ -4,7 +4,7 @@
 |---|---|
 | **Covers** | AIP-2 to AIP-7 (draft numbers); see the [series overview](./aip-series-overview.md) |
 | **Author** | Jianming Liu |
-| **Status** | Draft, 2026-12-05. PoC-1, its follow-ups, and the AIP-6 estimator check done; PoC-2 lifecycle on a development chain done (Section 5.1), storage tickets next |
+| **Status** | Draft, 2026-12-05. PoC-1, its follow-ups, and the AIP-6 estimator check done; PoC-2 live-set sum tree measured (Section 5.1) and lifecycle on a development chain done on the earlier live set (Section 5.2); storage tickets next |
 
 ## 1. Purpose
 
@@ -28,8 +28,8 @@ The proofs of concept (PoCs) **validate the designs and produce measurements for
 |---|---|---|---|---|---|
 | **PoC-1** | Are the cores of AIP-3 and AIP-6 sound? Data segments from commitments alone, the `φ` split, data-slot verification, record replacement, and live-set costs | `subspace-core-primitives`, `subspace-archiving`, `subspace-verification`, `subspace-farmer-components`; new crate `subspace-data-segments` | L0 | 3–4 person-weeks | **done** (Section 4) |
 | **PoC-2** | Does the full data segment lifecycle run on chain? Blob write, `Pending`, `Live` (by sudo in place of attestation), farmers plotting data slots, block verification, `Plotted` counting, owner release, hard expiry, refill | `pallet-subspace`, `sc-consensus-subspace` (liveness in block import), farmer | L1 | 6–8 person-weeks | next |
-| **PoC-3** | Can drand challenges with Bitcoin anchors replace proof of time (AIP-2)? | `sc-proof-of-time`, `subspace-proof-of-time`, `sp-consensus-subspace`, `pallet-subspace` | first a shadow mode: nodes keep proof of time and compute beacon challenges in parallel, comparing timing and availability (2–3 person-weeks); then a fork that replaces it (8–12 person-weeks) | see left | planned; the shadow mode can run in parallel with PoC-2 |
-| **PoC-4** | AIP-7 sampling: the 16-cell group sample protocol, publishing and looking up FK20 proof sets, and the pending-validity window | `subspace-networking`, fork choice | L2 | 4–6 person-weeks | planned |
+| **PoC-3** | Can drand challenges with Bitcoin anchors replace proof of time (AIP-2)? | `sc-proof-of-time`, `subspace-proof-of-time`, `sp-consensus-subspace`, `pallet-subspace` | first a shadow mode: nodes keep proof of time and compute beacon challenges in parallel, comparing timing and availability (2–3 person-weeks); then a fork that replaces it (8–12 person-weeks) | see left | **shadow mode done** (`aip-2-analysis/shadow/`): real-data results confirm `Δ` = 4 h and `S`, and led to anchor confirmations `k` = 3 and slots anchored at activation (AIP-2 Sections 1–3, 6); the fork is still planned |
+| **PoC-4** | AIP-7 sampling: the 16-cell group sample protocol, row custody by stratum with samples routed to custodians, publishing and looking up FK20 proof sets, and the pending-validity window | `subspace-networking`, fork choice | L2 | 4–6 person-weeks | planned |
 | **PoC-5** | A minimal AIP-4 Data Domain: object registry, leases, retrieval challenges, publish challenges | a standalone pallet first, without the domains framework | L1 | 6–8 person-weeks | planned |
 | **PoC-6** | The Bitcoin side of AIP-5: stake output, slashing transaction, child-pays-for-parent, the Bitcoin-only statement (already measured) | Bitcoin signet and scripts; witness encryption mocked by an escrowed key | L0/L1 | 3–4 person-weeks | planned |
 | **Estimator check** | Does AIP-6's plotting-rate estimator (Section 6) track real plotting? Tested on mainnet's recorded block solutions | `aip/aip-6-analysis/solution_history/` (scripts reading an archive node; no node changes) | data only | 2–3 person-days | **done** (Section 6) |
@@ -95,17 +95,73 @@ Code: crate `crates/subspace-data-segments` and module `crates/subspace-farmer-c
 - **Goal:** run the data segment lifecycle end to end on a single-node development chain, and measure block import and vote verification with data slots.
 - **Scope:**
   - blob extrinsics (AIP-6 Section 2), with `Live` set by sudo in place of attestation;
-  - data segment status, live-set versions and roots, the rate limiter, and the grace period in `pallet-subspace`;
+  - data segment status per blob, live-set versions as a copy-on-write sum tree with queued changes under `B_live`, the rate limiter, and the grace period in `pallet-subspace`, with the storage-write cost per block benchmarked (AIP-3 Section 4a);
   - `Solution` carrying the data-slot witness (about 660 bytes);
   - data-slot checks in block import and for votes;
   - farmer plotting with the `φ` split, per-slot versions, empty slots, and refills of dead slots;
-  - `Plotted` counting (AIP-6 Section 5.4).
+  - `Plotted` and `Recoverable` counting with storage tickets, stage E1: tickets in blocks, the per-era ticket range, the replication floor, and per-segment counters (AIP-6 Section 5.4; see `aip-6-analysis/plotted_stats/` and `aip-6-analysis/tickets/`).
 - **Environment:** building the full node and farmer needs more than the 4-vCPU cloud session. A Mac mini is available.
   - It is attached to the session as a Remote Control folder.
   - The first attempt failed: the computer listed its folders but did not offer them to cloud sessions. Updating the Claude desktop app, or keeping the folder outside hidden directories and `~/Library`, are the usual fixes.
   - The two machines differ in architecture, so measurements are compared only on the same machine.
 
-### 5.1 Results so far: the lifecycle on a development chain
+### 5.1 `B_live` storage cost (measured)
+
+The live-set sum tree of AIP-3 Section 4a is implemented in `pallet-subspace` (`live_sum_tree.rs`), with tests against a directly computed root and `select`. `tests_live_sum_tree.rs::live_sum_tree_cost` measures one block of `B_live` random leaf updates on a state holding the whole tree:
+
+```bash
+SKIP_WASM_BUILD=1 cargo test -p pallet-subspace --release live_sum_tree_cost -- --ignored --nocapture
+```
+
+The test reports storage reads and writes, hashes, overlay time, state-root time and commit time, and the weight under `ParityDbWeight` (8 µs per read, 50 µs per write), the database weight of `subspace-runtime`. Results are averaged over 20 blocks, on the 4-vCPU cloud session, native, with an in-memory trie. At 100× the index space is 86 million entries (337,000 leaves, 22,500 storage items):
+
+| Leaf updates per block | Reads / writes | Hashes | Native time (apply + root + commit) | Weight (`ParityDbWeight`) | Share of normal dispatch (1.5 s) |
+|---|---|---|---|---|---|
+| 64 | 178 | 3,663 | 2.5 ms | 10 ms | 0.7% |
+| 512 (`B_live`) | 1,022 | 23,396 | 15.9 ms (6.7 + 7.4 + 1.8) | 59 ms | 4.0% |
+| 1,024 | 1,804 | 43,026 | 32.8 ms | 105 ms | 7.0% |
+| 2,752 (10% cap, one-segment blobs) | 3,826 | 98,612 | 73.8 ms | 222 ms | 14.8% |
+
+Today's index space (5,300 leaves) costs 1.1% of normal dispatch at 512 updates.
+
+- **`B_live` = 512 is cheap.** It costs 4% of a block's normal dispatch by the runtime's own weight model. Natively it costs about a quarter of that.
+- **The hard-expiry cap fits even in the worst case.** 2,752 updates a block, which honours `x` = 10% at 100× even if every change is a one-segment blob, costs 15% of normal dispatch. `B_live` can therefore be raised if expiry queues grow.
+- **The weight model is conservative.** A plain overwrite of a 512-byte item costs 9.1 µs at 100× state (root plus commit) in memory, against the 50 µs `ParityDbWeight` charges.
+- **PoC-2's earlier live set did not scale, and has been replaced.** It rebuilt the root over the whole live list at each version and kept the list in one storage item. That was 0.86 s natively at 5.5 million segments, so about 9 s at 55 million, and a single item of 423 MiB.
+  - The live set is now the sum tree. The version commitment is the tree's root, and `live_v[i]` is the `i`-th live segment in increasing order.
+  - A data-slot witness carries the leaf word and the sibling nodes, 32 + 40 bytes per level: 832 bytes at 100×.
+  - Status changes are queued and applied in `on_initialize` under `B_live`. The PoC's root call `advance_live_set_version` stands for the era boundary: it applies what is still queued and seals the working tree.
+  - Tree items are copied on write once per version, so every sealed version stays readable without copying the tree (next bullet but one).
+  - `SubspaceApi::live_set_memberships(version, indexes)` returns each index's segment and proof by reading one path of the tree. The RPCs `subspace_liveSetMembership` and `subspace_liveSetMemberships` use it in one runtime call per request, at most 1,024 indexes, so they no longer fetch the whole list and are no longer unsafe. `subspace_liveSet` still returns the whole list and stays unsafe.
+  - Rerun on this version, the cost is the same: 1,022 reads and writes per block at 512 updates, 59 ms of weight, 4% of normal dispatch.
+- **Superseded items are now deleted.** Before this they were kept forever: about 0.6 MB a block at a saturated `B_live`.
+  - Items are keyed by their position and their *birth*, the version they were written for. A node item also stores its entries' births.
+  - Within a version, a changed item is overwritten in place, so the many updates between two seals leave nothing behind.
+  - The first change to an item after a seal writes a new item. The old item is recorded as retired at the last version that holds it.
+  - Equal subtrees at different positions are separate items, so no reference counts are needed: each item has one position and one lifetime.
+  - Each block, `on_initialize` deletes up to 512 retired items of versions before the kept window: the active version and the one before it, plus every newer version.
+  - Older versions keep their root and length, so slots filled at them stay valid (AIP-3 Section 5). Their memberships are no longer served, so a farmer keeps the proof of each slot from when it filled it.
+  - Tests check that storage holds exactly the items of the kept versions and the working tree, both before and after pruning, and that the kept versions' proofs still verify.
+
+| Block at 100× | Reads | Writes | Deletes | Weight | Share of normal dispatch |
+|---|---|---|---|---|---|
+| 512 updates, same version as the last block | 1,023 | 1,022 | 0 | 59 ms | 4.0% |
+| 512 updates, first block after a seal | 1,022 | 2,041 | 0 | 110 ms | 7.3% |
+| 2,742 updates, first block after a seal | 3,824 | 7,645 | 0 | 413 ms | 27.5% |
+| Pruning 512 retired items | 513 | 1 | 1,023 | 55 ms | 3.7% |
+
+- Each delete is charged as a write. The "after seal" rows seal before every block, so they are the worst case.
+  - Over one version, the extra writes are at most one retirement per item of the tree. At 100× the tree has 22,473 items, about 1.1 s of weight per version, and pruning those items takes 44 blocks.
+  - Right after a seal, `B_live` costs up to twice as much. A production runtime should either budget for that or apply fewer leaves in the first blocks of a version.
+- **Not measured:**
+  - Wasm execution, which slows hashing.
+  - ParityDb itself.
+  - A larger surrounding state.
+  - The tree recomputes all 15 inner nodes of a changed item, so the hash count is about four times the minimum. It is still under 7 ms.
+
+### 5.2 Results so far: the lifecycle on a development chain
+
+This run used the earlier live set: a list per version and a Merkle root over it (commits up to `c2ca834fb`, kept on branch `claude/poc2-stage3-old-liveset`). Section 5.1 replaced that live set with the sum tree; the farmer and the tools are being ported to it, and the lifecycle is to be rerun on it. The verification and import results below do not depend on how the live set is stored; the `LiveSetTree` row measures the earlier list.
 
 Code: branch `claude/poc2-data-segment-lifecycle` (stages 0 to 3: verifier, `pallet-subspace`, block import, farmer RPC, `subspace-farmer-components`, `subspace-farmer`, and the new crate `subspace-poc2-tools` with the blob writer, lifecycle driver and benchmarks). Raw logs and CSVs: [`poc2-results/`](./poc2-results/). Platform: Mac mini M4 (4 performance and 6 efficiency cores, 32 GB), release builds, run directly on the Mac mini.
 
@@ -139,7 +195,7 @@ A second blob (version 3) then showed the last step: **dead slots refilled with 
 | `verify_solution` without a piece check, history slot / data slot | 0.565 ms / 0.563 ms |
 | Data-slot witness check alone (version, live-set membership, segment status) | 1.3–2.8 µs |
 | Live-set membership proof check at 541,000 segments (depth 20) | 1.2–2.7 µs |
-| `LiveSetTree` build / root at 541,000 segments | 69–92 ms / 58–83 ms; one proof 0.1 µs |
+| Earlier live list: `LiveSetTree` build / root at 541,000 segments | 69–92 ms / 58–83 ms; one proof 0.1 µs |
 | Block import on a syncing node, history-slot / data-slot block solution (median of 74 / 46 blocks) | 78.8 / 67.2 ms, of which the verifier 75.9 / 64.5 ms |
 | Import minus verifier (`import_block`: full piece check and block execution), history / data | median 2.62 / 2.56 ms, mean 3.84 / 3.86 ms |
 | Refill of 500 data slots per sector while farming | 235–267 s: **0.47–0.53 s per record** |
@@ -194,8 +250,8 @@ After PoC-1 (done) and PoC-2 have produced data. The AIP drafts are edited in th
   - 测量结果回填到 AIP 的成本表，并注明平台。
 - **六个 PoC**：
   - PoC-1：AIP-3/6 核心（库级），已完成；
-  - PoC-2：开发链上的数据段完整生命周期已跑通（第 5.1 节）：写入 → Pending → Live → 激活 → 数据槽出块 → Plotted → 释放 → 软过期 → 硬过期 → 死槽重填。数据槽的解校验开销与历史槽相同（多出的 witness 检查只有几微秒），区块导入耗时不受影响；重填在 farmer 同时出块时约 0.5 秒/记录。H 必须在创世时确定或与扇区绑定。下一步：storage ticket 与 Recoverable；
-  - PoC-3：用 drand 加比特币锚点替换 PoT，先做影子模式，再做替换分支；
+  - PoC-2：开发链上的数据段完整生命周期已跑通（第 5.2 节，用的是求和树之前的 live list）：写入 → Pending → Live → 激活 → 数据槽出块 → Plotted → 释放 → 软过期 → 硬过期 → 死槽重填。数据槽的解校验开销与历史槽相同（多出的 witness 检查只有几微秒），区块导入耗时不受影响；重填在 farmer 同时出块时约 0.5 秒/记录。H 必须在创世时确定或与扇区绑定。已改用求和树（第 5.1 节），farmer 与工具正在移植；下一步：storage ticket 与 Recoverable；
+  - PoC-3：用 drand 加比特币锚点替换 PoT，先做影子模式，再做替换分支；**影子模式已完成**：真实数据验证了 Δ = 4 h 和 S 的取值，并据此在 AIP-2 中加入锚点确认数 k = 3、slot 从激活时刻起算；
   - PoC-4：AIP-7 抽样；
   - PoC-5：最小版 Data Domain；
   - PoC-6：AIP-5 的比特币侧，WE 用模拟。
@@ -206,5 +262,6 @@ After PoC-1 (done) and PoC-2 have produced data. The AIP drafts are edited in th
   - 记录替换每条 0.31 秒，与绘图相同；数据槽验证 0.86 ms；54.1 万个段的活数据集合证明 640 字节；
   - 带来的设计修改都已写进 AIP：数据段使用独立的头链；取消强制刷新（原规则成本约为全网近期实际绘图量的 230 倍）；Plotted 只用 Live 之后填充的槽作证据；
   - PoC 代码的两处跟进已完成：数据槽的 PoS 种子同时绑定版本号和记录承诺（端到端测试确认，用原来按偏移推导的种子或其他版本的种子都无法通过验证），历史槽数量改为向下取整。
+- **`B_live` 存储写成本（已实测，第 5.1 节）**：计数和树已在 `pallet-subspace` 实现并测试；100 倍规模下每块 512 次叶子更新约 1,000 次读写，按运行时自己的 `ParityDbWeight` 计约 59 ms，占普通交易预算 4%（原生内存测量 15.9 ms）；按 10% 上限、全是单段 blob 的最坏情况每块 2,752 次也只占 15%；PoC-2 现有的“每版本重建整表根、整表存一个存储项”在 5,500 万段时约 9 秒、单项 423 MiB，不可行。未测：wasm 执行、ParityDb 实盘、写时复制版本。
 - **PoC-2**：在单节点开发链上跑通写入 → Pending → Live → 绘图 → 验证 → Plotted → 释放 → 硬过期 → 重填的全过程，并测量区块导入和投票验证的开销。需要用 Mac mini 编译整个节点，第一次接入没有成功，需要更新 Claude 桌面应用或调整文件夹位置后再试。
 - **AIP 只在本仓库的 `aip/` 目录下编辑**，保持单一来源。

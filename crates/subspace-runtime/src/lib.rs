@@ -1560,6 +1560,16 @@ impl_runtime_apis! {
             Subspace::live_set(version)
         }
 
+        fn live_set_memberships(
+            version: u32,
+            live_indexes: Vec<u64>,
+        ) -> Option<Vec<Option<(
+            subspace_core_primitives::segments::DataSegmentIndex,
+            subspace_core_primitives::solutions::LiveSetProof,
+        )>>> {
+            Subspace::live_set_memberships(version, &live_indexes)
+        }
+
         fn live_set_version_info(
             version: u32,
         ) -> Option<(subspace_core_primitives::hashes::Blake3Hash, u64)> {

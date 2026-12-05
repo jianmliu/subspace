@@ -14,12 +14,16 @@ mod mock;
 mod tests;
 #[cfg(test)]
 mod tests_poc2;
+#[cfg(test)]
+mod tests_live_sum_tree;
 
 #[cfg(feature = "runtime-benchmarks")]
 mod benchmarking;
 
 // PoC-2: data segments, live-set versions and the φ split (AIP-3, AIP-6)
 pub mod data_segments;
+// PoC-2: the live-set sum tree of AIP-3 Section 4a
+pub mod live_sum_tree;
 pub mod extensions;
 pub mod weights;
 
@@ -664,10 +668,62 @@ pub mod pallet {
     pub(super) type LiveSetVersions<T: Config> =
         StorageMap<_, Twox64Concat, u32, LiveSetVersionInfo<BlockNumberFor<T>>>;
 
-    /// PoC-2: the live list of each version. The PoC keeps them all; old lists can be pruned once
-    /// only Merkle proofs against the kept roots need them.
+    /// PoC-2: live-set tree items of band 0 (16 leaf words), keyed by birth and position (AIP-3
+    /// Section 4a, see `live_sum_tree`). Items of versions no longer kept are deleted.
     #[pallet::storage]
-    pub(super) type LiveSetLists<T> = StorageMap<_, Twox64Concat, u32, Vec<DataSegmentIndex>>;
+    pub(super) type LiveTreeLeafItems<T> = StorageMap<
+        _,
+        Twox64Concat,
+        crate::live_sum_tree::LiveTreeItemKey,
+        [subspace_core_primitives::data_slots::LiveSetWord;
+            subspace_core_primitives::data_slots::LIVE_SET_GROUP],
+    >;
+
+    /// PoC-2: live-set tree items of bands 1 and up (16 nodes and their births), keyed by birth
+    /// and position.
+    #[pallet::storage]
+    pub(super) type LiveTreeNodeItems<T> = StorageMap<
+        _,
+        Twox64Concat,
+        crate::live_sum_tree::LiveTreeItemKey,
+        crate::live_sum_tree::LiveTreeNodeItem,
+    >;
+
+    /// PoC-2: the tree of the next live-set version, as changes are applied.
+    #[pallet::storage]
+    pub(super) type LiveWorkingTree<T> =
+        StorageValue<_, crate::live_sum_tree::LiveTreeRoot, ValueQuery>;
+
+    /// PoC-2: items replaced in the working tree, by the last version that holds them; deleted
+    /// once that version is no longer kept.
+    #[pallet::storage]
+    pub(super) type LiveTreeRetired<T> = StorageDoubleMap<
+        _,
+        Twox64Concat,
+        u32,
+        Twox64Concat,
+        crate::live_sum_tree::LiveTreeItemKey,
+        (),
+    >;
+
+    /// PoC-2: oldest live-set version whose tree items are kept; older versions keep only their
+    /// root and length.
+    #[pallet::storage]
+    pub(super) type LiveTreeKeptFrom<T> = StorageValue<_, u32, ValueQuery>;
+
+    /// PoC-2: versions before this one have had their retired items deleted.
+    #[pallet::storage]
+    pub(super) type LiveTreePruneCursor<T> = StorageValue<_, u32, ValueQuery>;
+
+    /// PoC-2: queued changes to the live set, `(segment, counts)`, applied in order under a
+    /// per-block budget of leaf updates (AIP-3 Section 4a).
+    #[pallet::storage]
+    pub(super) type LiveSetChanges<T> = StorageValue<_, Vec<(DataSegmentIndex, bool)>, ValueQuery>;
+
+    /// PoC-2: segments added to the working tree since the latest version, to set their
+    /// `first_live_version` when it is sealed.
+    #[pallet::storage]
+    pub(super) type LiveSetAdded<T> = StorageValue<_, Vec<DataSegmentIndex>, ValueQuery>;
 
     /// PoC-2: latest live-set version (not necessarily active yet).
     #[pallet::storage]
@@ -723,14 +779,14 @@ pub mod pallet {
     #[pallet::storage]
     pub(super) type BlobHits<T> = StorageMap<_, Blake2_128Concat, BlobId, u32, ValueQuery>;
 
-    /// PoC-2: data segments that became `Live` since the latest version, listed by the next one.
-    #[pallet::storage]
-    pub(super) type NewlyLive<T> = StorageValue<_, Vec<DataSegmentIndex>, ValueQuery>;
-
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
         fn on_initialize(block_number: BlockNumberFor<T>) -> Weight {
             Self::do_initialize(block_number);
+            // PoC-2: apply queued live-set changes under B_live (AIP-3 Section 4a)
+            Self::process_live_set_changes(crate::live_sum_tree::LIVE_SET_LEAF_UPDATES_PER_BLOCK);
+            // PoC-2: delete tree items of versions no longer kept
+            Self::prune_live_set_trees(crate::live_sum_tree::LIVE_SET_ITEM_DELETIONS_PER_BLOCK);
             Weight::zero()
         }
 

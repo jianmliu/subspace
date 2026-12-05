@@ -1,0 +1,27 @@
+== Ticket rate and time to Plotted
+- today: 10,000 sectors/day, 6.9e9 pieces, N = 541k
+    fills/day 5.00e+06; per segment 9.24 replica-pieces/day; R_min=2 reached after 55.4 days
+    ticket rate 0.00338/replica-piece/day = 148x the consensus rate per piece
+    evidence per segment at t*: tickets 48 vs consensus hits 4.03 over the same time
+- 100x space and plotting, N = 54.1M
+    fills/day 5.00e+08; per segment 9.24 replica-pieces/day; R_min=2 reached after 55.4 days
+    ticket rate 0.00338/replica-piece/day = 14,838x the consensus rate per piece
+    evidence per segment at t*: tickets 48 vs consensus hits 0.0403 over the same time
+- early-2025 plotting (1.4e7/day) at today's N
+    fills/day 7.00e+09; per segment 1.29e+04 replica-pieces/day; R_min=2 reached after 0.0 days
+    ticket rate 4.74/replica-piece/day = 18,063,449x the consensus rate per piece
+    evidence per segment at t*: tickets 48 vs consensus hits 0.00288 over the same time
+- today's plotting, small live set N = 10k
+    fills/day 5.00e+06; per segment 500 replica-pieces/day; R_min=2 reached after 1.0 days
+    ticket rate 0.183/replica-piece/day = 8,027x the consensus rate per piece
+    evidence per segment at t*: tickets 48 vs consensus hits 4.03 over the same time
+
+== Volume: 96 tickets per segment that becomes Plotted
+    0.1 TiB/day =         846 segments/day ->       81,180 tickets/day (     5.6 per block);   0.038 GiB/day ( 0.08x today's history growth); verify   0.01-  0.07 core-hours/day
+    0.3 TiB/day =       2,537 segments/day ->      243,540 tickets/day (    16.9 per block);   0.113 GiB/day ( 0.23x today's history growth); verify   0.03-  0.20 core-hours/day
+     10 TiB/day =      84,563 segments/day ->    8,118,008 tickets/day (   563.8 per block);   3.780 GiB/day ( 7.62x today's history growth); verify   1.13-  6.77 core-hours/day
+    130 TiB/day =   1,099,314 segments/day ->  105,534,101 tickets/day (  7328.8 per block);  49.143 GiB/day (99.08x today's history growth); verify  14.66- 87.95 core-hours/day
+
+== Stage E1 (tickets in blocks), budget T_blk tickets per block
+  T_blk = 8: 115,200 tickets/day, 0.054 GiB/day (0.11x history growth); supports 1,200 segments/day = 0.14 TiB/day
+  T_blk = 16: 230,400 tickets/day, 0.107 GiB/day (0.22x history growth); supports 2,400 segments/day = 0.28 TiB/day

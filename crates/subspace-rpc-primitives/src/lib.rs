@@ -236,7 +236,11 @@ mod poc2_tests {
             live_set_len: 9,
             live_index: 4,
             data_segment: DataSegmentIndex(17),
-            live_set_proof: LiveSetProof::try_from(vec![Blake3Hash::default(); 4]).unwrap(),
+            live_set_proof: LiveSetProof::new(
+                [1; 32],
+                vec![subspace_core_primitives::data_slots::LiveSetNode::EMPTY; 4],
+            )
+            .unwrap(),
         };
         assert_eq!(
             LiveSetMembership::decode(&mut membership.encode().as_slice()).unwrap(),

@@ -3,7 +3,7 @@
 #[cfg(not(feature = "std"))]
 extern crate alloc;
 
-use crate::hashes::Blake3Hash;
+use crate::data_slots::{LiveSetNode, LiveSetWord};
 use crate::pieces::{PieceOffset, Record, RecordCommitment, RecordWitness};
 use crate::pos::{PosProof, PosSeed};
 use crate::sectors::SectorIndex;
@@ -253,39 +253,47 @@ pub trait SolutionPotVerifier {
     fn is_proof_valid(seed: &PosSeed, challenge_index: u32, proof: &PosProof) -> bool;
 }
 
-/// PoC-2: maximum depth of a live-set Merkle proof, enough for `2^64` data segments.
+/// PoC-2: most sibling nodes in a live-set proof: four per band, at most
+/// [`crate::data_slots::MAX_LIVE_SET_BANDS`] bands.
 pub const MAX_LIVE_SET_PROOF_DEPTH: usize = 64;
 
-/// PoC-2: Merkle path of a data segment in a live list (AIP-3 Section 7), at most
-/// [`MAX_LIVE_SET_PROOF_DEPTH`] hashes. Decoding rejects longer paths before reading them, so a
-/// consensus type never allocates for an unbounded proof.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Encode, TypeInfo, Deref, DerefMut)]
+/// PoC-2: proof that a data segment is the `i`-th live segment of a live-set version (AIP-3
+/// Sections 4a and 7): the leaf word holding the segment's bit, and the sibling of every node on
+/// the path to the root, bottom-up, with their counts. Decoding rejects more than
+/// [`MAX_LIVE_SET_PROOF_DEPTH`] siblings before reading them, so a consensus type never allocates
+/// for an unbounded proof.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Encode, TypeInfo)]
 #[cfg_attr(feature = "serde", derive(Serialize))]
-#[cfg_attr(feature = "serde", serde(transparent))]
-pub struct LiveSetProof(Vec<Blake3Hash>);
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct LiveSetProof {
+    /// Leaf word holding the segment's bit
+    pub word: LiveSetWord,
+    /// Sibling nodes, bottom-up
+    pub siblings: Vec<LiveSetNode>,
+}
 
-impl TryFrom<Vec<Blake3Hash>> for LiveSetProof {
-    type Error = &'static str;
-
-    fn try_from(path: Vec<Blake3Hash>) -> Result<Self, Self::Error> {
-        if path.len() > MAX_LIVE_SET_PROOF_DEPTH {
+impl LiveSetProof {
+    /// Proof from its parts, at most [`MAX_LIVE_SET_PROOF_DEPTH`] siblings
+    pub fn new(word: LiveSetWord, siblings: Vec<LiveSetNode>) -> Result<Self, &'static str> {
+        if siblings.len() > MAX_LIVE_SET_PROOF_DEPTH {
             return Err("Live-set proof is deeper than MAX_LIVE_SET_PROOF_DEPTH");
         }
-        Ok(Self(path))
+        Ok(Self { word, siblings })
     }
 }
 
 impl Decode for LiveSetProof {
     fn decode<I: Input>(input: &mut I) -> Result<Self, parity_scale_codec::Error> {
+        let word = LiveSetWord::decode(input)?;
         let len = Compact::<u32>::decode(input)?.0 as usize;
         if len > MAX_LIVE_SET_PROOF_DEPTH {
             return Err("Live-set proof is deeper than MAX_LIVE_SET_PROOF_DEPTH".into());
         }
-        let mut path = Vec::with_capacity(len);
+        let mut siblings = Vec::with_capacity(len);
         for _ in 0..len {
-            path.push(Blake3Hash::decode(input)?);
+            siblings.push(LiveSetNode::decode(input)?);
         }
-        Ok(Self(path))
+        Ok(Self { word, siblings })
     }
 }
 
@@ -293,7 +301,9 @@ impl DecodeWithMemTracking for LiveSetProof {}
 
 impl MaxEncodedLen for LiveSetProof {
     fn max_encoded_len() -> usize {
-        Compact::<u32>::max_encoded_len() + MAX_LIVE_SET_PROOF_DEPTH * Blake3Hash::SIZE
+        LiveSetWord::max_encoded_len()
+            + Compact::<u32>::max_encoded_len()
+            + MAX_LIVE_SET_PROOF_DEPTH * LiveSetNode::max_encoded_len()
     }
 }
 
@@ -303,8 +313,14 @@ impl<'de> Deserialize<'de> for LiveSetProof {
     where
         D: Deserializer<'de>,
     {
-        Self::try_from(Vec::<Blake3Hash>::deserialize(deserializer)?)
-            .map_err(serde::de::Error::custom)
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Parts {
+            word: LiveSetWord,
+            siblings: Vec<LiveSetNode>,
+        }
+        let parts = Parts::deserialize(deserializer)?;
+        Self::new(parts.word, parts.siblings).map_err(serde::de::Error::custom)
     }
 }
 
@@ -313,7 +329,7 @@ impl<'de> Deserialize<'de> for LiveSetProof {
 ///
 /// History-slot solutions carry none. The verifier derives the proof-of-space seed from
 /// `version` and the solution's record commitment, checks that the slot's target in live-set
-/// version `version` is `data_segment` (by `live_set_proof` against that version's root), and that
+/// version `version` is `data_segment` (by `live_set_proof` against that version's commitment), and that
 /// the segment still counts for solutions.
 #[derive(Clone, Debug, Eq, PartialEq, Encode, Decode, TypeInfo, DecodeWithMemTracking)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -323,7 +339,7 @@ pub struct DataSlotWitness {
     pub version: u32,
     /// Length of the live list of that version
     pub live_set_len: u64,
-    /// Merkle path of the data segment in that live list
+    /// Proof that the data segment is the slot's target in that live set
     pub live_set_proof: LiveSetProof,
     /// The data segment the piece belongs to
     pub data_segment: DataSegmentIndex,

@@ -191,6 +191,16 @@ sp_api::impl_runtime_apis! {
             unreachable!()
         }
 
+        fn live_set_memberships(
+            _version: u32,
+            _live_indexes: Vec<u64>,
+        ) -> Option<Vec<Option<(
+            subspace_core_primitives::segments::DataSegmentIndex,
+            subspace_core_primitives::solutions::LiveSetProof,
+        )>>> {
+            unreachable!()
+        }
+
         fn live_set_version_info(
             _version: u32,
         ) -> Option<(subspace_core_primitives::hashes::Blake3Hash, u64)> {

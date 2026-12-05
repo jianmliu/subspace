@@ -1,0 +1,2 @@
+S = 3 h over 425 eras: Bitcoin blocks available for inclusion median 22, 1st percentile 13, min 10; eras with no chance: 0; eras with fewer than 6 chances: 0; wait for the first block after posting: median 7.2 min, max 56.5 min
+S = 6 h over 425 eras: Bitcoin blocks available for inclusion median 40, 1st percentile 27, min 24; eras with no chance: 0; eras with fewer than 6 chances: 0; wait for the first block after posting: median 7.2 min, max 56.5 min

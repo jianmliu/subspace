@@ -218,9 +218,10 @@ fn live_set_versions_and_activation() {
             DataSegmentIndex(1)
         ));
         assert_ok!(Subspace::advance_live_set_version(RuntimeOrigin::root()));
+        // Live segments are listed in increasing order (AIP-3 Section 4a)
         assert_eq!(
             Subspace::live_set(3),
-            Some(vec![DataSegmentIndex(2), DataSegmentIndex(1)])
+            Some(vec![DataSegmentIndex(1), DataSegmentIndex(2)])
         );
         // Every version's root is kept
         assert_eq!(
@@ -247,7 +248,7 @@ fn live_set_versions_and_activation() {
         assert_ok!(Subspace::advance_live_set_version(RuntimeOrigin::root()));
         assert_eq!(
             Subspace::live_set(4),
-            Some(vec![DataSegmentIndex(2), DataSegmentIndex(1)])
+            Some(vec![DataSegmentIndex(1), DataSegmentIndex(2)])
         );
         assert_eq!(
             DataSegments::<Test>::get(DataSegmentIndex(3))
@@ -312,11 +313,14 @@ fn setup_data_slot_chain(keypair: &Keypair, vote_height: u64) -> DataSlotWitness
     assert_ok!(Subspace::advance_live_set_version(RuntimeOrigin::root()));
     progress_to_block(keypair, vote_height, 1);
     open_solution_ranges();
+    // The only live segment is index 0 of version 1, and its proof comes from the runtime's tree
+    let (data_segment, live_set_proof) = Subspace::live_set_membership(1, 0).unwrap();
+    assert_eq!(data_segment, DataSegmentIndex(0));
     DataSlotWitness {
         version: 1,
         live_set_len: 1,
-        live_set_proof: LiveSetProof::default(),
-        data_segment: DataSegmentIndex(0),
+        live_set_proof,
+        data_segment,
     }
 }
 

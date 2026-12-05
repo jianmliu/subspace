@@ -10,21 +10,22 @@
 | **Requires** | AIP-6 (blob ingestion and availability), which requires AIP-3 |
 | **Replaces** | AIP-6's stage 1 verifier (Data Domain attestation) as the default for `Pending → Live` |
 | **Created** | 2026-12-05 |
-| **Research and data** | WE storage chain research proposal, Section 7.2; `analysis/blob_da/`, `analysis/das_serving/` |
+| **Research and data** | WE storage chain research proposal, Section 7.2; `analysis/blob_da/`, `analysis/das_serving/`, [`aip-7-analysis/custody/`](./aip-7-analysis/custody/) |
 
 ## Abstract
 
-AIP-6 confirms blobs in two steps: `Pending → Live` detects withholding, and `Live → Plotted` proves recoverability. It leaves the first step to a replaceable verifier, which in its stage 1 is attestation by stake-secured Data Domain operators. AIP-7 specifies **stage 2**: data availability sampling (DAS) on the two-dimensional erasure code that every Subspace segment already is.
+AIP-6 confirms blobs in two steps: `Pending → Live` detects withholding, and `Live → Plotted → Recoverable` shows replication and then, segment by segment, recoverability. It leaves the first step to a replaceable verifier, which in its stage 1 is attestation by stake-secured Data Domain operators. AIP-7 specifies **stage 2**: data availability sampling (DAS) on the two-dimensional erasure code that every Subspace segment already is.
 
 - **Samples.** Each node samples random cell groups of every pending data segment. A cell group is a coset of 16 cells in a row. Each sample is checked with a KZG multi-proof against the record commitment, and the record commitment against the segment header.
+- **Custody.** While a segment is `Pending`, each of its 256 rows (pieces) is held by `r_c` = 4 custodians: the nodes closest in the DSN to a key derived from the row and the segment's stratum. The number of strata grows with the network, so each node custodies about one to two rows of one segment in `n / 1,024`. Samples go to the row's custodians, not to the writer, so the serving load is spread over all nodes and no longer grows with the number of samplers.
 - **Proofs from the writer.** The writer computes all coset proofs with FK20 and publishes them with the pieces, as in Ethereum's PeerDAS. Servers only look them up. Computing proofs on demand would cost a 2^15-point MSM per sample, which does not scale with the number of samplers (measured).
 - **Fork choice.** A block that marks a blob `Live` is valid, for a given node, only once that node's own samples of the blob have succeeded. No on-chain attestation is needed, as in Ethereum's Danksharding.
-- **Effect on trust.** After AIP-7, no stake is needed for availability. Availability then rests on storage (through AIP-6's `Plotted`) and on honest samplers, in line with AIP-2 and AIP-3.
+- **Effect on trust.** After AIP-7, no stake is needed for availability. Availability then rests on storage (through AIP-6's `Recoverable`) and on honest samplers, in line with AIP-2 and AIP-3.
 
 ## Motivation
 
 - **Stage 1 depends on stake.** Data Domain attestation bounds ingestion by the operators' bandwidth and makes availability depend on their bonds. AIP-2 and AIP-3 avoid that dependence for consensus.
-- **Sampling scales.** A node's work per segment is fixed, about 49 KiB, whatever the network's total write volume. Ingestion is then limited by plotting (AIP-6, Section 6), not by node bandwidth.
+- **Sampling scales.** A node's sampling work per segment is fixed, about 49 KiB, and with custody (Section 5) its serving equals its sampling on average, whatever the number of nodes. A node's total cost is about 0.08% of the write rate for sampling and serving, plus its share of custody, which falls as nodes join. Ingestion is then limited by plotting (AIP-6, Section 6), not by node bandwidth.
 - **The code is already there.** Across records, Subspace's archiver erasure-codes 128 source records to 256 and extends their KZG commitments homomorphically. Within a record, it extends 2^15 chunks to 2^16 positions, at which solutions already open chunks against the record commitment. Sampling needs no new encoding.
 
 ## Specification
@@ -54,34 +55,48 @@ The total is 664 bytes for `c` = 16. A sampler checks the multi-proof, which nee
 
 ### 3. Sampling
 
-- **Which segments.** Every node that follows the chain with DAS enabled samples every segment of every blob in `Pending` status.
+- **Which segments.** Every full node that follows the chain with DAS enabled samples every segment of every blob in `Pending` status. It starts when `add_segments` makes the segment `Pending`, not when `mark_live` appears, so it has at least `D_s` blocks to finish. Light clients MAY sample fewer segments (Section 3a).
 - **How many groups.** A node draws `k` cell groups per segment uniformly, from randomness it keeps secret until the samples have been requested. Rows and groups are drawn independently.
-- **Retries.** Each request is sent to a random peer that advertises the segment (Section 5) and is retried at other peers for up to `T_s`.
-- **Outcome.** A segment is *available to the node* when all `k` samples have verified. A blob is available to the node when all its segments are.
+- **Where.** The request for `(row, group)` goes to a random custodian of the row (Section 5) and is retried at the row's other custodians for up to `T_s`. Only if all of them fail MAY the node ask a reconstructor (Section 5). It does not ask the writer or other peers.
+- **Consistency.** A node also checks that each segment's commitment is a consistent erasure code, from the segment's 6 KiB commitment manifest (AIP-6, Section 5.1a). The writer, not the archiver, computes segment commitments, so without this check a writer could commit to parity rows that are not the extension of its source rows, and the 3/4 recovery bound below would not hold.
+- **Outcome.** A segment is *available to the node* when all `k` samples have verified, the segment is consistent, and the node holds every row of the segment it custodies (Section 5). A blob is available to the node when all its segments are.
 - **Detection.** For an unrecoverable segment, each sampled group is available with probability at most 3/4. All `k` samples then succeed with probability at most `(3/4)^k`, which is `4.3 × 10^-10` for `k = 75`.
+
+### 3a. Sample assignment and budgets
+
+- **Samples stay private and per segment.** A node's `k` groups of a segment are drawn from its own secret randomness, as before. They are not a public function of the node's identity: public sample sets would let a withholding writer answer exactly the groups each node will ask for. Public assignment applies only to custody (Section 5), which is meant to be found.
+- **Full nodes sample every segment.** Fork choice (Section 4) needs each block author to check every blob it builds on. A full node's sampling therefore grows with the write rate: 48.6 KiB per segment, about 0.04% of the data written, or 2.0 GiB a day at 5 TiB a day of writes. It does not grow with the number of nodes. Writes at that rate already need far more bandwidth for plotting.
+- **Light clients MAY sample a share.** A light client with a budget samples each `Pending` segment with probability `f`, chosen privately per segment. It detects an unrecoverable segment with probability `f (1 − 4.3 × 10^-10)`, not `1 − 4.3 × 10^-10`, and MUST report its availability of a blob as probabilistic at that level. Light clients do not author blocks, so this does not weaken fork choice.
+- **Bursts are bounded.** The runtime makes at most `A_blk` segments `Pending` per block (Section 7), and a node has at least `D_s` blocks to sample each. At AIP-6's quota of early 2025 (130 TiB a day), the worst burst costs about 20 Mbit/s for at most `D_s` blocks; at 5 TiB a day, under 1 Mbit/s ([`aip-7-analysis/custody`](./aip-7-analysis/custody/)).
 
 ### 4. Fork choice
 
 - **`mark_live`.** A blob may become `Live` through an inherent `mark_live(blob_id)` in a block at least `D_s` blocks after the archiving of its last segment, and before AIP-6's `T_live` expires.
-- **Authors.** A block author SHOULD include `mark_live` only for blobs available to it.
+- **Authors.** A block author SHOULD include `mark_live` only for blobs available to it, which includes holding the rows it custodies (Section 3).
 - **Validity for a node.** A node treats a block containing `mark_live(blob_id)` as **pending validity** until the blob is available to it.
   - The node neither builds on such a block, nor counts its weight in fork choice, nor advances local irreversible archiving (`K = 100` blocks) past it until all `mark_live` blobs in its ancestry are available to the node.
   - `T_retry` MUST be strictly smaller than the confirmation/archiving depth `K = 100` (proposed `T_retry = 60` blocks), so a pending branch resolves before any convinced peer could irreversibly archive across it. If the blob does not become available to the node within `T_retry`, the node treats the block as invalid.
-- **Light clients** that enable DAS apply the same rule to headers, and MUST verify that the segment commitment derives from `extend_commitments` over the 128 source record commitments (6 KiB per segment, or a succinct validity proof thereof) so a malicious header author cannot commit to inconsistent parity rows. Light clients that do not enable DAS trust the chain's weight as today, plus AIP-6's `Plotted` for value-bearing data.
+- **Light clients** that enable DAS apply the same rule to headers, and MUST verify that the segment commitment derives from `extend_commitments` over the 128 source record commitments (the 6 KiB manifest per segment, or a succinct validity proof thereof) so a malicious writer cannot commit to inconsistent parity rows; AIP-6's fraud proof removes such a blob if one is found later. Light clients that do not enable DAS trust the chain's weight as today, plus AIP-6's `Recoverable` for value-bearing data.
 - **Dropped blobs.** A blob not marked `Live` by `T_live` becomes `Dropped` (AIP-6, Section 5.1).
 
-### 5. Serving samples
+### 5. Custody and serving
 
+- **Rows, not columns.** PeerDAS has nodes custody columns because there a column crosses every blob of a block. Here every segment is its own two-dimensional code, so no unit crosses segments, and a Subspace row is a piece: the unit the DSN already caches by key and plotters fetch. AIP-7 therefore has nodes custody rows. Recovery needs any 128 of 256 rows, and no cell-level reconstruction.
+- **Strata.** Segments are split into `S_e` strata by `t = H(data_index) mod S_e`. `S_e` is a power of two, set each era by the runtime from `n̂_e`, the number of distinct farmer keys that signed blocks or votes in the previous era: `S_e = max(1, 2^⌊log2(n̂_e · c_t / (256 · r_c))⌋)`, so that each node custodies about `c_t` = 2 topics.
+- **Custodians.** For row `r` of a segment in stratum `t`, the custody key is `H("aip7-custody", r, t, era)`. Its custodians are the `r_c` nodes closest to the key in the DSN's XOR metric, as for piece caches. Each node checks the keys of the `256 · S_e` topics against its routing table once per era. With `n` nodes, each custodies about `256 · S_e · r_c / n` topics (one to two). It holds about one row of each segment in its strata, which are about one segment in `n / (256 · r_c)`.
+- **What a custodian holds.** For each `Pending` segment of its strata, the custodian fetches its rows: the record (1 MiB) and the record's proof set (192 KiB). It checks the record against the record commitment and the record commitment against the segment header, and checks the proof set with one random linear combination. It keeps them until the blob is `Live` or `Dropped`, and then, if the blob is `Live`, keeps the records as piece-cache entries until it is `Recoverable` (AIP-6), so custody also seeds plotting.
+- **Publication.** AIP-6's publication of `Pending` pieces goes to the custodians: the writer pushes each row and its proof set once to one custodian, and custodians of a topic replicate among themselves. The writer uploads about 2.4 times the source data, as before.
+- **Reconstructors.** A node MAY custody whole strata (piece caches, Data Domain operators, writers, archival nodes). A node holding 128 rows of a segment SHOULD extend it to 256 and re-seed rows whose custodians lack them. Samples whose custodians are all unreachable MAY be sent to reconstructors.
+- **Finding custodians.** A sampler looks up the custodians of each topic once per era and caches them: `256 · S_e` lookups an era, about 16 per block with 100,000 nodes.
 - **The writer computes the proofs.** For a blob opened with `availability_stage = 2`, the writer computes, for every record, the multi-proofs of all `G` cell groups with FK20 (Feist and Khovratovich). It publishes them to the DSN with the pieces, as one **proof set** per record: `G` × 48 bytes, 192 KiB for `c` = 16, or 19% of the record.
-- **Who serves.** Nodes that hold a segment's pieces and proof sets serve its samples: the writer, DSN piece caches, and, in stage-1 deployments, Data Domain operators. A server extends the row by FFT (about 21 ms per record on one core) and looks up the proof. It computes nothing expensive.
+- **Who serves.** A row's custodians, and reconstructors when they fail, serve its samples. A server extends the row by FFT (about 21 ms per record on one core) and looks up the proof. It computes nothing expensive. A custodian of a row in a segment serves about `n · k / (256 · r_c)` samples of it, but custodies rows of only one segment in `n / (256 · r_c)`, so per day each node serves, on average, as many samples as it requests.
 - **Wrong proofs hurt only the writer.** Samplers check every proof. A missing or wrong proof makes the group look unavailable, and the blob then fails sampling and is `Dropped`. Servers MAY compute a missing proof on demand, at the cost of one 2^15-point MSM, about 0.3 s on one core.
-- **Proof sets are temporary.** Caches keep proof sets only while the blob is `Pending`, and MAY drop them once it is `Live` or `Dropped`.
-- **Advertising.** The DSN advertises sample servers per segment, under a key derived from `data_index`, as it does for pieces.
-- **Pending pieces are cached.** Piece caches MUST keep the pieces of `Pending` segments until their blobs are `Live` or `Dropped`. AIP-6's quota `Q` bounds the space needed.
+- **Proof sets are temporary.** Custodians keep proof sets only while the blob is `Pending`, and MAY drop them once it is `Live` or `Dropped`.
+- **Space.** A custodian holds its rows for at most `T_live` while `Pending`. AIP-6's quota `Q` bounds the space needed.
 
 ### 6. Privacy (optional)
 
-- **Without privacy.** An adversary that can tell samplers' requests apart can answer some nodes' samples and not others. A node that has received all its samples is convinced. AIP-6's `Plotted` and demotion still protect plotters and value-bearing data, so privacy is not required.
+- **Without privacy.** An adversary that can tell samplers' requests apart can answer some nodes' samples and not others. A node that has received all its samples is convinced. AIP-6's `Recoverable` and demotion still protect plotters and value-bearing data, so privacy is not required.
 - **With privacy.** Nodes MAY route sample requests through relays, so that one peer sees requests from many nodes for few cells each. This raises the number of samplers an adversary must serve before a blob looks available to the network.
 
 ### 7. Parameters
@@ -94,14 +109,22 @@ The total is 664 bytes for `c` = 16. A sampler checks the multi-proof, which nee
 | `T_s` (per-request retry window) | 30 s | |
 | `T_retry` (pending validity of a `mark_live` block) | 60 blocks | strictly `< K = 100` archiving depth; then the block is invalid for the node |
 | `T_live` | `D_s` + one era | from AIP-6; `Dropped` afterwards |
+| `r_c` (custodians per row and stratum) | 4 | rows lost with all custodians bad or offline: `β^4`; recovery fails below `10^-80` even at `β` = 0.5 |
+| `c_t` (target custody topics per node) | 2 | sets `S_e` |
+| `S_e` (strata) | `max(1, 2^⌊log2(n̂_e · c_t / (256 · r_c))⌋)` | per era; 1 at 1,000 nodes, 128 at 100,000 |
+| `A_blk` (segments made `Pending` per block) | `max(8, ⌈4 × Q_e / (segment × 14,400)⌉)` | four times the quota's average rate |
+| `f` (light-client sampling share) | client's choice | detection `f (1 − 4.3 × 10^-10)` per segment |
 
 ## Rationale
 
-- **Sampling only detects.** Sampling shows that a segment is recoverable from the network as a whole. It cannot show that plotters obtain whole pieces, because samples (664 bytes) and piece fetches (1 MiB) can be told apart. AIP-6's `Plotted` and demotion cover that. AIP-7 therefore needs neither anonymity nor indistinguishable requests.
+- **Sampling only detects.** Sampling shows that a segment is recoverable from the network as a whole. It cannot show that plotters obtain whole pieces, because samples (664 bytes) and piece fetches (1 MiB) can be told apart. AIP-6's `Recoverable` and demotion cover that. AIP-7 therefore needs neither anonymity nor indistinguishable requests.
 - **Fork choice, not attestation.** An attestation committee would reintroduce stake or a quorum. Making availability a condition of validity for each node is what Danksharding does. It costs each node a fixed amount of sampling.
 - **The native code.** Reusing the archiver's two-dimensional code keeps the data segment format of AIP-3 and AIP-6 unchanged. The stage switch is then a runtime and client upgrade only.
 - **The writer computes the proofs, not the servers.** An opening on demand is a full 2^15-point MSM: 292 ms on one core (measured with Subspace's KZG library). With 1,000 sampling nodes, that is 6.0 core-hours per segment and 106 busy cores at AIP-6's target rate, growing with the number of samplers. FK20 computed once by the writer costs a fixed amount per segment, whatever the number of samplers. It is cheaper above about 95 samplers.
 - **Groups of 16 cells, not single cells.** Single-cell FK20 costs 5.4 core-hours per segment, three times the CPU cost of plotting the data at replication 25, and its proofs are three times the data's size. Groups of 16 cut the writer's cost to 0.57 core-hours per segment (31% of the CPU plotting cost) and the proofs to 19% of the data. Samples grow from 184 to 664 bytes. Groups of 64 would cut the writer's cost by another 30%, but triple the samplers' bandwidth (161 KiB per segment), which weighs on light clients.
+- **Custody, so that serving scales.** In the first version the writer and piece caches served every sample, so their load grew with the number of samplers: 38 times the source data per segment at 100,000 nodes. With custody every node serves, and on average serves what it samples. Total custody is `r_c` copies of each row with its proof set, about 9.8 times the source data, but it is the same pieces that AIP-6 publishes to caches for plotting.
+- **Strata, so that custody per node falls as nodes join.** Without strata, each topic would have `r_c` custodians at any network size, and the rest of the nodes would hold nothing. With `S_e` growing with `n̂_e`, every node custodies, and a node's custody is about `r_c × 2.4 × W / n` of the write rate `W`.
+- **Sampling stays with every full node.** Sharing segments among full nodes would cut sampling, but a node that did not sample a segment would build on blocks that mark it `Live` without any check of its own. Fork choice would then rest on other nodes' reports, which is an attestation. AIP-7 keeps full sampling for block authors and gives the saving only to light clients.
 - **Pending validity bounded below archiving depth.** Sampling can fail transiently. A window `T_retry = 60 < K = 100` combined with holding back local archiving on pending-validity blocks lets nodes converge on transient network noise without ever risking an irreversible archiving split.
 
 ## Backward compatibility
@@ -115,14 +138,16 @@ The total is 664 bytes for `c` = 16. A sampler checks the multi-proof, which nee
 
 - **Unrecoverable segment marked `Live`.** Each honest sampling node detects it with probability `1 − 4.3 × 10^-10`. A block marking it `Live` stays pending for every such node, and then becomes invalid. The chain cannot advance with it among honest nodes.
 - **Selective serving.** An adversary that serves enough samples to convince some nodes, but not all, splits nodes' views for up to `T_retry` (60 blocks, strictly below the 100-block archiving depth).
-  - The nodes that saw the samples hold verified cells, but cannot by themselves reconstruct the segment and serve the rest.
+  - Samples now go to custodians. To answer some samplers and not others, the adversary must be among a row's custodians, or make all of them unreachable so that samplers fall back to reconstructors it runs. Custody does not stop this; privacy (Section 6) does.
+  - Every honest custodian that accepted the blob holds its rows. If honest custodians of 128 rows accept, the segment is recoverable from honest nodes alone, without the writer.
   - Because `T_retry < K` and unconvinced nodes hold back local archiving across pending-validity blocks, no irreversible archiving split occurs; the split resolves when `T_retry` expires and the block is invalid for the unconvinced majority.
   - Block authors that include `mark_live` for such a blob risk orphaned blocks, which deters them.
-  - AIP-6's `Plotted` still gates value-bearing data.
+  - AIP-6's `Recoverable` still gates value-bearing data.
 - **Answering samplers, withholding pieces from plotters.** Not detectable by sampling. It is handled by AIP-6's demotion with fee forfeiture.
+- **Custody capture.** Custody keys depend on the era and on hashes the adversary does not choose, as for piece caches. An adversary that controls a share `β` of nodes is all `r_c` custodians of a row with probability about `β^4`. Recovery from honest custodians fails only if that happens for 129 of 256 rows: below `10^-80` at `β` = 0.5. Placing node identities near custody keys is the same attack as on DSN piece caches, and the same defences apply.
 - **Denial of service on servers.** Serving is a lookup and an FFT, and servers MAY rate-limit per peer. Writers have an incentive to serve their own blobs, because an unsampleable blob is `Dropped`.
 - **Wrong or missing proofs.** A writer that publishes wrong proofs, or none, only makes its own blob fail sampling. A server cannot forge a proof for a cell it does not hold.
-- **Light clients without DAS.** They rely on the chain's weight for availability, as for any non-sampling client. Value-bearing data still waits for `Plotted`.
+- **Light clients without DAS.** They rely on the chain's weight for availability, as for any non-sampling client. Value-bearing data still waits for `Recoverable`.
 
 ## Costs
 
@@ -132,18 +157,19 @@ The total is 664 bytes for `c` = 16. A sampler checks the multi-proof, which nee
 | Proof sets in caches | 192 KiB per record (19%), only while `Pending` |
 | Sampling bandwidth per node | 75 × 664 B = 48.6 KiB per segment; about 20 MiB a day at AIP-6's target rate at today's plotting; about 401 MiB per TiB, so about 25 GiB a day (2.5 Mbit/s) at the target rate of early 2025's plotting (64 TiB a day) |
 | Sample verification | a multi-proof check (1.55 ms on one core) and a record-witness check per sample: about 0.12 s per segment, under a minute a day at today's target rate, about 18 core-hours a day at early 2025's |
-| Serving | an FFT of the row (21 ms per record) and a lookup per sample |
+| Serving | an FFT of the row (21 ms per record) and a lookup per sample; per node, on average, as much as it samples |
+| Custody per node | about `r_c × 2.4 × W / n` received, and as much again forwarded to other custodians: at 5 TiB a day of writes, 1.0 GiB a day with 100,000 nodes, 10 GiB with 10,000, and 100 GiB with 1,000 ([`aip-7-analysis/custody`](./aip-7-analysis/custody/)) |
 | Chain | one `mark_live` inherent per blob |
 
-The daily costs above scale linearly with AIP-6's quota, which follows the network's measured plotting rate. At the rates of early 2025, per-node sampling bandwidth becomes the main cost for light clients (Open question 5).
+The daily costs above scale linearly with AIP-6's quota, which follows the network's measured plotting rate. Custody falls with the number of nodes; sampling and serving do not depend on it. With few nodes and high write rates, custody dominates: at 1,000 nodes and 5 TiB a day it is about 10 Mbit/s per node, so writes 100 times today's need the network to grow too, or nodes to custody less with a smaller `r_c`. At the rates of early 2025, per-node sampling bandwidth becomes the main cost for light clients, who may sample a share (Section 3a).
 
 ## Reference implementation (plan)
 
 1. **Sample protocol in `subspace-networking`:** request, response, and advertisement under `data_index`-derived keys.
-2. **Sampler:** secret randomness, retries, and an availability cache per blob.
+2. **Sampler and custody:** secret randomness, routing to custodians, retries, and an availability cache per blob; strata, custody keys, row fetch and checks, replication among custodians, and reconstructors.
 3. **Fork-choice and archiving integration in `sc-consensus-subspace`:** pending validity, holding back local archiving across pending-validity blocks, and the `T_retry = 60` (`< K = 100`) window.
 4. **Writer and server:** FK20 multi-proofs and proof-set publication (writer); row extension, proof lookup, and rate limiting (server).
-5. **Runtime:** the `mark_live` inherent and the AIP-6 verifier switch.
+5. **Runtime:** the `mark_live` inherent, the AIP-6 verifier switch, `S_e` from `n̂_e` per era, and the `A_blk` cap.
 6. **Rollout:** testnet with withholding writers, wrong proofs, and selective servers; then an audit; then mainnet alongside stage 1.
 
 ## Open questions
@@ -151,8 +177,8 @@ The daily costs above scale linearly with AIP-6's quota, which follows the netwo
 1. **The cost of serving.** **Answered:** writer-side FK20 with 16-cell groups (`analysis/das_serving/`; measured on CPU). Open: GPU acceleration of FK20, and batched checking for samplers.
 2. **Relay-based privacy:** its cost and whether it is worth adding.
 3. **`T_retry` and fork choice** under adversarial selective serving: simulation within `< K = 100`.
-4. **Custody of columns**, as in PeerDAS. Whether nodes should also store a subset of columns, so that the network can reconstruct segments without the writer.
-5. **Light-client sampling budgets** on mobile connections.
+4. **Custody.** **Answered:** row custody by stratum (Section 5), so that serving scales and the network can reconstruct segments without the writer. Open: whether `n̂_e` from farmer keys tracks the number of DSN nodes closely enough, and a multi-node test of custody under churn.
+5. **Light-client sampling budgets** on mobile connections: Section 3a allows a share `f`; the right default is open.
 
 ## References
 
@@ -168,25 +194,34 @@ The daily costs above scale linearly with AIP-6's quota, which follows the netwo
 
 **AIP-7：数据段的数据可用性抽样（草案）**
 
-- **定位**：原来 AIP-6 的二期单独成为提案。AIP-6 把 `Pending → Live` 交给一个可替换的验证方式，一期由 Data Domain 运营者证明。AIP-7 把它换成抽样，从此可用性不再需要质押，只依赖存储（AIP-6 的 Plotted）和诚实的抽样节点。
+- **定位**：原来 AIP-6 的二期单独成为提案。AIP-6 把 `Pending → Live` 交给一个可替换的验证方式，一期由 Data Domain 运营者证明。AIP-7 把它换成抽样，从此可用性不再需要质押，只依赖存储（AIP-6 的 Recoverable）和诚实的抽样节点。
 - **网格**：
   - 数据段本来就是二维纠删码：256 行（128 条源记录 + 128 条校验记录）× 65,536 列（2^15 个 chunk 扩展到 2^16），每格 32 字节，每行有一个 KZG 承诺（内置 `subspace-kzg` SRS 仅含 `2^15` 个 G1 幂次，天然强制多项式次数 `< 2^15`）；
   - 每行再按陪集分成 4,096 组，每组 16 格，抽样以组为单位；
   - 至少 3/4 的组可用就能恢复，所以要让一个段无法恢复，至少得扣留约 1/4。
 - **抽样**：
   - 每个节点对每个 Pending 段（按 `data_index` 寻址）随机抽 75 组，每组附带对行承诺的多点证明、行承诺对段承诺的见证，共 664 字节；
+  - 段承诺由写入者计算，所以节点还要用每段 6 KiB 的承诺清单检查校验行确实是源行的扩展（AIP-6 第 5.1a 节），否则“取到 3/4 就能恢复”不成立；
   - 无法恢复的段骗过一个节点的概率不超过 (3/4)^75 = 4.3 × 10^-10。
 - **分叉选择与归档深度安全边界**：
   - blob 由区块里的 `mark_live` 标为 Live；
   - 节点自己的抽样没通过之前，这个区块处于“有效性待定”，节点不在它之上出块、不计入它的权重，也不越过它推进本地不可逆归档（`K = 100` 块）；`T_retry` 设为 60 块（严格小于 `K = 100`），避免选择性投喂造成不可逆归档分叉；超过 `T_retry` 仍未通过就视为无效；
-  - 启用 DAS 的轻客户端须同时校验 128 个源记录承诺（每段 6 KiB）经 `extend_commitments` 导出的段承诺一致性；不需要链上可用性投票，做法与 Danksharding 相同。
+  - 启用 DAS 的轻客户端同样须校验 128 个源记录承诺（每段 6 KiB 的承诺清单）经 `extend_commitments` 导出的段承诺一致性，事后发现不一致可由 AIP-6 的欺诈证明移除；不需要链上可用性投票，做法与 Danksharding 相同。
 - **证明由写入者预先计算**：
   - 写入者用 FK20 为每条记录算出全部 4,096 个组证明（单核 8.0 秒，每段 0.57 核时，约为按复制度 25 绘图所需 CPU 的 31%），随 piece 一起发布，每条记录 192 KiB，只在 Pending 期间保留；
   - 提供样本的节点只需对行做一次 FFT 再查表，不做昂贵计算；
   - 如果改由提供方临时计算，每个样本都要一次 2^15 点的 MSM（单核 292 ms），1,000 个抽样节点在目标写入速率下要占用 106 个核，而且随节点数增长；
   - 证明写错或缺失，只会让写入者自己的 blob 抽样失败、被丢弃；
   - Pending 段的 piece 必须一直缓存到 Live 或 Dropped。
-- **隐私可选**：抽样只负责检测；“回应抽样但不给绘图者 piece”的攻击由 AIP-6 的 Plotted 和降级处理，所以不需要匿名。
-- **成本**：每个节点每段约 48.6 KiB，按 AIP-6 的目标写入速率约每天 20 MiB，校验 CPU 每天不到一分钟。
+- **抽样分配与保管（应对 100 倍规模）**：
+  - 抽样仍由各节点私下随机选取，全节点仍抽每一段：分叉选择要求出块者自己检查，所以每个节点的抽样量约为写入量的 0.04%，与节点数无关；轻客户端可以只抽一部分段，并按比例 `f` 报告可信度；
+  - 保管按行（即 piece）而不是按列：这里每段是独立的二维码，没有跨段的列，而行正是 DSN 已经按键缓存、绘图者要拉取的单位；任意 128 行即可恢复；
+  - 段按 `H(data_index) mod S_e` 分层，`S_e` 每个 era 由上一 era 签名出块或投票的农民数推出；每行每层由 DSN 中离保管键最近的 `r_c` = 4 个节点保管；
+  - 抽样请求发给该行的保管者，不再发给写入者；每个节点平均提供的样本量等于自己的抽样量，提供方负载不再随抽样节点数增长（原先 10 万节点时每段约为数据的 38 倍）；
+  - 节点只有拿齐自己保管的行才认为 blob 可用；诚实保管者覆盖 128 行时，不需要写入者也能恢复；
+  - 每个节点接收的保管数据约为 `r_c × 2.4 × W / n`，再转发同样多，节点越多越少：每天 5 TiB 写入时，收发合计 10 万节点约 1.0 GiB/天，1,000 节点约 100 GiB/天，所以写入涨 100 倍时网络也要跟着变大；
+  - 每块进入 Pending 的段数以 `A_blk` 封顶，节点从段进入 Pending 时就开始抽样，避免突发。
+- **隐私可选**：抽样只负责检测；“回应抽样但不给绘图者 piece”的攻击由 AIP-6 的 Recoverable 和降级处理，所以不需要匿名。
+- **成本**：每个节点每段约 48.6 KiB，按 AIP-6 的目标写入速率约每天 20 MiB，校验 CPU 每天不到一分钟；平均再提供同样多的样本，外加上面的保管量。
 - **兼容**：数据段格式不变；一期和二期可以并存，由每个 blob 自己选择验证方式。
-- **待定**：提供样本的成本已回答（写入者用 FK20、16 格一组），剩下 GPU 加速和批量校验；中继隐私；选择性提供样本时 `T_retry`（`< 100`）的仿真；是否像 PeerDAS 那样让节点托管部分列；轻客户端的抽样预算。
+- **待定**：提供样本的成本已回答（写入者用 FK20、16 格一组），剩下 GPU 加速和批量校验；中继隐私；选择性提供样本时 `T_retry`（`< 100`）的仿真；保管已回答（按层按行），剩下 `n̂_e` 的估计是否可靠和节点流动下的多节点测试；轻客户端抽样比例的默认值。
