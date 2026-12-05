@@ -970,6 +970,19 @@ impl SingleDiskFarm {
             )
         };
 
+        // PoC-2: load the live lists this farm keeps, and keep newly active versions' lists here
+        if let Some(data_slots) = &data_slots {
+            task::block_in_place(|| data_slots.add_farm_directory(&directory)).map_err(
+                |error| {
+                    SingleDiskFarmError::Io(io::Error::other(format!(
+                        "Failed to set up kept PoC-2 live lists: {error}"
+                    )))
+                },
+            )?;
+        }
+        // Farm directory for the refill pass, which prunes the live lists kept there
+        let refill_directory = directory.clone();
+
         let public_key = *single_disk_farm_info.public_key();
         let pieces_in_sector = single_disk_farm_info.pieces_in_sector();
         let sector_size = sector_size(pieces_in_sector);
@@ -1150,6 +1163,7 @@ impl SingleDiskFarm {
             .filter(|data_slots| data_slots.can_fill())
         {
             let refill_options = DataSlotsRefillOptions {
+                directory: refill_directory,
                 public_key,
                 pieces_in_sector,
                 sector_size,

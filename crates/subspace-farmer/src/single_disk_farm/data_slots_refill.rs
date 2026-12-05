@@ -17,6 +17,7 @@ use anyhow::anyhow;
 use async_lock::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use parity_scale_codec::Encode;
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 use subspace_core_primitives::PublicKey;
@@ -34,6 +35,8 @@ use subspace_proof_of_space::Table;
 use tracing::{debug, info, warn};
 
 pub(super) struct DataSlotsRefillOptions {
+    /// Farm directory, where the live lists of the versions its data slots use are kept
+    pub(super) directory: PathBuf,
     pub(super) public_key: PublicKey,
     pub(super) pieces_in_sector: u16,
     pub(super) sector_size: usize,
@@ -82,8 +85,13 @@ where
     let mut sectors_rewritten = 0_usize;
     let mut slots_refilled = 0_usize;
     let mut slots_unavailable = 0_usize;
+    // Versions stored in data slots before this pass, of every sector read; complete only if no
+    // sector failed. Sectors skipped as being modified are being plotted at a recent version.
+    let mut versions_in_use = HashSet::new();
+    let mut complete = true;
     for sector_index in 0..sector_count {
-        match refill_sector::<PosTable>(options, &context, sector_index).await {
+        match refill_sector::<PosTable>(options, &context, sector_index, &mut versions_in_use).await
+        {
             Ok(Some(outcome)) => {
                 if outcome.sector_metadata.is_some() {
                     sectors_rewritten += 1;
@@ -93,9 +101,17 @@ where
             }
             Ok(None) => {}
             Err(error) => {
+                complete = false;
                 warn!(%sector_index, %error, "PoC-2: failed to refill data slots of sector");
             }
         }
+    }
+
+    // Kept live lists no data slot of this farm uses any more
+    if complete {
+        options
+            .data_slots
+            .prune_live_sets(&options.directory, &versions_in_use);
     }
 
     info!(
@@ -115,6 +131,7 @@ async fn refill_sector<PosTable>(
     options: &DataSlotsRefillOptions,
     context: &DataSlotsContext,
     sector_index: SectorIndex,
+    versions_in_use: &mut HashSet<u32>,
 ) -> anyhow::Result<Option<RefillOutcome>>
 where
     PosTable: Table,
@@ -129,7 +146,8 @@ where
         debug!(%sector_index, "PoC-2: sector is being modified, refill skipped");
         return Ok(None);
     }
-    let result = refill_sector_inner::<PosTable>(options, context, sector_index).await;
+    let result =
+        refill_sector_inner::<PosTable>(options, context, sector_index, versions_in_use).await;
     options
         .sectors_being_modified
         .write()
@@ -142,11 +160,13 @@ async fn refill_sector_inner<PosTable>(
     options: &DataSlotsRefillOptions,
     context: &DataSlotsContext,
     sector_index: SectorIndex,
+    versions_in_use: &mut HashSet<u32>,
 ) -> anyhow::Result<Option<RefillOutcome>>
 where
     PosTable: Table,
 {
     let DataSlotsRefillOptions {
+        directory: _,
         public_key,
         pieces_in_sector,
         sector_size,
@@ -185,6 +205,14 @@ where
     );
     let versions = read_record_versions(&sector, *pieces_in_sector)
         .map_err(|error| anyhow!("Failed to read record versions: {error}"))?;
+    versions_in_use.extend(
+        (PieceOffset::ZERO..)
+            .zip(&versions)
+            .filter(|&(piece_offset, &version)| {
+                is_data_slot(piece_offset, history_slots) && version != EMPTY_DATA_SLOT_VERSION
+            })
+            .map(|(_, &version)| version),
+    );
 
     // Dead slots, decided from chain state at the context's block; empty slots are always refilled
     let mut dead = HashSet::new();
