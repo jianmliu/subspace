@@ -13,8 +13,7 @@
 
 use crate::pallet::{
     BlobHits, Blobs, Config, CountingDataSegments, CurrentLiveSetVersion, DataSegments,
-    DataSlotSolutionsPerVersion, Error, Event, HardExpiryQueue, HistorySlots, LiveSetAdded,
-    LiveSetChanges, LiveSetVersions, LiveTreeKeptFrom, LiveWorkingTree, NextDataSegmentIndex, Pallet, SegmentHits,
+    DataSlotSolutionsPerVersion, Error, Event, HardExpiryQueue, HistorySlots, LiveSetChanges, LiveSetVersions, LiveTreeKeptFrom, LiveWorkingTree, NextDataSegmentIndex, Pallet, SegmentHits,
     SoftExpiryAt,
 };
 #[cfg(not(feature = "std"))]
@@ -22,6 +21,8 @@ use alloc::{vec, vec::Vec};
 use frame_support::dispatch::DispatchResult;
 use frame_support::ensure;
 use frame_support::traits::Get;
+use frame_support::BoundedVec;
+use frame_support::weights::Weight;
 use frame_system::pallet_prelude::BlockNumberFor;
 use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
@@ -29,7 +30,10 @@ use sp_runtime::{SaturatedConversion, Saturating};
 use subspace_core_primitives::data_slots::{
     DataSegmentStatus, LIVE_SET_LEAF_BITS, live_set_commitment,
 };
-use crate::live_sum_tree::LiveTreeRoot;
+use crate::live_sum_tree::{
+    LIVE_SET_CHANGES_PER_BLOCK, LIVE_SET_LEAF_UPDATES_PER_SEAL, LiveTreeRoot,
+    MAX_QUEUED_LIVE_SET_CHANGES, UpdateStats,
+};
 use subspace_core_primitives::solutions::LiveSetProof;
 use subspace_core_primitives::hashes::Blake3Hash;
 use subspace_core_primitives::pieces::RecordCommitment;
@@ -212,15 +216,37 @@ impl<T: Config> Pallet<T> {
         crate::live_sum_tree::prune::<T>(LiveTreeKeptFrom::<T>::get(), max_deletions)
     }
 
-    /// Apply queued live-set changes, up to `max_leaves` distinct leaves (AIP-3 Section 4a).
-    pub(crate) fn process_live_set_changes(max_leaves: u32) {
-        let mut queue = LiveSetChanges::<T>::get();
+    /// [`Self::prune_live_set_trees`] and its weight: the deletions, the versions read to find the
+    /// active one, and the window and cursor.
+    pub(crate) fn prune_live_set_trees_weighed(max_deletions: u32) -> Weight {
+        let current = CurrentLiveSetVersion::<T>::get().unwrap_or(0);
+        let active = Self::active_live_set_version().unwrap_or(0);
+        let versions_read = u64::from(current.saturating_sub(active)).saturating_add(1);
+        let stats = Self::prune_live_set_trees(max_deletions);
+        stats.weight::<T>().saturating_add(
+            T::DbWeight::get()
+                // `CurrentLiveSetVersion`, versions, `LiveTreeKeptFrom`, `LiveTreePruneCursor`
+                .reads_writes(versions_read.saturating_add(3), 2),
+        )
+    }
+
+    /// Apply queued live-set changes in order, up to `max_leaves` distinct leaves and
+    /// `max_entries` changes (AIP-3 Section 4a), and return the weight of what was done.
+    ///
+    /// A segment added to the working tree gets its `first_live_version` now: the working tree is
+    /// sealed as the next version, so that is the first version that lists it. A segment whose
+    /// last change here clears it, or that no longer counts, gets none. One added and cleared
+    /// again in later blocks before the seal keeps the version, though no version lists it; no
+    /// valid witness can name it, so no hit is ever counted for it.
+    pub(crate) fn process_live_set_changes(max_leaves: u32, max_entries: u32) -> Weight {
+        let db = T::DbWeight::get();
+        let mut queue = LiveSetChanges::<T>::get().into_inner();
         if queue.is_empty() {
-            return;
+            return db.reads(1);
         }
         let mut leaves = sp_std::collections::btree_set::BTreeSet::new();
         let mut take = 0;
-        for (segment, _) in &queue {
+        for (segment, _) in queue.iter().take(max_entries as usize) {
             let leaf = segment.0 / LIVE_SET_LEAF_BITS;
             if !leaves.contains(&leaf) {
                 if leaves.len() as u32 >= max_leaves {
@@ -231,11 +257,42 @@ impl<T: Config> Pallet<T> {
             take += 1;
         }
         let rest = queue.split_off(take);
-        crate::live_sum_tree::apply_segment_changes::<T>(&queue);
-        LiveSetAdded::<T>::mutate(|added| {
-            added.extend(queue.iter().filter(|(_, live)| *live).map(|(segment, _)| *segment))
-        });
-        LiveSetChanges::<T>::put(rest);
+        let stats = crate::live_sum_tree::apply_segment_changes::<T>(&queue);
+        // Last change of each segment in this batch
+        let mut last = sp_std::collections::btree_map::BTreeMap::new();
+        for (segment, live) in &queue {
+            last.insert(*segment, *live);
+        }
+        let version = crate::live_sum_tree::working_generation::<T>();
+        let mut added = 0u64;
+        for segment in last
+            .into_iter()
+            .filter_map(|(segment, live)| live.then_some(segment))
+        {
+            DataSegments::<T>::mutate(segment, |maybe_info| {
+                if let Some(info) = maybe_info
+                    && info.status.counts_for_solutions()
+                {
+                    info.first_live_version.get_or_insert(version);
+                }
+            });
+            added += 1;
+        }
+        LiveSetChanges::<T>::put(BoundedVec::truncate_from(rest));
+        stats.weight::<T>().saturating_add(
+            // The queue, `CurrentLiveSetVersion` (twice) and the working tree; each added segment
+            db.reads_writes(4, 2)
+                .saturating_add(db.reads_writes(1, 1).saturating_mul(added)),
+        )
+    }
+
+    /// Most weight of [`Self::process_live_set_changes`] for these budgets, whatever the tree.
+    pub(crate) fn process_live_set_changes_weight_bound(max_leaves: u32, max_entries: u32) -> Weight {
+        let db = T::DbWeight::get();
+        UpdateStats::apply_bound(max_leaves)
+            .weight::<T>()
+            .saturating_add(db.reads_writes(4, 2))
+            .saturating_add(db.reads_writes(1, 1).saturating_mul(u64::from(max_entries)))
     }
 
     /// Root and length of a version's live list, without reading the list.
@@ -302,12 +359,14 @@ impl<T: Config> Pallet<T> {
                 status.counts_for_solutions(),
             ) {
                 (false, true) => {
+                    LiveSetChanges::<T>::try_append((index, true))
+                        .map_err(|()| Error::<T>::LiveSetChangesFull)?;
                     CountingDataSegments::<T>::mutate(|n| *n = n.saturating_add(1));
-                    LiveSetChanges::<T>::append((index, true));
                 }
                 (true, false) => {
+                    LiveSetChanges::<T>::try_append((index, false))
+                        .map_err(|()| Error::<T>::LiveSetChangesFull)?;
                     CountingDataSegments::<T>::mutate(|n| *n = n.saturating_sub(1));
-                    LiveSetChanges::<T>::append((index, false));
                 }
                 _ => {}
             }
@@ -319,12 +378,15 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Create the next live-set version: seal the working tree (AIP-3 Section 4a).
+    /// Create the next live-set version: seal the working tree (AIP-3 Section 4a). Returns the
+    /// version and the weight of the work done.
     ///
-    /// PoC-2: this root call stands for the era boundary, and first applies every change still
-    /// queued, so that a version reflects all status changes before it. A production runtime seals
-    /// only what `on_initialize` applied under `B_live` and leaves the rest for the next version.
-    pub(crate) fn do_advance_live_set_version() -> Result<u32, Error<T>> {
+    /// PoC-2: this root call stands for the era boundary, and first applies up to
+    /// [`LIVE_SET_LEAF_UPDATES_PER_SEAL`] leaves and [`LIVE_SET_CHANGES_PER_BLOCK`] changes still
+    /// queued, so that a version made right after a few status changes reflects them. Anything
+    /// beyond that waits for `on_initialize` and the next version, as in a production runtime,
+    /// which seals only what `on_initialize` applied under `B_live`.
+    pub(crate) fn do_advance_live_set_version() -> Result<(u32, Weight), Error<T>> {
         let current = CurrentLiveSetVersion::<T>::get();
         let version = match current {
             // Versions start at 1; `u32::MAX` is the empty-slot sentinel
@@ -334,17 +396,11 @@ impl<T: Config> Pallet<T> {
                 .filter(|v| *v != subspace_core_primitives::sectors::EMPTY_DATA_SLOT_VERSION)
                 .ok_or(Error::<T>::LiveSetVersionOverflow)?,
         };
-        Self::process_live_set_changes(u32::MAX);
-        for index in LiveSetAdded::<T>::take() {
-            // It may have stopped counting since it was added
-            DataSegments::<T>::mutate(index, |maybe_info| {
-                if let Some(info) = maybe_info
-                    && info.status.counts_for_solutions()
-                {
-                    info.first_live_version.get_or_insert(version);
-                }
-            });
-        }
+        let weight = Self::process_live_set_changes(
+            LIVE_SET_LEAF_UPDATES_PER_SEAL,
+            LIVE_SET_CHANGES_PER_BLOCK,
+        )
+        .saturating_add(seal_weight::<T>());
         let tree = LiveWorkingTree::<T>::get();
         let root = live_set_commitment(tree.bands, &tree.node);
         let len = tree.node.count;
@@ -359,9 +415,30 @@ impl<T: Config> Pallet<T> {
         );
         CurrentLiveSetVersion::<T>::put(version);
         Self::deposit_event(Event::LiveSetVersionCreated { version, root, len });
-        Ok(version)
+        Ok((version, weight))
     }
 }
+
+/// Weight of sealing itself: `CurrentLiveSetVersion` and the working tree read, the version and
+/// `CurrentLiveSetVersion` written.
+fn seal_weight<T: Config>() -> Weight {
+    T::DbWeight::get().reads_writes(2, 2)
+}
+
+/// Declared weight of `advance_live_set_version`: its worst case, the change budget of
+/// [`Pallet::do_advance_live_set_version`] on a tree of the most bands, and the seal. With
+/// `ParityDbWeight` about 0.5 s; the call refunds down to the work it did.
+pub fn advance_live_set_version_weight_bound<T: Config>() -> Weight {
+    Pallet::<T>::process_live_set_changes_weight_bound(
+        LIVE_SET_LEAF_UPDATES_PER_SEAL,
+        LIVE_SET_CHANGES_PER_BLOCK,
+    )
+    .saturating_add(seal_weight::<T>())
+}
+
+/// Most storage reads and writes of one [`Pallet::do_set_data_segment_status`]: the segment,
+/// `CountingDataSegments`, and the live-set change queue (its length, then the append).
+pub const STATUS_CHANGE_READS_WRITES: (u64, u64) = (3, 3);
 
 /// PoC-2: identifier of a blob, chosen by its writer (AIP-6 Section 2).
 pub type BlobId = [u8; 32];
@@ -703,15 +780,20 @@ impl<T: Config> Pallet<T> {
         let Some(blob) = Blobs::<T>::get(blob_id) else {
             return;
         };
-        let all_live = blob.data_segments.iter().all(|index| {
-            DataSegments::<T>::get(index).is_some_and(|info| info.status == DataSegmentStatus::Live)
-        });
-        let every_segment_seen = blob
-            .data_segments
-            .iter()
-            .all(|index| SegmentHits::<T>::get(index) >= PLOTTED_MIN_SEGMENT_HITS);
-        if all_live
-            && every_segment_seen
+        // Cheapest first: once `Plotted`, the first segment ends the check
+        let all_live = || {
+            blob.data_segments.iter().all(|index| {
+                DataSegments::<T>::get(index)
+                    .is_some_and(|info| info.status == DataSegmentStatus::Live)
+            })
+        };
+        let every_segment_seen = || {
+            blob.data_segments
+                .iter()
+                .all(|index| SegmentHits::<T>::get(index) >= PLOTTED_MIN_SEGMENT_HITS)
+        };
+        if all_live()
+            && every_segment_seen()
             && is_plotted(hits, Self::expected_blob_hits(blob.segments, live_version))
         {
             for index in &blob.data_segments {
@@ -722,22 +804,73 @@ impl<T: Config> Pallet<T> {
         }
     }
 
+    /// Upper bound on the weight of [`Self::note_data_slot_solution`] for `witness` in the current
+    /// state, plus the reads made here to find it. Charged when the hit is queued: in
+    /// `on_initialize` for the block's own solution, at dispatch for a vote's.
+    ///
+    /// While every segment of the blob is `Live` a hit reads each segment's status and hits, the
+    /// counts of every version since the blob was listed, and may move every segment to
+    /// `Plotted`. Otherwise the first segment's status ends the check.
+    pub(crate) fn data_slot_hit_weight(witness: &DataSlotWitness) -> Weight {
+        let db = T::DbWeight::get();
+        // `DataSlotSolutionsPerVersion` read and written, the segment read here and there
+        let (mut reads, mut writes) = (3u64, 1u64);
+        let listed = DataSegments::<T>::get(witness.data_segment)
+            .and_then(|info| Some((info.blob?, info.first_live_version?)))
+            .filter(|(_, live_version)| witness.version >= *live_version);
+        let Some((blob_id, live_version)) = listed else {
+            return db.reads_writes(reads, writes);
+        };
+        // `SegmentHits` and `BlobHits` read and written, the blob read here and there, and its
+        // first segment's status read here and there
+        reads += 6;
+        writes += 2;
+        let Some(blob) = Blobs::<T>::get(blob_id) else {
+            return db.reads_writes(reads, writes);
+        };
+        let first_live = blob.data_segments.first().is_some_and(|index| {
+            DataSegments::<T>::get(index).is_some_and(|info| info.status == DataSegmentStatus::Live)
+        });
+        if first_live {
+            let segments = blob.data_segments.len() as u64;
+            let versions = CurrentLiveSetVersion::<T>::get().map_or(0, |current| {
+                u64::from(current.saturating_sub(live_version)).saturating_add(1)
+            });
+            // Status and hits of each segment, `CurrentLiveSetVersion` and two per version, and
+            // the move to `Plotted` (read and write) of each segment
+            reads = reads
+                .saturating_add(segments.saturating_mul(3))
+                .saturating_add(versions.saturating_mul(2))
+                .saturating_add(1);
+            writes = writes.saturating_add(segments);
+        }
+        db.reads_writes(reads, writes)
+    }
+
     /// Soft expiry of a blob whose predicate fired (AIP-3 Section 4): its counting segments
     /// become `SoftExpired` and queue for hard expiry after the grace period. Monotone: a blob
     /// released while `Pending` soft-expires as soon as it becomes `Live`.
-    pub(crate) fn soft_release_blob(blob_id: BlobId) {
+    ///
+    /// Returns its weight: the blob read and written, and per segment its status read and
+    /// possibly changed ([`STATUS_CHANGE_READS_WRITES`]) and the hard-expiry queue appended to.
+    pub(crate) fn soft_release_blob(blob_id: BlobId) -> Weight {
+        let db = T::DbWeight::get();
         let Some(mut blob) = Blobs::<T>::get(blob_id) else {
-            return;
+            return db.reads(1);
         };
         if blob.released {
-            return;
+            return db.reads(1);
         }
+        let segments = blob.data_segments.len() as u64;
         blob.released = true;
         for index in &blob.data_segments {
             Self::soft_expire_data_segment(*index);
         }
         Blobs::<T>::insert(blob_id, blob);
         Self::deposit_event(Event::BlobReleased { blob_id });
+        let (r, w) = STATUS_CHANGE_READS_WRITES;
+        db.reads_writes(1, 1)
+            .saturating_add(db.reads_writes(1 + r, 1 + w).saturating_mul(segments))
     }
 
     fn soft_expire_data_segment(index: DataSegmentIndex) {
@@ -774,20 +907,29 @@ impl<T: Config> Pallet<T> {
 
     /// Per block: fire `AtHeight` predicates; at era boundaries, hard-expire through the rate
     /// limiter (AIP-3 Section 4).
-    pub(crate) fn process_data_segment_expiry(block_number: BlockNumberFor<T>, era_change: bool) {
+    ///
+    /// Returns the weight of what it did.
+    pub(crate) fn process_data_segment_expiry(
+        block_number: BlockNumberFor<T>,
+        era_change: bool,
+    ) -> Weight {
         let height: u64 = block_number.saturated_into();
+        // `SoftExpiryAt` taken
+        let mut weight = T::DbWeight::get().reads_writes(1, 1);
         for blob_id in SoftExpiryAt::<T>::take(height) {
-            Self::soft_release_blob(blob_id);
+            weight.saturating_accrue(Self::soft_release_blob(blob_id));
         }
         if era_change {
-            Self::process_hard_expiry_queue(block_number);
+            weight.saturating_accrue(Self::process_hard_expiry_queue(block_number));
         }
+        weight
     }
 
     /// Hard-expire queued segments whose grace period has passed, first in, first out, at most
     /// a fraction `x` of the counting data segments per era (at least one, so that a small live
-    /// set still drains).
-    pub(crate) fn process_hard_expiry_queue(block_number: BlockNumberFor<T>) {
+    /// set still drains), and no more than the live-set change queue has room for: the rest waits
+    /// for the next era. Returns the weight of what it did.
+    pub(crate) fn process_hard_expiry_queue(block_number: BlockNumberFor<T>) -> Weight {
         let budget = (CountingDataSegments::<T>::get()
             .saturating_mul(u64::from(T::HardExpiryRatePermille::get()))
             / 1000)
@@ -798,9 +940,18 @@ impl<T: Config> Pallet<T> {
             .take_while(|(_, eligible_at)| *eligible_at <= block_number)
             .count()
             .min(budget as usize);
+        // Each hard expiry queues one live-set change
+        let room = (MAX_QUEUED_LIVE_SET_CHANGES as usize)
+            .saturating_sub(LiveSetChanges::<T>::decode_len().unwrap_or(0));
+        let ready = ready.min(room);
         for (index, _) in queue.drain(..ready) {
             let _ = Self::do_set_data_segment_status(index, DataSegmentStatus::HardExpired);
         }
         HardExpiryQueue::<T>::put(queue);
+        let db = T::DbWeight::get();
+        let (r, w) = STATUS_CHANGE_READS_WRITES;
+        // `CountingDataSegments`, the queue read and written, the change queue's length
+        db.reads_writes(3, 1)
+            .saturating_add(db.reads_writes(r, w).saturating_mul(ready as u64))
     }
 }

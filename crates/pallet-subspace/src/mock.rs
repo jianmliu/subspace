@@ -78,6 +78,8 @@ impl frame_system::Config for Test {
     type Block = Block;
     type AccountData = pallet_balances::AccountData<Balance>;
     type EventSegmentSize = ConsensusEventSegmentSize;
+    // PoC-2: weights of PoC-2 work are counted in database accesses, as in `subspace-runtime`
+    type DbWeight = frame_support::weights::constants::ParityDbWeight;
 }
 
 impl<C> frame_system::offchain::CreateTransactionBase<C> for Test
@@ -163,7 +165,7 @@ pub fn go_to_block(
     block: u64,
     slot: u64,
     reward_address: <Test as frame_system::Config>::AccountId,
-) {
+) -> frame_support::weights::Weight {
     use frame_support::traits::OnFinalize;
 
     Subspace::on_finalize(System::block_number());
@@ -201,7 +203,7 @@ pub fn go_to_block(
     frame_system::Pallet::<Test>::set_block_number(block - 1);
     System::initialize(&block, &parent_hash, &pre_digest);
 
-    Subspace::on_initialize(block);
+    Subspace::on_initialize(block)
 }
 
 /// Slots will grow accordingly to blocks

@@ -27,12 +27,14 @@ use crate::pallet::{
     LiveTreeRetired, LiveWorkingTree,
 };
 use crate::Config;
+use frame_support::traits::Get;
+use frame_support::weights::Weight;
 use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
 use sp_std::collections::btree_map::BTreeMap;
 use sp_std::vec::Vec;
 use subspace_core_primitives::data_slots::{
-    LIVE_SET_GROUP, LIVE_SET_LEAF_BITS, LiveSetNode, LiveSetWord, live_set_bands,
+    LIVE_SET_GROUP, LIVE_SET_LEAF_BITS, LiveSetNode, MAX_LIVE_SET_BANDS, LiveSetWord, live_set_bands,
     live_set_item_siblings, live_set_reduce, live_set_word_bit, live_set_word_node,
     set_live_set_word_bit,
 };
@@ -42,6 +44,27 @@ use subspace_core_primitives::solutions::LiveSetProof;
 /// `B_live`: leaf updates applied per block (AIP-3 Section 4a). PoC-2 measured 4% of normal
 /// dispatch at 100 times today's live set (implementation plan, Section 5.1).
 pub const LIVE_SET_LEAF_UPDATES_PER_BLOCK: u32 = 512;
+
+/// Queued changes (entries, not leaves) applied per block. Each applied addition also writes its
+/// segment's `first_live_version`, so this bounds that work; it covers a whole blob of 4,096
+/// segments, which spans only 16 leaves.
+pub const LIVE_SET_CHANGES_PER_BLOCK: u32 = 4_096;
+
+/// Leaf updates `advance_live_set_version` applies itself before sealing, on top of what
+/// `on_initialize` applied. Small, so that its declared worst case (every leaf touching an item
+/// in each of [`MAX_LIVE_SET_BANDS`] bands) fits in a block; whatever is left waits for the next
+/// blocks' `on_initialize` and the next version.
+pub const LIVE_SET_LEAF_UPDATES_PER_SEAL: u32 = 128;
+
+/// Most queued changes `LiveSetChanges` holds. A status change that would queue more fails with
+/// `LiveSetChangesFull`, and hard expiry waits for room, so the queue decoded and rewritten in each
+/// block's `on_initialize` stays within about 150 KB. It holds four of the largest blobs.
+pub const MAX_QUEUED_LIVE_SET_CHANGES: u32 = 16_384;
+
+/// Compute charged per item stored or retired, for its hashing: up to 31 BLAKE3 hashes of at most
+/// 80 bytes (16 word nodes and 15 parents). Native runs measured about 7 µs per item (implementation
+/// plan, Section 5.1); this allows for wasm.
+pub const LIVE_TREE_HASHING_PER_ITEM: Weight = Weight::from_parts(40_000_000, 0);
 
 /// Retired items deleted per block. At 100 times today's live set the whole tree is about 22,500
 /// items, so even a version that replaced all of them is pruned in 44 blocks.
@@ -125,6 +148,33 @@ pub struct UpdateStats {
     pub deletes: u32,
     /// Distinct leaves changed
     pub leaves: u32,
+}
+
+impl UpdateStats {
+    /// Weight of this storage traffic: database reads and writes (a delete is a write) under the
+    /// runtime's `DbWeight`, and hashing for every item written.
+    pub fn weight<T: Config>(&self) -> Weight {
+        T::DbWeight::get()
+            .reads_writes(
+                u64::from(self.reads),
+                u64::from(self.writes).saturating_add(u64::from(self.deletes)),
+            )
+            .saturating_add(LIVE_TREE_HASHING_PER_ITEM.saturating_mul(u64::from(self.writes)))
+    }
+
+    /// Most traffic [`apply_leaf_changes`] can cause for `leaves` distinct leaves: each leaf
+    /// touches at most one item per band (one read, one write, one retirement), and the tree may
+    /// grow or shrink by every band once.
+    pub fn apply_bound(leaves: u32) -> Self {
+        let bands = MAX_LIVE_SET_BANDS as u32;
+        let items = leaves.saturating_mul(bands).saturating_add(bands);
+        Self {
+            reads: items,
+            writes: items.saturating_add(bands),
+            deletes: items,
+            leaves,
+        }
+    }
 }
 
 /// A change to one leaf: set some bits, or replace the whole word.

@@ -262,12 +262,18 @@ pub fn live_set_commitment(bands: u8, root: &LiveSetNode) -> Blake3Hash {
 }
 
 /// Commitment to the live set made of `segments`, in any order.
+///
+/// Builds a [`LiveSetTree`] with [`LiveSetTree::new`], so it allocates in proportion to the largest
+/// index: for lists the caller built itself. Use [`LiveSetTree::new_bounded`] for lists received
+/// from elsewhere.
 pub fn live_set_root(segments: &[DataSegmentIndex]) -> Blake3Hash {
     LiveSetTree::new(segments).root()
 }
 
 /// Proof that the `index`-th live segment of `segments` is what it is, as
 /// [`verify_live_set_membership`] checks it. `None` if `index` is out of range.
+///
+/// Like [`live_set_root`], for lists the caller built itself.
 pub fn live_set_proof(segments: &[DataSegmentIndex], index: u64) -> Option<LiveSetProof> {
     LiveSetTree::new(segments).proof(index)
 }
@@ -286,7 +292,12 @@ pub struct LiveSetTree {
 }
 
 impl LiveSetTree {
-    /// Build the tree of a set of live data segments
+    /// Build the tree of a set of live data segments.
+    ///
+    /// Allocates one leaf word per 256 indexes up to the largest index, before anything is
+    /// checked: a single huge index exhausts memory. Use it only for lists the caller built
+    /// itself; a caller holding a list it received (from a node, an RPC, a file) must use
+    /// [`Self::new_bounded`].
     pub fn new(segments: &[DataSegmentIndex]) -> Self {
         let mut segments = segments.to_vec();
         segments.sort_unstable();
@@ -318,6 +329,18 @@ impl LiveSetTree {
             levels,
             bands,
         }
+    }
+
+    /// Build the tree of an untrusted list of live data segments, or `None` if any index is at
+    /// or above `index_bound`. Memory stays within one leaf word per 256 indexes below the bound.
+    ///
+    /// The bound is exclusive: pass the chain's number of data segments ever registered
+    /// (`pallet_subspace::Pallet::data_segment_count`), above every valid index.
+    pub fn new_bounded(segments: &[DataSegmentIndex], index_bound: u64) -> Option<Self> {
+        if segments.iter().any(|segment| segment.0 >= index_bound) {
+            return None;
+        }
+        Some(Self::new(segments))
     }
 
     /// Number of live segments
@@ -397,7 +420,7 @@ pub fn verify_live_set_membership(
     let levels = proof.siblings.len();
     if index >= len
         || levels == 0
-        || levels % LIVE_SET_LEVELS_PER_BAND != 0
+        || !levels.is_multiple_of(LIVE_SET_LEVELS_PER_BAND)
         || levels > MAX_LIVE_SET_BANDS * LIVE_SET_LEVELS_PER_BAND
     {
         return false;
@@ -477,6 +500,160 @@ mod tests {
         assert!(verify_live_set_membership(&root, 1, 0, s, &proof));
         assert!(!verify_live_set_membership(&root, 1, 0, DataSegmentIndex(8), &proof));
         assert!(!verify_live_set_membership(&root, 2, 0, s, &proof));
+    }
+
+    /// The bounded constructor refuses indexes at or above the bound before allocating, and
+    /// otherwise builds the same tree as `new`
+    #[test]
+    fn bounded_tree_rejects_out_of_range_indexes() {
+        let list = [DataSegmentIndex(3), DataSegmentIndex(9)];
+        assert_eq!(
+            LiveSetTree::new_bounded(&list, 10).map(|tree| tree.root()),
+            Some(live_set_root(&list))
+        );
+        assert!(LiveSetTree::new_bounded(&list, 9).is_none());
+        assert!(LiveSetTree::new_bounded(&[], 0).is_some_and(|tree| tree.is_empty()));
+        // Would allocate 2^56 words with `new`
+        assert!(LiveSetTree::new_bounded(&[DataSegmentIndex(u64::MAX)], 1_000).is_none());
+    }
+
+    /// A valid proof at a tree of two bands, with its root, length, index and segment
+    fn sample() -> (Blake3Hash, u64, u64, DataSegmentIndex, LiveSetProof) {
+        let list = (0..40u64)
+            .map(|i| DataSegmentIndex(i * 300 + 5))
+            .collect::<Vec<_>>();
+        let tree = LiveSetTree::new(&list);
+        assert_eq!(tree.bands(), 2);
+        let index = 21;
+        let proof = tree.proof(index).unwrap();
+        let segment = list[index as usize];
+        assert!(verify_live_set_membership(&tree.root(), tree.len(), index, segment, &proof));
+        (tree.root(), tree.len(), index, segment, proof)
+    }
+
+    /// Hardening: every part of a proof is bound by the root
+    #[test]
+    fn tampered_proofs_do_not_verify() {
+        let (root, len, index, segment, proof) = sample();
+        let verify = |proof: &LiveSetProof| verify_live_set_membership(&root, len, index, segment, proof);
+
+        // A flipped bit of the leaf word, the segment's own or any other
+        for bit in 0..LIVE_SET_LEAF_BITS {
+            let mut bad = proof.clone();
+            let live = live_set_word_bit(&bad.word, bit);
+            set_live_set_word_bit(&mut bad.word, bit, !live);
+            assert!(!verify(&bad), "flipped bit {bit}");
+        }
+        for level in 0..proof.siblings.len() {
+            // A tampered sibling hash
+            let mut bad = proof.clone();
+            let mut hash = *bad.siblings[level].hash;
+            hash[0] ^= 1;
+            bad.siblings[level].hash = Blake3Hash::new(hash);
+            assert!(!verify(&bad), "hash at level {level}");
+            // A tampered sibling count, up or down
+            for delta in [1i64, -1] {
+                let mut bad = proof.clone();
+                let count = &mut bad.siblings[level].count;
+                *count = count.wrapping_add_signed(delta);
+                assert!(!verify(&bad), "count at level {level}");
+            }
+            // Counts moved between levels, keeping the total
+            if level + 1 < proof.siblings.len() && proof.siblings[level].count > 0 {
+                let mut bad = proof.clone();
+                bad.siblings[level].count -= 1;
+                bad.siblings[level + 1].count += 1;
+                assert!(!verify(&bad), "moved count at level {level}");
+            }
+        }
+        // An extra band of empty siblings, a partial band, or a band dropped
+        let mut extra = proof.clone();
+        extra
+            .siblings
+            .extend([LiveSetNode::EMPTY; LIVE_SET_LEVELS_PER_BAND]);
+        assert!(!verify(&extra));
+        let mut partial = proof.clone();
+        partial.siblings.push(LiveSetNode::EMPTY);
+        assert!(!verify(&partial));
+        let mut dropped = proof.clone();
+        dropped
+            .siblings
+            .truncate(proof.siblings.len() - LIVE_SET_LEVELS_PER_BAND);
+        assert!(!verify(&dropped));
+        let empty = LiveSetProof {
+            word: proof.word,
+            siblings: Vec::new(),
+        };
+        assert!(!verify(&empty));
+    }
+
+    /// A leaf beyond the tree's width shares the low bits of its path with a leaf inside it; the
+    /// verifier must not let it through on the same siblings
+    #[test]
+    fn leaf_beyond_tree_width_does_not_verify() {
+        let (root, len, index, segment, proof) = sample();
+        let width_in_segments = (1u64 << proof.siblings.len()) * LIVE_SET_LEAF_BITS;
+        for alias in [
+            segment.0 + width_in_segments,
+            segment.0 + 5 * width_in_segments,
+            segment.0 | (1 << 63),
+        ] {
+            assert!(!verify_live_set_membership(
+                &root,
+                len,
+                index,
+                DataSegmentIndex(alias),
+                &proof
+            ));
+        }
+    }
+
+    /// A proof of one version does not verify against another version's root, even for a segment
+    /// at the same index in both
+    #[test]
+    fn proof_of_one_version_does_not_verify_against_another() {
+        let v1 = [3u64, 700, 1_400, 9_000].map(DataSegmentIndex);
+        let v2 = [3u64, 700, 1_400, 9_001].map(DataSegmentIndex);
+        let (t1, t2) = (LiveSetTree::new(&v1), LiveSetTree::new(&v2));
+        assert_eq!(t1.len(), t2.len());
+        for index in 0..t1.len() {
+            let proof = t1.proof(index).unwrap();
+            let segment = v1[index as usize];
+            assert!(verify_live_set_membership(&t1.root(), t1.len(), index, segment, &proof));
+            assert!(!verify_live_set_membership(&t2.root(), t2.len(), index, segment, &proof));
+        }
+    }
+
+    /// Decoding caps the siblings at the verifier's maximum, so a proof too deep to verify is
+    /// rejected before it is read
+    #[test]
+    fn too_deep_proofs_are_rejected() {
+        use crate::solutions::MAX_LIVE_SET_PROOF_DEPTH;
+        use parity_scale_codec::{Decode, Encode};
+
+        assert_eq!(
+            MAX_LIVE_SET_PROOF_DEPTH,
+            MAX_LIVE_SET_BANDS * LIVE_SET_LEVELS_PER_BAND
+        );
+        let deepest = LiveSetProof {
+            word: [1; 32],
+            siblings: vec![LiveSetNode::EMPTY; MAX_LIVE_SET_PROOF_DEPTH],
+        };
+        assert_eq!(LiveSetProof::decode(&mut &deepest.encode()[..]).unwrap(), deepest);
+        let too_deep = LiveSetProof {
+            word: [1; 32],
+            siblings: vec![LiveSetNode::EMPTY; MAX_LIVE_SET_PROOF_DEPTH + 1],
+        };
+        assert!(LiveSetProof::decode(&mut &too_deep.encode()[..]).is_err());
+        assert!(LiveSetProof::new(too_deep.word, too_deep.siblings.clone()).is_err());
+        // The verifier refuses it too, whatever the root
+        assert!(!verify_live_set_membership(
+            &Blake3Hash::default(),
+            1,
+            0,
+            DataSegmentIndex(0),
+            &too_deep
+        ));
     }
 
     #[test]
