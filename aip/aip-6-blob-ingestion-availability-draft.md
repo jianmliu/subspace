@@ -22,7 +22,7 @@ AIP-3 adds data segments to Autonomys but leaves open how their bytes enter the 
 - **`Live → Plotted` proves recoverability.** It is decided by solutions on the blob's pieces, which only farmers who obtained the pieces can produce.
 - **Demotion.** A blob that is clearly under-replicated at its deadline leaves the live set, and its writer forfeits the storage escrow.
 
-Plotters never wait for unavailable pieces: a data slot whose piece cannot be fetched stays empty until the next refresh. A per-era blob quota with a congestion price keeps writes within the network's plotting capacity.
+Plotters never wait for unavailable pieces: a data slot whose piece cannot be fetched stays empty until the farmer refills it. A per-era blob quota with a congestion price keeps writes within the network's plotting capacity.
 
 ## Motivation
 
@@ -61,7 +61,7 @@ At the next archiving point after `close_blob`, the archiver builds one data seg
 
 - it extends the 128 source record commitments to 256 with `extend_commitments`, as for history segments;
 - it computes the segment commitment over the 256 record commitments, as for history segments;
-- it emits `SegmentHeader::V1 { kind: Data { retention, object, owner_refund }, … }` (AIP-3, Section 1), with status `Pending`.
+- it emits a `DataSegmentHeader { segment_index, segment_commitment, prev_segment_header_hash, retention, object, owner_refund }` in the data segment chain (AIP-3, Section 1), with status `Pending`.
 
 No node needs the blob's bytes to archive it. Archiving is deterministic, and every node derives the same headers.
 
@@ -106,30 +106,40 @@ Status is tracked per blob. Every segment of a blob shares its status. Predicate
 #### 5.4 Plotted
 
 - **Counting hits.** The chain counts solutions, from blocks and votes, whose audited piece lies in a blob's segments. Solutions reveal the piece they audited, so the count is exact chain state.
-- **Expected hits.** With `φ = 0.5`, about 72,000 data-slot solutions a day (half of about 144,000 solutions) spread over the live segments. A blob of `n` segments in a live set of `N` segments, at the average replication, expects:
+- **Only slots filled after the blob became `Live` count as evidence.** Data slots count for as long as their segment counts, with no forced refresh (AIP-3, Section 5). A new blob therefore reaches plots only through newly plotted sectors and refilled dead slots, at whatever pace farmers replot. Comparing its hits with older data would mostly measure that pace. Instead, the chain uses only data-slot solutions whose version `v` is at or after the version `v_b` at which blob `b` became `Live`. Each solution carries its `v`.
+- **Expected hits.** Slots map uniformly onto the live list of their version, so each such solution hits blob `b` with probability `n_b / |live_v|`, where `n_b` is the blob's number of segments. Summed over those solutions:
 
   ```text
-  hits per day ≈ 72,000 × n / N
+  expected_b = Σ over data-slot solutions with v ≥ v_b of n_b / |live_v|
+  relative replication ρ_b = observed hits / expected_b
   ```
 
-  | Live segments `N` | Hits per day on a 64-segment blob (7.75 GiB) | On a 1-segment blob |
-  |---|---|---|
-  | 10,000 | 461 | 7.2 |
-  | 100,000 | 46.1 | 0.72 |
-  | 541,000 (64 TiB, AIP-3 capacity at `φ` = 0.5) | 8.5 | 0.13 |
+  `ρ_b` is about 1 for an honestly available blob, however fast or slowly farmers replot. Slots left empty because pieces were withheld (Section 5.6) produce no solutions, so withholding lowers `ρ_b`.
+- **How fast evidence accrues.** About 72,000 data-slot solutions a day occur at `φ` = 0.5. Only the share `f` of them from slots filled since `v_b` counts:
 
-- **Ramp-up.** New data reaches average replication only as farmers refresh their data slots, within `L` versions (AIP-3, Section 5). The chain therefore compares hits against the replication expected for the blob's age.
+  ```text
+  expected hits per day ≈ 72,000 × f × n_b / N
+  ```
+
+  `f` grows with plotting and refills paid for by the replication charge. At today's realized plotting rate (6,000–14,000 of 6.88 million sectors a day), `f` grows by only 0.1–0.2% a day. Evidence is then slow, which is one more reason AIP-6's quota ties writes to plotting capacity.
+
+  | Live segments `N` | Per day, 64-segment blob (7.75 GiB), `f` = 1 | `f` = 0.1 | 1-segment blob, `f` = 1 |
+  |---|---|---|---|
+  | 10,000 | 461 | 46.1 | 7.2 |
+  | 100,000 | 46.1 | 4.6 | 0.72 |
+  | 541,000 (64 TiB, AIP-3 capacity at `φ` = 0.5) | 8.5 | 0.85 | 0.13 |
+
 - **Rule.** A blob is `Plotted` when both hold:
-  - the lower confidence bound (`1 − ε_P`) of its relative replication is at least `ρ_P`;
+  - the lower confidence bound (`1 − ε_P`) of `ρ_b` is at least `ρ_P`;
   - every segment of the blob has at least `h_seg` hits.
 
 #### 5.5 Deadline and demotion
 
 - **The deadline adapts to the evidence available.** Demotion requires evidence of under-replication, not merely missing evidence of replication:
   - At `T_min` after `Live`, and at every era thereafter, the chain tests the blob.
-  - If the **upper** confidence bound (`1 − ε_D`) of its relative replication is below `ρ_D`, or that of any one segment is, the blob is `Demoted`.
+  - If the **upper** confidence bound (`1 − ε_D`) of `ρ_b` is below `ρ_D`, or that of any one segment is, the blob is `Demoted`.
   - Otherwise it stays `Live` until it is `Plotted` or the next test.
-- **Why the upper bound.** Small blobs in a large live set collect evidence slowly: a 1-segment blob at 541,000 live segments sees 0.13 hits a day. Demoting on missing evidence would penalise honest writers of small blobs. Demoting only on positive evidence of under-replication does not.
+- **Why the upper bound.** Evidence accrues slowly for small blobs, for large live sets, and while few slots have been filled since `v_b`. A 1-segment blob at 541,000 live segments sees at most 0.13 hits a day. Demoting on missing evidence would penalise honest writers. Demoting only on positive evidence of under-replication does not.
 - **Segment-level test.** Withholding part of a segment, for example 129 of its 256 pieces so that it cannot be reconstructed, roughly halves its hit rate. The per-segment test catches this once a segment's expected hits reach about 20.
 - **Effects of demotion:**
   - the blob's segments leave the live set at the next version, counted against AIP-3's hard-expiry rate limit `x`;
@@ -139,8 +149,8 @@ Status is tracked per blob. Every segment of a blob shares its status. Predicate
 #### 5.6 Plotting timeouts
 
 - **Bounded fetches.** A farmer filling a data slot fetches the piece from the DSN, reconstructing it from the segment if needed, for at most `T_fetch`.
-- **Empty slots.** If the fetch fails, the slot stays **empty**: no record is written, and the slot cannot win until the farmer refreshes it at a later version. The slot is not refilled from another segment, because a choice of replacement would let farmers grind which data they replicate.
-- **Bounded loss.** A farmer loses only the empty slots' share of the sector's value, and only until the next refresh.
+- **Empty slots.** If the fetch fails, the slot stays **empty**: no record is written, and the slot cannot win until the farmer refills it at a later version (AIP-3, Section 6). The slot is not refilled from another segment, because a choice of replacement would let farmers grind which data they replicate.
+- **Bounded loss.** A farmer loses only the empty slots' share of the sector's value, until it refills them.
 
 ### 6. Quota and congestion price
 
@@ -170,7 +180,7 @@ A blob pays, at `open_blob`:
 | `ρ_P`, `ε_P` | 0.5, 10^-3 | relative replication for `Plotted` |
 | `h_seg` | 1 | every segment seen in a plot |
 | `ρ_D`, `ε_D` | 0.25, 10^-6 | demotion only on strong evidence |
-| `T_min` | `L` + 2 versions (about 34 hours) | after refresh has had time to replicate |
+| `T_min` | 2 eras after `Live` | then tested every era; evidence comes only from slots filled since `v_b` |
 | `T_fetch` | 10 minutes | |
 | `Q` | 0.1 TiB of source data per day, as a per-era share | at the target `Q/2`, 20–45% of today's realized plotting at replication 25 (0.11–0.26 TiB a day); the 64 TiB capacity would fill in about 3.5 years at the target |
 
@@ -225,14 +235,14 @@ A blob pays, at `open_blob`:
    - the stage 1 attestation handler, and a verifier interface for AIP-7.
 2. **`subspace-archiving`:** data segments from commitments alone.
 3. **Node:** DSN publication and caching of data pieces.
-4. **Farmer:** fetch timeouts, empty slots, refresh.
+4. **Farmer:** fetch timeouts, empty slots, refills.
 5. **Writer tooling:** erasure coding, piece and witness generation, publication, Data Domain object creation for stage 1, and FK20 sample proofs for stage 2.
 6. **Rollout:** stage 1 on a testnet with synthetic writers, including withholding writers; then an audit; then mainnet. Stage 2 follows with AIP-7.
 
 ## Open questions
 
 1. **Sampling network.** Moved to AIP-7.
-2. **Plotted and demotion statistics.** Simulate `ρ_P`, `ρ_D`, `ε_P`, `ε_D`, `h_seg`, and `T_min` against farmer churn and refresh lag.
+2. **Plotted and demotion statistics.** Simulate `ρ_P`, `ρ_D`, `ε_P`, `ε_D`, `h_seg`, and `T_min` against farmer churn and the rate at which slots are filled after a blob becomes `Live`.
 3. **Partial-segment withholding.** Whether a cell-level sampling target per segment, rather than per blob, should gate `Live` for value-bearing blobs.
 4. **`Q` and `μ`.** Calibrate against the network's plotting capacity rather than its realized rate (AIP-3, Open question 4).
 5. **Retrieval.** Addressed in research proposal Section 7.5: consensus cannot reward serving, so readers pay per piece off chain; the recovery bounty guarantees reads of PoAS data; caches stay at 1%, and cold reads from plots cost about 300 CPU core-hours per TiB. Open: the off-chain service protocol.
@@ -261,9 +271,9 @@ A blob pays, at `open_blob`:
   - 小数据应当打包成同一谓词的 bundle，或者放进区块历史或 Data Domain。
 - **可用性**（检测扣留与证明可恢复分开）：
   - `Pending → Live` 负责检测扣留，验证方式可以替换：一期由 Data Domain 运营者证明；二期是在原生二维编码上抽样，已单独写成 AIP-7；
-  - `Live → Plotted` 负责证明可恢复：统计各 blob 的 piece 被 solution 命中的次数，相对复制度的置信下界达标、并且每个段都被命中过，才算 Plotted；承担价值的数据必须等到 Plotted；
+  - `Live → Plotted` 负责证明可恢复：统计各 blob 的 piece 被 solution 命中的次数。因为数据槽不再强制刷新，新 blob 只能通过新扇区和重填的槽进入 plot，所以只拿“在 blob 变成 Live 之后填充的数据槽”产生的 solution 作证据：按每个 solution 的版本算出期望命中数，与实际命中数相比得到相对复制度，这样与 farmer 重绘的快慢无关。置信下界达标、并且每个段都被命中过，才算 Plotted；承担价值的数据必须等到 Plotted；
   - 降级只看证据：只有在置信上界显示复制度明显不足（ε = 10^-6）时才降级，所以诚实的小 blob 不会因为网络规模大、证据积累慢而被罚；被降级的 blob 移出活数据集合，存储押金被没收；
-  - 绘图者取不到 piece 时，等待不超过 10 分钟，该槽位就留空到下次刷新，不允许拿别的数据替代，以免 farmer 挑选复制哪些数据。
+  - 绘图者取不到 piece 时，等待不超过 10 分钟，该槽位就留空，直到 farmer 重填，不允许拿别的数据替代，以免 farmer 挑选复制哪些数据。
 - **配额与拥堵价格**：
   - 写入要靠重绘，复制度 25 时 1 TiB 约需 5,400 万次编码，相当于现在全网 4–9 天的绘图量；
   - 每个 era 有写入配额 Q（建议每天 0.1 TiB，目标用量为一半，约占现在实际绘图量的 20–45%），复制费 E 再乘以按 EIP-1559 方式调整的系数 μ。
