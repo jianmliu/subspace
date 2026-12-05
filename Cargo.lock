@@ -14257,6 +14257,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "sp-beacon"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "blst",
+ "hex",
+ "parity-scale-codec",
+ "scale-info",
+ "serde_json",
+ "sha2 0.11.2",
+]
+
+[[package]]
+name = "sp-bitcoin-anchor"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "parity-scale-codec",
+ "scale-info",
+ "serde_json",
+ "sha2 0.11.2",
+]
+
+[[package]]
 name = "sp-block-builder"
 version = "44.0.0"
 source = "git+https://github.com/autonomys/polkadot-sdk?rev=c2ece7ab11f8245193c3fe4c398e192e096e5394#c2ece7ab11f8245193c3fe4c398e192e096e5394"

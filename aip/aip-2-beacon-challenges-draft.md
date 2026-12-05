@@ -144,7 +144,7 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
     - `max(solution_range, 1)` removes the division by zero, and a block at `solution_range = SolutionRange::MAX` (the test runtime) still adds weight 2^32, so the test-only special case in `calculate_block_fork_weight` is no longer needed.
   - **Across activation.** Blocks before the activation slot keep today's weight and blocks after it use the new one. Every branch counts the same block heights the same way, so branches that diverge before activation are still compared consistently. The weight carried over from before the fork, about 2^87.4 at today's height, does not affect the bounds above.
   - Figures: [`aip-2-analysis/fork_weight`](./aip-2-analysis/fork_weight/).
-- **Verification cost:** one BLS signature check per block, a few milliseconds natively.
+- **Verification cost:** one BLS signature check per block, 0.72 ms natively (measured).
 
 ### 6. Bitcoin timestamps
 
@@ -232,7 +232,7 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 
 | Item | Cost |
 |---|---|
-| Node verification per block | one BLS12-381 signature check (milliseconds) |
+| Node verification per block | one BLS12-381 signature check: 0.72 ms measured with `blst` on one 2.3 GHz Xeon core; 0.095 ms per entry when batched during sync ([PoC-3 step 1](./aip-2-analysis/poc-3-fork-design.md#12-step-1-results-library-crates)) |
 | Header size change | +48 bytes signature, +round, anchor height and 32-byte anchor hash; minus PoT outputs and justifications |
 | Bitcoin | about 7 `OP_RETURN` transactions a day; relayer rewards from the treasury |
 | SNARK or light-client verification of an era's beacons | `9.8 × 10^8` SP1 prover gas, measured with BLS12-381 precompiles (23–39 s on one 16-GPU cluster); Bitcoin headers and Merkle proofs add a few dozen double SHA-256 per era (estimated) |

@@ -313,7 +313,31 @@ This design implies the following changes to AIP-2. They were applied to AIP-2 (
 6. **The timestamp relay is a runtime Bitcoin header relay;** the relayer's reward goes to a key in the Bitcoin transaction (Section 8).
 7. **Answers to the open questions** on validating nodes (Section 10.1) and contentious splits (Section 10.2).
 
-## 12. Work breakdown
+## 12. Step 1 results (library crates)
+
+Step 1's two `no_std` crates are written: [`crates/sp-beacon`](../../crates/sp-beacon) and [`crates/sp-bitcoin-anchor`](../../crates/sp-bitcoin-anchor). Both build for `wasm32v1-none` without `std`. The `VerifySolutionParams` change and the fork weight are left for after PoC-2, which edits the same files.
+
+| Check | Result |
+|---|---|
+| Anchor rule on the 8,745 real headers (`tests/real_headers.rs`) | identical to the Python replay at `Δ` = 2, 4 and 6 h over 1,721,466 rounds: depth median, 1st percentile and minimum, maximum lookahead, and waiting rounds all match; `check_anchor` agrees with `anchor_height` on every round |
+| `k` = 3 at `Δ` = 4 h | 440 rounds wait for confirmations (2.56 × 10^-4), as AIP-2 states |
+| MTP | recomputed from timestamps, equal to Bitcoin Core's `mediantime` at every height |
+| Headers, proof of work, Merkle branch | Bitcoin's genesis header round-trips, hashes, passes proof of work, and its Merkle root equals the coinbase txid; a changed nonce fails |
+| Timestamp commitment | 74-byte script `OP_RETURN OP_PUSHBYTES_72 "AIP2" …` round-trips; wrong magic or length is rejected |
+| quicknet BLS (`tests/quicknet.rs`) | all 300 recorded real rounds verify against the quicknet key, and each randomness equals SHA-256 of its signature; a wrong round, another round's signature, a corrupted signature, a wrong key, one bad entry in a batch, and two swapped signatures in a batch all fail |
+
+Native costs on one core of a 2.3 GHz Xeon (4-core cloud machine), `blst` (`examples/verify_timing.rs`):
+
+| Operation | Time |
+|---|---|
+| `verify_entry`, one beacon entry (one per block) | **0.72 ms** |
+| `verify_entries_batch`, 100 or 300 entries (sync) | 0.095 ms per entry, 7.5× faster |
+| one era of entries (about 4,100 rounds), batched | about 0.45 s |
+| `global_challenge` | 126 ns |
+
+AIP-2's estimate of "a few milliseconds" per block is confirmed: below one millisecond.
+
+## 13. Work breakdown
 
 | Step | Content | Effort (person-weeks) |
 |---|---|---|
@@ -372,4 +396,5 @@ This is slightly above the implementation plan's 8–12 person-weeks: the survey
   - PoT 校验保留给历史；
   - 时间戳采用运行时区块头中继；
   - 上述两个开放问题的答案。
+- **第 1 步已完成**：`sp-beacon` 和 `sp-bitcoin-anchor` 两个 no_std crate。锚点规则在 8,745 个真实区块头、1,721,466 个轮次上与 Python 回放结果完全一致，k = 3 时 440 个轮次需等待（2.56 × 10⁻⁴）；300 个真实 quicknet 轮次全部验签通过，各类伪造都被拒绝。单条验签 0.72 ms，同步时批量验签每条 0.095 ms（快 7.5 倍），一个 era 约 0.45 s。
 - **工作量**：11–13.5 人周，比实施计划的 8–12 略多，因为多了投票、domain 和区块头中继。只做前三步、先让链跑在信标挑战上大约 6 人周。
