@@ -60,5 +60,7 @@ pub fn verify_membership(
     segment: DataSegmentIndex,
     proof: &LiveSetProof,
 ) -> bool {
-    subspace_core_primitives::data_slots::verify_live_set_membership(root, len, index, segment, proof)
+    subspace_core_primitives::data_slots::verify_live_set_membership(
+        root, len, index, segment, proof,
+    )
 }

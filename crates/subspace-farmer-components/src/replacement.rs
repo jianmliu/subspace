@@ -136,7 +136,9 @@ where
         .as_chunks::<{ RecordMetadata::encoded_size() }>()
         .0
         .iter()
-        .map(|b| RecordMetadata::decode(&mut b.as_slice()).map_err(|e| err(format!("metadata: {e}"))))
+        .map(|b| {
+            RecordMetadata::decode(&mut b.as_slice()).map_err(|e| err(format!("metadata: {e}")))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     stats.extract_time = t.elapsed();
 

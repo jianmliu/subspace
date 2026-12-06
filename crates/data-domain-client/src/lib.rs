@@ -3,7 +3,7 @@
 //!
 //! - [`chain::Chain`]: submit signed calls, read pallet state and events, and read block-body
 //!   data. [`frame`] converts the plain types of [`types`] to and from `pallet-data-domain` in
-//!   any runtime; [`mock_chain::MockChain`] (feature `mock-chain`) runs the pallet in process.
+//!   any runtime; `mock_chain::MockChain` (feature `mock-chain`) runs the pallet in process.
 //! - [`transport::Transport`]: put and get records by endpoint, with signed ingest receipts;
 //!   [`transport::LocalNetwork`] delivers in process.
 //! - [`records`]: chunking into `subspace-record-v1` records and their commitments, exactly as

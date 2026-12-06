@@ -15,19 +15,28 @@ use subspace_kzg::Kzg;
 use subspace_proof_of_space::Table;
 
 fn main() {
-    let p: u16 = std::env::args().nth(1).map(|s| s.parse().unwrap()).unwrap_or(200);
+    let p: u16 = std::env::args()
+        .nth(1)
+        .map(|s| s.parse().unwrap())
+        .unwrap_or(200);
     let kzg = Kzg::new();
     let ec = erasure_coding();
     let history = history_segment(&kzg, &ec);
     let pk = PublicKey::default();
-    println!("pieces in sector: {p}; threads: {}", std::thread::available_parallelism().unwrap());
+    println!(
+        "pieces in sector: {p}; threads: {}",
+        std::thread::available_parallelism().unwrap()
+    );
     let mut sector = Vec::new();
     let mut plotted = None;
     for generators in [1usize, 4] {
         let t = Instant::now();
         let (ps, s) = plot(&kzg, &ec, &history, &pk, p, generators);
         let el = t.elapsed();
-        println!("plot_sector, {generators} table generator(s): {el:.2?} ({:.3} s per record)", el.as_secs_f64() / f64::from(p));
+        println!(
+            "plot_sector, {generators} table generator(s): {el:.2?} ({:.3} s per record)",
+            el.as_secs_f64() / f64::from(p)
+        );
         sector = s;
         plotted = Some(ps);
     }
@@ -39,7 +48,8 @@ fn main() {
         object: [0; 32],
         owner_refund: [0; 32],
     };
-    let (_segment, pieces) = build_from_bytes(&kzg, &ec, &random_bytes(SEGMENT_SOURCE_BYTES, 9), meta).unwrap();
+    let (_segment, pieces) =
+        build_from_bytes(&kzg, &ec, &random_bytes(SEGMENT_SOURCE_BYTES, 9), meta).unwrap();
     let mut generator = PosTable::generator();
     for pct in [10u16, 25, 50, 100] {
         let k = p * pct / 100;
@@ -54,11 +64,25 @@ fn main() {
             .collect();
         let mut out = Vec::new();
         let t = Instant::now();
-        let (_m, stats) = replace_records::<PosTable>(&sector, &plotted.sector_metadata, &plotted.sector_id, p - k, &replacements, &mut generator, &ec, &mut out).unwrap();
+        let (_m, stats) = replace_records::<PosTable>(
+            &sector,
+            &plotted.sector_metadata,
+            &plotted.sector_id,
+            p - k,
+            &replacements,
+            &mut generator,
+            &ec,
+            &mut out,
+        )
+        .unwrap();
         let el = t.elapsed();
         println!(
             "replace {pct:>3}% ({k} records): total {el:.2?}; extract {:.2?}, encode {:.2?} ({:.3} s per record), rewrite {:.2?}, {} MiB written",
-            stats.extract_time, stats.encode_time, stats.encode_time.as_secs_f64() / f64::from(k.max(1)), stats.write_time, stats.bytes_written >> 20
+            stats.extract_time,
+            stats.encode_time,
+            stats.encode_time.as_secs_f64() / f64::from(k.max(1)),
+            stats.write_time,
+            stats.bytes_written >> 20
         );
     }
 }

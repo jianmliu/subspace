@@ -159,7 +159,9 @@ fn replace_data_slots_then_read_prove_verify() {
         for result in results {
             // PoC-2: the prover derives each data slot's seed from its record metadata and asks
             // for the slot's witness at the stored version
-            let witness_provider = |_: &SectorId, _: PieceOffset, version: u32| (version == 1).then(|| witness.clone());
+            let witness_provider = |_: &SectorId, _: PieceOffset, version: u32| {
+                (version == 1).then(|| witness.clone())
+            };
             let solutions = result
                 .solution_candidates
                 .into_solutions_with_data_slots::<_, PosTable, _, _>(
@@ -186,8 +188,7 @@ fn replace_data_slots_then_read_prove_verify() {
                     piece_check_params: None,
                 };
                 // No seed passed: the verifier derives it from the witness's version, if any
-                verify_solution::<PosTable, _>(&solution, slot, &verify_params, &kzg)
-                    .unwrap();
+                verify_solution::<PosTable, _>(&solution, slot, &verify_params, &kzg).unwrap();
 
                 // PoC-2: with the full piece check, the slot kind follows from the offset against
                 // `H`, whatever the solution claims (AIP-3 Section 5)
@@ -215,12 +216,10 @@ fn replace_data_slots_then_read_prove_verify() {
                     // Without data slots (`H = M`) a history solution passes the full check. The
                     // fixture plots history pieces over all `M` offsets; drawing them over `H`
                     // once the split is on is stage B.
-                    verify_solution::<PosTable, _>(&solution, slot, &full_params(P), &kzg)
-                        .unwrap();
+                    verify_solution::<PosTable, _>(&solution, slot, &full_params(P), &kzg).unwrap();
                 } else {
                     // With its witness, the seed comes from the witness's version (no seed passed)
-                    verify_solution::<PosTable, _>(&solution, slot, &verify_params, &kzg)
-                        .unwrap();
+                    verify_solution::<PosTable, _>(&solution, slot, &verify_params, &kzg).unwrap();
                     // Without the resolved data-slot chain state, the full check rejects rather
                     // than accepts unchecked (poc2_a_verify passes that state)
                     assert_eq!(
@@ -232,7 +231,12 @@ fn replace_data_slots_then_read_prove_verify() {
                     // A data-slot proof of space does not verify under today's per-offset seed
                     // (no witness), nor under the seed of another version (witness says 2)
                     assert!(matches!(
-                        verify_solution::<PosTable, _>(&without_witness, slot, &verify_params, &kzg),
+                        verify_solution::<PosTable, _>(
+                            &without_witness,
+                            slot,
+                            &verify_params,
+                            &kzg
+                        ),
                         Err(VerificationError::InvalidProofOfSpace)
                     ));
                     let mut other_version = solution.clone();
@@ -246,27 +250,54 @@ fn replace_data_slots_then_read_prove_verify() {
                     let index = plotted.piece_indexes[usize::from(o)];
                     assert!(is_record_commitment_hash_valid(
                         &kzg,
-                        &Scalar::try_from(blake3_254_hash_to_scalar(solution.record_commitment.as_ref())).unwrap(),
+                        &Scalar::try_from(blake3_254_hash_to_scalar(
+                            solution.record_commitment.as_ref()
+                        ))
+                        .unwrap(),
                         &history.segment_header.segment_commitment(),
                         &solution.record_witness,
                         index.position(),
                     ));
                     // A history-slot piece is not accepted as a data-slot piece
                     assert_eq!(
-                        verify_data_slot_piece(&kzg, &sector_id, solution.piece_offset, &solution.record_commitment, &solution.record_witness, &witness, &params),
+                        verify_data_slot_piece(
+                            &kzg,
+                            &sector_id,
+                            solution.piece_offset,
+                            &solution.record_commitment,
+                            &solution.record_witness,
+                            &witness,
+                            &params
+                        ),
                         Err(DataSlotError::NotADataSlot)
                     );
                     history_ok += 1;
                 } else {
                     assert_eq!(
-                        verify_data_slot_piece(&kzg, &sector_id, solution.piece_offset, &solution.record_commitment, &solution.record_witness, &witness, &params),
+                        verify_data_slot_piece(
+                            &kzg,
+                            &sector_id,
+                            solution.piece_offset,
+                            &solution.record_commitment,
+                            &solution.record_witness,
+                            &witness,
+                            &params
+                        ),
                         Ok(())
                     );
                     // The same solution with a version the chain does not know is rejected
                     let mut stale = witness.clone();
                     stale.version = 0;
                     assert_eq!(
-                        verify_data_slot_piece(&kzg, &sector_id, solution.piece_offset, &solution.record_commitment, &solution.record_witness, &stale, &params),
+                        verify_data_slot_piece(
+                            &kzg,
+                            &sector_id,
+                            solution.piece_offset,
+                            &solution.record_commitment,
+                            &solution.record_witness,
+                            &stale,
+                            &params
+                        ),
                         Err(DataSlotError::UnknownVersion)
                     );
                     data_ok += 1;
