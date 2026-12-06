@@ -47,10 +47,10 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 		//  Measured:  `0`
 		//  Estimated: `1489 + x * (2475 ±0)`
 		// Minimum execution time: 7_000_000 picoseconds.
-		Weight::from_parts(3_684_041, 0)
+		Weight::from_parts(3_825_607, 0)
 			.saturating_add(Weight::from_parts(0, 1489))
-			// Standard Error: 589
-			.saturating_add(Weight::from_parts(4_479_762, 0).saturating_mul(x.into()))
+			// Standard Error: 748
+			.saturating_add(Weight::from_parts(4_513_341, 0).saturating_mul(x.into()))
 			.saturating_add(T::DbWeight::get().reads(2))
 			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(x.into())))
 			.saturating_add(T::DbWeight::get().writes(3))
@@ -81,8 +81,8 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `0`
 		//  Estimated: `1485`
-		// Minimum execution time: 5_000_000 picoseconds.
-		Weight::from_parts(6_000_000, 0)
+		// Minimum execution time: 6_000_000 picoseconds.
+		Weight::from_parts(7_000_000, 0)
 			.saturating_add(Weight::from_parts(0, 1485))
 			.saturating_add(T::DbWeight::get().reads(2))
 			.saturating_add(T::DbWeight::get().writes(2))
@@ -130,8 +130,8 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `91`
 		//  Estimated: `3556`
-		// Minimum execution time: 61_149_000_000 picoseconds.
-		Weight::from_parts(61_644_000_000, 0)
+		// Minimum execution time: 61_196_000_000 picoseconds.
+		Weight::from_parts(61_595_000_000, 0)
 			.saturating_add(Weight::from_parts(0, 3556))
 			.saturating_add(T::DbWeight::get().reads(1))
 			.saturating_add(T::DbWeight::get().writes(1))
@@ -148,19 +148,21 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 	/// Proof: `Subspace::TicketsInBlock` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::SegmentTickets` (r:1 w:1)
 	/// Proof: `Subspace::SegmentTickets` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `Subspace::SegmentTicketPositions` (r:1 w:1)
+	/// Proof: `Subspace::SegmentTicketPositions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::TicketTestQueueBounds` (r:1 w:1)
 	/// Proof: `Subspace::TicketTestQueueBounds` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::TicketTestQueue` (r:0 w:1)
 	/// Proof: `Subspace::TicketTestQueue` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn ticket() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1255`
-		//  Estimated: `4720`
-		// Minimum execution time: 16_000_000 picoseconds.
-		Weight::from_parts(19_000_000, 0)
-			.saturating_add(Weight::from_parts(0, 4720))
-			.saturating_add(T::DbWeight::get().reads(7))
-			.saturating_add(T::DbWeight::get().writes(6))
+		//  Measured:  `1332`
+		//  Estimated: `4797`
+		// Minimum execution time: 19_000_000 picoseconds.
+		Weight::from_parts(22_000_000, 0)
+			.saturating_add(Weight::from_parts(0, 4797))
+			.saturating_add(T::DbWeight::get().reads(8))
+			.saturating_add(T::DbWeight::get().writes(7))
 	}
 	/// Storage: `Subspace::CurrentLiveSetVersion` (r:1 w:1)
 	/// Proof: `Subspace::CurrentLiveSetVersion` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
@@ -172,34 +174,34 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 	/// Proof: `Subspace::LiveTreeNodeItems` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::LiveTreeLeafItems` (r:128 w:128)
 	/// Proof: `Subspace::LiveTreeLeafItems` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Subspace::DataSegments` (r:4096 w:4096)
+	/// Storage: `Subspace::DataSegments` (r:1024 w:1024)
 	/// Proof: `Subspace::DataSegments` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Subspace::BlobTickets` (r:4096 w:4096)
+	/// Storage: `Subspace::BlobTickets` (r:1024 w:1024)
 	/// Proof: `Subspace::BlobTickets` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::LiveTreeRetired` (r:0 w:1553)
 	/// Proof: `Subspace::LiveTreeRetired` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::LiveSetVersions` (r:0 w:1)
 	/// Proof: `Subspace::LiveSetVersions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// The range of component `l` is `[16, 128]`.
-	/// The range of component `e` is `[0, 4096]`.
+	/// The range of component `e` is `[0, 1024]`.
 	fn advance_live_set_version(l: u32, e: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `52594 + e * (204 ±0) + l * (394 ±0)`
-		//  Estimated: `50718 + e * (2680 ±0) + l * (27947 ±12)`
-		// Minimum execution time: 9_694_000_000 picoseconds.
-		Weight::from_parts(9_718_000_000, 0)
-			.saturating_add(Weight::from_parts(0, 50718))
-			// Standard Error: 2_016_522
-			.saturating_add(Weight::from_parts(16_491_009, 0).saturating_mul(l.into()))
-			// Standard Error: 63_992
-			.saturating_add(Weight::from_parts(7_212_240, 0).saturating_mul(e.into()))
+		//  Measured:  `52293 + e * (204 ±0) + l * (390 ±0)`
+		//  Estimated: `50331 + e * (2683 ±1) + l * (27947 ±14)`
+		// Minimum execution time: 8_385_000_000 picoseconds.
+		Weight::from_parts(8_455_000_000, 0)
+			.saturating_add(Weight::from_parts(0, 50331))
+			// Standard Error: 1_524_278
+			.saturating_add(Weight::from_parts(30_734_932, 0).saturating_mul(l.into()))
+			// Standard Error: 193_505
+			.saturating_add(Weight::from_parts(2_398_172, 0).saturating_mul(e.into()))
 			.saturating_add(T::DbWeight::get().reads(4))
 			.saturating_add(T::DbWeight::get().reads((12_u64).saturating_mul(l.into())))
 			.saturating_add(T::DbWeight::get().reads((2_u64).saturating_mul(e.into())))
 			.saturating_add(T::DbWeight::get().writes(7))
 			.saturating_add(T::DbWeight::get().writes((24_u64).saturating_mul(l.into())))
 			.saturating_add(T::DbWeight::get().writes((2_u64).saturating_mul(e.into())))
-			.saturating_add(Weight::from_parts(0, 2680).saturating_mul(e.into()))
+			.saturating_add(Weight::from_parts(0, 2683).saturating_mul(e.into()))
 			.saturating_add(Weight::from_parts(0, 27947).saturating_mul(l.into()))
 	}
 	/// Storage: `Subspace::LiveSetChanges` (r:1 w:1)
@@ -212,32 +214,32 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 	/// Proof: `Subspace::LiveTreeNodeItems` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::LiveTreeLeafItems` (r:512 w:512)
 	/// Proof: `Subspace::LiveTreeLeafItems` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Subspace::DataSegments` (r:4096 w:4096)
+	/// Storage: `Subspace::DataSegments` (r:1024 w:1024)
 	/// Proof: `Subspace::DataSegments` (`max_values`: None, `max_size`: None, mode: `Measured`)
-	/// Storage: `Subspace::BlobTickets` (r:4096 w:4096)
+	/// Storage: `Subspace::BlobTickets` (r:1024 w:1024)
 	/// Proof: `Subspace::BlobTickets` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::LiveTreeRetired` (r:0 w:5905)
 	/// Proof: `Subspace::LiveTreeRetired` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// The range of component `l` is `[16, 512]`.
-	/// The range of component `e` is `[0, 4096]`.
+	/// The range of component `e` is `[0, 1024]`.
 	fn process_live_set_changes(l: u32, e: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `154596 + e * (203 ±0) + l * (407 ±0)`
-		//  Estimated: `127990 + e * (2683 ±2) + l * (26497 ±17)`
-		// Minimum execution time: 33_483_000_000 picoseconds.
-		Weight::from_parts(33_861_000_000, 0)
-			.saturating_add(Weight::from_parts(0, 127990))
-			// Standard Error: 1_684_952
-			.saturating_add(Weight::from_parts(32_485_487, 0).saturating_mul(l.into()))
-			// Standard Error: 211_357
-			.saturating_add(Weight::from_parts(3_065_073, 0).saturating_mul(e.into()))
+		//  Measured:  `157185 + e * (201 ±0) + l * (407 ±0)`
+		//  Estimated: `129622 + e * (2693 ±8) + l * (26497 ±17)`
+		// Minimum execution time: 8_118_000_000 picoseconds.
+		Weight::from_parts(8_187_000_000, 0)
+			.saturating_add(Weight::from_parts(0, 129622))
+			// Standard Error: 483_821
+			.saturating_add(Weight::from_parts(65_836_562, 0).saturating_mul(l.into()))
+			// Standard Error: 242_783
+			.saturating_add(Weight::from_parts(2_168_154, 0).saturating_mul(e.into()))
 			.saturating_add(T::DbWeight::get().reads(4))
 			.saturating_add(T::DbWeight::get().reads((12_u64).saturating_mul(l.into())))
 			.saturating_add(T::DbWeight::get().reads((2_u64).saturating_mul(e.into())))
 			.saturating_add(T::DbWeight::get().writes(4))
 			.saturating_add(T::DbWeight::get().writes((23_u64).saturating_mul(l.into())))
 			.saturating_add(T::DbWeight::get().writes((2_u64).saturating_mul(e.into())))
-			.saturating_add(Weight::from_parts(0, 2683).saturating_mul(e.into()))
+			.saturating_add(Weight::from_parts(0, 2693).saturating_mul(e.into()))
 			.saturating_add(Weight::from_parts(0, 26497).saturating_mul(l.into()))
 	}
 	/// The range of component `n` is `[0, 1024]`.
@@ -246,10 +248,10 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 		//  Measured:  `0`
 		//  Estimated: `0`
 		// Minimum execution time: 0_000 picoseconds.
-		Weight::from_parts(943_939, 0)
+		Weight::from_parts(0, 0)
 			.saturating_add(Weight::from_parts(0, 0))
-			// Standard Error: 1_167
-			.saturating_add(Weight::from_parts(6_202_685, 0).saturating_mul(n.into()))
+			// Standard Error: 190
+			.saturating_add(Weight::from_parts(6_169_634, 0).saturating_mul(n.into()))
 	}
 	/// Storage: `Subspace::LiveTreePruneCursor` (r:1 w:1)
 	/// Proof: `Subspace::LiveTreePruneCursor` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
@@ -265,8 +267,8 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 		// Minimum execution time: 4_000_000 picoseconds.
 		Weight::from_parts(5_000_000, 0)
 			.saturating_add(Weight::from_parts(0, 3433))
-			// Standard Error: 1_117
-			.saturating_add(Weight::from_parts(2_862_167, 0).saturating_mul(d.into()))
+			// Standard Error: 1_121
+			.saturating_add(Weight::from_parts(2_856_527, 0).saturating_mul(d.into()))
 			.saturating_add(T::DbWeight::get().reads(2))
 			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(d.into())))
 			.saturating_add(T::DbWeight::get().writes(1))
@@ -298,13 +300,13 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 	/// The range of component `s` is `[1, 4096]`.
 	fn test_blob(s: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `2929 + s * (80 ±0)`
-		//  Estimated: `62964 + s * (2555 ±0)`
+		//  Measured:  `2933 + s * (80 ±0)`
+		//  Estimated: `62968 + s * (2555 ±0)`
 		// Minimum execution time: 60_000_000 picoseconds.
-		Weight::from_parts(6_049_270, 0)
-			.saturating_add(Weight::from_parts(0, 62964))
-			// Standard Error: 2_675
-			.saturating_add(Weight::from_parts(1_843_630, 0).saturating_mul(s.into()))
+		Weight::from_parts(9_288_766, 0)
+			.saturating_add(Weight::from_parts(0, 62968))
+			// Standard Error: 2_860
+			.saturating_add(Weight::from_parts(1_842_463, 0).saturating_mul(s.into()))
 			.saturating_add(T::DbWeight::get().reads(47))
 			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(s.into())))
 			.saturating_add(T::DbWeight::get().writes(3))
@@ -316,10 +318,10 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 		//  Measured:  `0`
 		//  Estimated: `0`
 		// Minimum execution time: 2_000_000 picoseconds.
-		Weight::from_parts(3_239_632, 0)
+		Weight::from_parts(2_632_718, 0)
 			.saturating_add(Weight::from_parts(0, 0))
-			// Standard Error: 14
-			.saturating_add(Weight::from_parts(196_279, 0).saturating_mul(t.into()))
+			// Standard Error: 11
+			.saturating_add(Weight::from_parts(196_121, 0).saturating_mul(t.into()))
 	}
 	/// Storage: `Subspace::TicketTestQueueBounds` (r:1 w:1)
 	/// Proof: `Subspace::TicketTestQueueBounds` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
@@ -337,11 +339,11 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 	/// Proof: `Subspace::SegmentTickets` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn run_blob_tests_at_budget() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `114427`
-		//  Estimated: `345592`
-		// Minimum execution time: 150_287_000_000 picoseconds.
-		Weight::from_parts(151_091_000_000, 0)
-			.saturating_add(Weight::from_parts(0, 345592))
+		//  Measured:  `114431`
+		//  Estimated: `345596`
+		// Minimum execution time: 149_461_000_000 picoseconds.
+		Weight::from_parts(150_795_000_000, 0)
+			.saturating_add(Weight::from_parts(0, 345596))
 			.saturating_add(T::DbWeight::get().reads(467))
 			.saturating_add(T::DbWeight::get().writes(94))
 	}
@@ -357,20 +359,22 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 	/// Proof: `Subspace::BlobTickets` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::SegmentTickets` (r:0 w:256)
 	/// Proof: `Subspace::SegmentTickets` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `Subspace::SegmentTicketPositions` (r:0 w:256)
+	/// Proof: `Subspace::SegmentTicketPositions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// The range of component `s` is `[1, 256]`.
 	fn process_promotions(s: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1409 + s * (108 ±0)`
-		//  Estimated: `4875 + s * (2584 ±0)`
-		// Minimum execution time: 18_000_000 picoseconds.
-		Weight::from_parts(3_614_487, 0)
-			.saturating_add(Weight::from_parts(0, 4875))
-			// Standard Error: 2_563
-			.saturating_add(Weight::from_parts(8_224_603, 0).saturating_mul(s.into()))
+		//  Measured:  `1450 + s * (108 ±0)`
+		//  Estimated: `4916 + s * (2584 ±0)`
+		// Minimum execution time: 19_000_000 picoseconds.
+		Weight::from_parts(21_000_000, 0)
+			.saturating_add(Weight::from_parts(0, 4916))
+			// Standard Error: 2_296
+			.saturating_add(Weight::from_parts(9_091_151, 0).saturating_mul(s.into()))
 			.saturating_add(T::DbWeight::get().reads(4))
 			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(s.into())))
 			.saturating_add(T::DbWeight::get().writes(3))
-			.saturating_add(T::DbWeight::get().writes((2_u64).saturating_mul(s.into())))
+			.saturating_add(T::DbWeight::get().writes((3_u64).saturating_mul(s.into())))
 			.saturating_add(Weight::from_parts(0, 2584).saturating_mul(s.into()))
 	}
 	/// Storage: `Subspace::TicketIdsPrunedTo` (r:1 w:1)
@@ -385,8 +389,8 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 		// Minimum execution time: 2_000_000 picoseconds.
 		Weight::from_parts(2_000_000, 0)
 			.saturating_add(Weight::from_parts(0, 1084))
-			// Standard Error: 253
-			.saturating_add(Weight::from_parts(512_205, 0).saturating_mul(d.into()))
+			// Standard Error: 246
+			.saturating_add(Weight::from_parts(511_776, 0).saturating_mul(d.into()))
 			.saturating_add(T::DbWeight::get().reads(1))
 			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(d.into())))
 			.saturating_add(T::DbWeight::get().writes(1))
@@ -439,19 +443,21 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 	/// Proof: `Subspace::BlobTickets` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::SegmentTickets` (r:1 w:1)
 	/// Proof: `Subspace::SegmentTickets` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `Subspace::SegmentTicketPositions` (r:1 w:1)
+	/// Proof: `Subspace::SegmentTicketPositions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::TicketTestQueueBounds` (r:1 w:1)
 	/// Proof: `Subspace::TicketTestQueueBounds` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::TicketTestQueue` (r:0 w:1)
 	/// Proof: `Subspace::TicketTestQueue` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn note_data_slot_solution() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1360`
-		//  Estimated: `61750`
-		// Minimum execution time: 46_000_000 picoseconds.
-		Weight::from_parts(52_000_000, 0)
-			.saturating_add(Weight::from_parts(0, 61750))
-			.saturating_add(T::DbWeight::get().reads(35))
-			.saturating_add(T::DbWeight::get().writes(31))
+		//  Measured:  `1437`
+		//  Estimated: `61827`
+		// Minimum execution time: 48_000_000 picoseconds.
+		Weight::from_parts(54_000_000, 0)
+			.saturating_add(Weight::from_parts(0, 61827))
+			.saturating_add(T::DbWeight::get().reads(36))
+			.saturating_add(T::DbWeight::get().writes(32))
 	}
 	/// Storage: `Subspace::CounterForSegmentCommitment` (r:1 w:0)
 	/// Proof: `Subspace::CounterForSegmentCommitment` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
@@ -473,10 +479,10 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 		//  Measured:  `4018 + v * (257 ±0)`
 		//  Estimated: `5504 + v * (257 ±0)`
 		// Minimum execution time: 8_000_000 picoseconds.
-		Weight::from_parts(11_652_878, 0)
+		Weight::from_parts(12_294_400, 0)
 			.saturating_add(Weight::from_parts(0, 5504))
-			// Standard Error: 110
-			.saturating_add(Weight::from_parts(423_025, 0).saturating_mul(v.into()))
+			// Standard Error: 103
+			.saturating_add(Weight::from_parts(418_724, 0).saturating_mul(v.into()))
 			.saturating_add(T::DbWeight::get().reads(7))
 			.saturating_add(T::DbWeight::get().writes(3))
 			.saturating_add(Weight::from_parts(0, 257).saturating_mul(v.into()))
@@ -489,6 +495,8 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 	/// Proof: `Subspace::SegmentTickets` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::DataSegments` (r:0 w:4096)
 	/// Proof: `Subspace::DataSegments` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `Subspace::SegmentTicketPositions` (r:0 w:4096)
+	/// Proof: `Subspace::SegmentTicketPositions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::BlobTickets` (r:0 w:1)
 	/// Proof: `Subspace::BlobTickets` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// The range of component `s` is `[1, 4096]`.
@@ -496,14 +504,14 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `101 + s * (49 ±0)`
 		//  Estimated: `3565 + s * (49 ±0)`
-		// Minimum execution time: 16_000_000 picoseconds.
-		Weight::from_parts(18_000_000, 0)
+		// Minimum execution time: 18_000_000 picoseconds.
+		Weight::from_parts(19_000_000, 0)
 			.saturating_add(Weight::from_parts(0, 3565))
-			// Standard Error: 3_783
-			.saturating_add(Weight::from_parts(5_173_487, 0).saturating_mul(s.into()))
+			// Standard Error: 4_799
+			.saturating_add(Weight::from_parts(6_289_318, 0).saturating_mul(s.into()))
 			.saturating_add(T::DbWeight::get().reads(2))
 			.saturating_add(T::DbWeight::get().writes(3))
-			.saturating_add(T::DbWeight::get().writes((2_u64).saturating_mul(s.into())))
+			.saturating_add(T::DbWeight::get().writes((3_u64).saturating_mul(s.into())))
 			.saturating_add(Weight::from_parts(0, 49).saturating_mul(s.into()))
 	}
 	/// Storage: `Subspace::Blobs` (r:1 w:0)
@@ -526,8 +534,8 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 		// Minimum execution time: 16_000_000 picoseconds.
 		Weight::from_parts(16_000_000, 0)
 			.saturating_add(Weight::from_parts(0, 4028))
-			// Standard Error: 22_192
-			.saturating_add(Weight::from_parts(11_423_861, 0).saturating_mul(s.into()))
+			// Standard Error: 21_885
+			.saturating_add(Weight::from_parts(11_517_325, 0).saturating_mul(s.into()))
 			.saturating_add(T::DbWeight::get().reads(4))
 			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(s.into())))
 			.saturating_add(T::DbWeight::get().writes(3))
@@ -542,6 +550,8 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 	/// Proof: `Subspace::HardExpiryQueueBounds` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::SegmentTickets` (r:0 w:4096)
 	/// Proof: `Subspace::SegmentTickets` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `Subspace::SegmentTicketPositions` (r:0 w:4096)
+	/// Proof: `Subspace::SegmentTicketPositions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::HardExpiryQueue` (r:0 w:4096)
 	/// Proof: `Subspace::HardExpiryQueue` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::BlobTickets` (r:0 w:1)
@@ -549,19 +559,21 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 	/// The range of component `s` is `[1, 4096]`.
 	fn release_blob(s: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `717 + s * (107 ±0)`
-		//  Estimated: `4065 + s * (2583 ±0)`
-		// Minimum execution time: 18_000_000 picoseconds.
-		Weight::from_parts(18_000_000, 0)
-			.saturating_add(Weight::from_parts(0, 4065))
-			// Standard Error: 16_878
-			.saturating_add(Weight::from_parts(8_648_406, 0).saturating_mul(s.into()))
+		//  Measured:  `754 + s * (107 ±0)`
+		//  Estimated: `4102 + s * (2583 ±0)`
+		// Minimum execution time: 19_000_000 picoseconds.
+		Weight::from_parts(20_000_000, 0)
+			.saturating_add(Weight::from_parts(0, 4102))
+			// Standard Error: 18_933
+			.saturating_add(Weight::from_parts(9_815_638, 0).saturating_mul(s.into()))
 			.saturating_add(T::DbWeight::get().reads(2))
 			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(s.into())))
 			.saturating_add(T::DbWeight::get().writes(3))
-			.saturating_add(T::DbWeight::get().writes((3_u64).saturating_mul(s.into())))
+			.saturating_add(T::DbWeight::get().writes((4_u64).saturating_mul(s.into())))
 			.saturating_add(Weight::from_parts(0, 2583).saturating_mul(s.into()))
 	}
+	/// Storage: `Subspace::SoftReleaseInProgress` (r:1 w:0)
+	/// Proof: `Subspace::SoftReleaseInProgress` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::SoftExpiryCursor` (r:1 w:1)
 	/// Proof: `Subspace::SoftExpiryCursor` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::SoftExpiryCount` (r:8 w:1)
@@ -576,6 +588,8 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 	/// Proof: `Subspace::HardExpiryQueueBounds` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::SegmentTickets` (r:0 w:4096)
 	/// Proof: `Subspace::SegmentTickets` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `Subspace::SegmentTicketPositions` (r:0 w:4096)
+	/// Proof: `Subspace::SegmentTicketPositions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::HardExpiryQueue` (r:0 w:4096)
 	/// Proof: `Subspace::HardExpiryQueue` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::BlobTickets` (r:0 w:1)
@@ -583,19 +597,21 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 	/// The range of component `s` is `[1, 4096]`.
 	fn process_soft_expiry(s: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `793 + s * (107 ±0)`
-		//  Estimated: `21466 + s * (2583 ±0)`
+		//  Measured:  `893 + s * (107 ±0)`
+		//  Estimated: `21566 + s * (2583 ±0)`
 		// Minimum execution time: 28_000_000 picoseconds.
-		Weight::from_parts(29_000_000, 0)
-			.saturating_add(Weight::from_parts(0, 21466))
-			// Standard Error: 17_492
-			.saturating_add(Weight::from_parts(8_042_482, 0).saturating_mul(s.into()))
-			.saturating_add(T::DbWeight::get().reads(12))
+		Weight::from_parts(30_000_000, 0)
+			.saturating_add(Weight::from_parts(0, 21566))
+			// Standard Error: 15_470
+			.saturating_add(Weight::from_parts(9_090_159, 0).saturating_mul(s.into()))
+			.saturating_add(T::DbWeight::get().reads(13))
 			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(s.into())))
 			.saturating_add(T::DbWeight::get().writes(6))
-			.saturating_add(T::DbWeight::get().writes((3_u64).saturating_mul(s.into())))
+			.saturating_add(T::DbWeight::get().writes((4_u64).saturating_mul(s.into())))
 			.saturating_add(Weight::from_parts(0, 2583).saturating_mul(s.into()))
 	}
+	/// Storage: `Subspace::SoftReleaseInProgress` (r:1 w:0)
+	/// Proof: `Subspace::SoftReleaseInProgress` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::SoftExpiryCursor` (r:1 w:1)
 	/// Proof: `Subspace::SoftExpiryCursor` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::SoftExpiryCount` (r:8 w:1)
@@ -610,6 +626,8 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 	/// Proof: `Subspace::HardExpiryQueueBounds` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::SegmentTickets` (r:0 w:1024)
 	/// Proof: `Subspace::SegmentTickets` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	/// Storage: `Subspace::SegmentTicketPositions` (r:0 w:1024)
+	/// Proof: `Subspace::SegmentTicketPositions` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::HardExpiryQueue` (r:0 w:1024)
 	/// Proof: `Subspace::HardExpiryQueue` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	/// Storage: `Subspace::BlobTickets` (r:0 w:64)
@@ -617,18 +635,18 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 	/// The range of component `b` is `[1, 64]`.
 	fn process_soft_expiry_blobs(b: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `55 + b * (2036 ±0)`
-		//  Estimated: `20853 + b * (41636 ±0)`
-		// Minimum execution time: 122_000_000 picoseconds.
-		Weight::from_parts(134_000_000, 0)
-			.saturating_add(Weight::from_parts(0, 20853))
-			// Standard Error: 121_239
-			.saturating_add(Weight::from_parts(129_483_664, 0).saturating_mul(b.into()))
-			.saturating_add(T::DbWeight::get().reads(10))
+		//  Measured:  `309 + b * (2042 ±0)`
+		//  Estimated: `21054 + b * (41643 ±0)`
+		// Minimum execution time: 140_000_000 picoseconds.
+		Weight::from_parts(145_000_000, 0)
+			.saturating_add(Weight::from_parts(0, 21054))
+			// Standard Error: 158_769
+			.saturating_add(Weight::from_parts(143_816_611, 0).saturating_mul(b.into()))
+			.saturating_add(T::DbWeight::get().reads(11))
 			.saturating_add(T::DbWeight::get().reads((18_u64).saturating_mul(b.into())))
 			.saturating_add(T::DbWeight::get().writes(3))
-			.saturating_add(T::DbWeight::get().writes((51_u64).saturating_mul(b.into())))
-			.saturating_add(Weight::from_parts(0, 41636).saturating_mul(b.into()))
+			.saturating_add(T::DbWeight::get().writes((67_u64).saturating_mul(b.into())))
+			.saturating_add(Weight::from_parts(0, 41643).saturating_mul(b.into()))
 	}
 	/// Storage: `Subspace::HardExpiryAllowance` (r:1 w:1)
 	/// Proof: `Subspace::HardExpiryAllowance` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
@@ -650,8 +668,8 @@ impl<T: frame_system::Config> pallet_subspace::WeightInfo for WeightInfo<T> {
 		// Minimum execution time: 10_000_000 picoseconds.
 		Weight::from_parts(11_000_000, 0)
 			.saturating_add(Weight::from_parts(0, 1676))
-			// Standard Error: 4_576
-			.saturating_add(Weight::from_parts(7_522_184, 0).saturating_mul(h.into()))
+			// Standard Error: 5_267
+			.saturating_add(Weight::from_parts(7_624_360, 0).saturating_mul(h.into()))
 			.saturating_add(T::DbWeight::get().reads(4))
 			.saturating_add(T::DbWeight::get().reads((2_u64).saturating_mul(h.into())))
 			.saturating_add(T::DbWeight::get().writes(4))

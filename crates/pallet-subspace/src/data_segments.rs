@@ -678,15 +678,13 @@ const SOFT_RELEASE_BLOB_READS_WRITES: (u64, u64) = (1, 1);
 
 /// Weight of soft-expiring one segment of an `AtHeight` release: its storage as counted
 /// ([`SOFT_EXPIRY_SEGMENT_READS_WRITES`] and its ticket counter and position bitmap deleted), or
-/// as measured (benchmark `process_soft_expiry`, per segment, which predates the bitmap: its
-/// deletion is added), whichever is more.
+/// as measured (benchmark `process_soft_expiry`, per segment), whichever is more.
 pub fn soft_expiry_segment_weight<T: Config>() -> Weight {
     let (r, w) = SOFT_EXPIRY_SEGMENT_READS_WRITES;
     let db = T::DbWeight::get();
     let measured =
         T::WeightInfo::process_soft_expiry(1).saturating_sub(T::WeightInfo::process_soft_expiry(0));
-    db.reads_writes(r, w + 2)
-        .max(measured.saturating_add(db.writes(1)))
+    db.reads_writes(r, w + 2).max(measured)
 }
 
 /// Weight of starting the release of a blob of `segments` data segments when its `AtHeight`
@@ -697,9 +695,11 @@ pub fn soft_expiry_segment_weight<T: Config>() -> Weight {
 pub fn soft_release_start_weight<T: Config>(segments: u32) -> Weight {
     let db = T::DbWeight::get();
     let segments = u64::from(segments);
+    // The benchmark's storage per segment: one read and four writes (with the ticket counter and
+    // the position bitmap deleted)
     let compute = T::WeightInfo::process_soft_expiry(1)
         .saturating_sub(T::WeightInfo::process_soft_expiry(0))
-        .saturating_sub(db.reads_writes(1, 3));
+        .saturating_sub(db.reads_writes(1, 4));
     db.reads_writes(2, 3)
         .saturating_add(compute.saturating_mul(segments))
 }

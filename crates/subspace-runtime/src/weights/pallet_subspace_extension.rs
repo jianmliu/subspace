@@ -65,7 +65,7 @@ impl<T: frame_system::Config> pallet_subspace::extensions::WeightInfo for Weight
 		// Proof Size summary in bytes:
 		//  Measured:  `243`
 		//  Estimated: `3708`
-		// Minimum execution time: 1_110_000_000 picoseconds.
+		// Minimum execution time: 1_114_000_000 picoseconds.
 		Weight::from_parts(1_203_000_000, 0)
 			.saturating_add(Weight::from_parts(0, 3708))
 			.saturating_add(T::DbWeight::get().reads(14))
@@ -101,7 +101,7 @@ impl<T: frame_system::Config> pallet_subspace::extensions::WeightInfo for Weight
 		// Proof Size summary in bytes:
 		//  Measured:  `377`
 		//  Estimated: `3842`
-		// Minimum execution time: 1_107_000_000 picoseconds.
+		// Minimum execution time: 1_115_000_000 picoseconds.
 		Weight::from_parts(1_205_000_000, 0)
 			.saturating_add(Weight::from_parts(0, 3842))
 			.saturating_add(T::DbWeight::get().reads(13))
@@ -131,11 +131,11 @@ impl<T: frame_system::Config> pallet_subspace::extensions::WeightInfo for Weight
 	/// Proof: `Subspace::CounterForSegmentCommitment` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	fn ticket() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1436`
-		//  Estimated: `4901`
-		// Minimum execution time: 1_100_000_000 picoseconds.
+		//  Measured:  `1440`
+		//  Estimated: `4905`
+		// Minimum execution time: 1_115_000_000 picoseconds.
 		Weight::from_parts(1_203_000_000, 0)
-			.saturating_add(Weight::from_parts(0, 4901))
+			.saturating_add(Weight::from_parts(0, 4905))
 			.saturating_add(T::DbWeight::get().reads(11))
 	}
 }

@@ -85,9 +85,9 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Measured:  `0`
 		//  Estimated: `0`
 		// Minimum execution time: 7_000_000 picoseconds.
-		Weight::from_parts(3_684_041, 0)
-			// Standard Error: 589
-			.saturating_add(Weight::from_parts(4_479_762, 0).saturating_mul(x.into()))
+		Weight::from_parts(3_825_607, 0)
+			// Standard Error: 748
+			.saturating_add(Weight::from_parts(4_513_341, 0).saturating_mul(x.into()))
 			.saturating_add(T::DbWeight::get().reads(2_u64))
 			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(x.into())))
 			.saturating_add(T::DbWeight::get().writes(3_u64))
@@ -106,8 +106,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `0`
 		//  Estimated: `0`
-		// Minimum execution time: 5_000_000 picoseconds.
-		Weight::from_parts(6_000_000, 0)
+		// Minimum execution time: 6_000_000 picoseconds.
+		Weight::from_parts(7_000_000, 0)
 			.saturating_add(T::DbWeight::get().reads(2_u64))
 			.saturating_add(T::DbWeight::get().writes(2_u64))
 	}
@@ -141,32 +141,32 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `91`
 		//  Estimated: `0`
-		// Minimum execution time: 61_149_000_000 picoseconds.
-		Weight::from_parts(61_644_000_000, 0)
+		// Minimum execution time: 61_196_000_000 picoseconds.
+		Weight::from_parts(61_595_000_000, 0)
 			.saturating_add(T::DbWeight::get().reads(1_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
 	fn ticket() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1255`
+		//  Measured:  `1332`
 		//  Estimated: `0`
-		// Minimum execution time: 16_000_000 picoseconds.
-		Weight::from_parts(19_000_000, 0)
-			.saturating_add(T::DbWeight::get().reads(7_u64))
-			.saturating_add(T::DbWeight::get().writes(6_u64))
+		// Minimum execution time: 19_000_000 picoseconds.
+		Weight::from_parts(22_000_000, 0)
+			.saturating_add(T::DbWeight::get().reads(8_u64))
+			.saturating_add(T::DbWeight::get().writes(7_u64))
 	}
+	/// The range of component `e` is `[0, 1024]`.
 	/// The range of component `l` is `[16, 128]`.
-	/// The range of component `e` is `[0, 4096]`.
 	fn advance_live_set_version(l: u32, e: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `52594 + e * (204 ±0) + l * (394 ±0)`
+		//  Measured:  `52293 + e * (204 ±0) + l * (390 ±0)`
 		//  Estimated: `0`
-		// Minimum execution time: 9_694_000_000 picoseconds.
-		Weight::from_parts(9_718_000_000, 0)
-			// Standard Error: 2_016_522
-			.saturating_add(Weight::from_parts(16_491_009, 0).saturating_mul(l.into()))
-			// Standard Error: 63_992
-			.saturating_add(Weight::from_parts(7_212_240, 0).saturating_mul(e.into()))
+		// Minimum execution time: 8_385_000_000 picoseconds.
+		Weight::from_parts(8_455_000_000, 0)
+			// Standard Error: 1_524_278
+			.saturating_add(Weight::from_parts(30_734_932, 0).saturating_mul(l.into()))
+			// Standard Error: 193_505
+			.saturating_add(Weight::from_parts(2_398_172, 0).saturating_mul(e.into()))
 			.saturating_add(T::DbWeight::get().reads(4_u64))
 			.saturating_add(T::DbWeight::get().reads((12_u64).saturating_mul(l.into())))
 			.saturating_add(T::DbWeight::get().reads((2_u64).saturating_mul(e.into())))
@@ -175,17 +175,17 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().writes((2_u64).saturating_mul(e.into())))
 	}
 	/// The range of component `l` is `[16, 512]`.
-	/// The range of component `e` is `[0, 4096]`.
+	/// The range of component `e` is `[0, 1024]`.
 	fn process_live_set_changes(l: u32, e: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `154596 + e * (203 ±0) + l * (407 ±0)`
+		//  Measured:  `157185 + e * (201 ±0) + l * (407 ±0)`
 		//  Estimated: `0`
-		// Minimum execution time: 33_483_000_000 picoseconds.
-		Weight::from_parts(33_861_000_000, 0)
-			// Standard Error: 1_684_952
-			.saturating_add(Weight::from_parts(32_485_487, 0).saturating_mul(l.into()))
-			// Standard Error: 211_357
-			.saturating_add(Weight::from_parts(3_065_073, 0).saturating_mul(e.into()))
+		// Minimum execution time: 8_118_000_000 picoseconds.
+		Weight::from_parts(8_187_000_000, 0)
+			// Standard Error: 483_821
+			.saturating_add(Weight::from_parts(65_836_562, 0).saturating_mul(l.into()))
+			// Standard Error: 242_783
+			.saturating_add(Weight::from_parts(2_168_154, 0).saturating_mul(e.into()))
 			.saturating_add(T::DbWeight::get().reads(4_u64))
 			.saturating_add(T::DbWeight::get().reads((12_u64).saturating_mul(l.into())))
 			.saturating_add(T::DbWeight::get().reads((2_u64).saturating_mul(e.into())))
@@ -199,9 +199,9 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Measured:  `0`
 		//  Estimated: `0`
 		// Minimum execution time: 0_000 picoseconds.
-		Weight::from_parts(943_939, 0)
-			// Standard Error: 1_167
-			.saturating_add(Weight::from_parts(6_202_685, 0).saturating_mul(n.into()))
+		Weight::from_parts(0, 0)
+			// Standard Error: 190
+			.saturating_add(Weight::from_parts(6_169_634, 0).saturating_mul(n.into()))
 	}
 	/// The range of component `d` is `[1, 512]`.
 	fn prune_live_set_trees(d: u32, ) -> Weight {
@@ -210,8 +210,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Estimated: `0`
 		// Minimum execution time: 4_000_000 picoseconds.
 		Weight::from_parts(5_000_000, 0)
-			// Standard Error: 1_117
-			.saturating_add(Weight::from_parts(2_862_167, 0).saturating_mul(d.into()))
+			// Standard Error: 1_121
+			.saturating_add(Weight::from_parts(2_856_527, 0).saturating_mul(d.into()))
 			.saturating_add(T::DbWeight::get().reads(2_u64))
 			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(d.into())))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
@@ -220,12 +220,12 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// The range of component `s` is `[1, 4096]`.
 	fn test_blob(s: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `2929 + s * (80 ±0)`
+		//  Measured:  `2933 + s * (80 ±0)`
 		//  Estimated: `0`
 		// Minimum execution time: 60_000_000 picoseconds.
-		Weight::from_parts(6_049_270, 0)
-			// Standard Error: 2_675
-			.saturating_add(Weight::from_parts(1_843_630, 0).saturating_mul(s.into()))
+		Weight::from_parts(9_288_766, 0)
+			// Standard Error: 2_860
+			.saturating_add(Weight::from_parts(1_842_463, 0).saturating_mul(s.into()))
 			.saturating_add(T::DbWeight::get().reads(47_u64))
 			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(s.into())))
 			.saturating_add(T::DbWeight::get().writes(3_u64))
@@ -236,32 +236,32 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Measured:  `0`
 		//  Estimated: `0`
 		// Minimum execution time: 2_000_000 picoseconds.
-		Weight::from_parts(3_239_632, 0)
-			// Standard Error: 14
-			.saturating_add(Weight::from_parts(196_279, 0).saturating_mul(t.into()))
+		Weight::from_parts(2_632_718, 0)
+			// Standard Error: 11
+			.saturating_add(Weight::from_parts(196_121, 0).saturating_mul(t.into()))
 	}
 	fn run_blob_tests_at_budget() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `114427`
+		//  Measured:  `114431`
 		//  Estimated: `0`
-		// Minimum execution time: 150_287_000_000 picoseconds.
-		Weight::from_parts(151_091_000_000, 0)
+		// Minimum execution time: 149_461_000_000 picoseconds.
+		Weight::from_parts(150_795_000_000, 0)
 			.saturating_add(T::DbWeight::get().reads(467_u64))
 			.saturating_add(T::DbWeight::get().writes(94_u64))
 	}
 	/// The range of component `s` is `[1, 256]`.
 	fn process_promotions(s: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1409 + s * (108 ±0)`
+		//  Measured:  `1450 + s * (108 ±0)`
 		//  Estimated: `0`
-		// Minimum execution time: 18_000_000 picoseconds.
-		Weight::from_parts(3_614_487, 0)
-			// Standard Error: 2_563
-			.saturating_add(Weight::from_parts(8_224_603, 0).saturating_mul(s.into()))
+		// Minimum execution time: 19_000_000 picoseconds.
+		Weight::from_parts(21_000_000, 0)
+			// Standard Error: 2_296
+			.saturating_add(Weight::from_parts(9_091_151, 0).saturating_mul(s.into()))
 			.saturating_add(T::DbWeight::get().reads(4_u64))
 			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(s.into())))
 			.saturating_add(T::DbWeight::get().writes(3_u64))
-			.saturating_add(T::DbWeight::get().writes((2_u64).saturating_mul(s.into())))
+			.saturating_add(T::DbWeight::get().writes((3_u64).saturating_mul(s.into())))
 	}
 	/// The range of component `d` is `[1, 256]`.
 	fn prune_ticket_ids(d: u32, ) -> Weight {
@@ -270,8 +270,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Estimated: `0`
 		// Minimum execution time: 2_000_000 picoseconds.
 		Weight::from_parts(2_000_000, 0)
-			// Standard Error: 253
-			.saturating_add(Weight::from_parts(512_205, 0).saturating_mul(d.into()))
+			// Standard Error: 246
+			.saturating_add(Weight::from_parts(511_776, 0).saturating_mul(d.into()))
 			.saturating_add(T::DbWeight::get().reads(1_u64))
 			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(d.into())))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
@@ -288,12 +288,12 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	}
 	fn note_data_slot_solution() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1360`
+		//  Measured:  `1437`
 		//  Estimated: `0`
-		// Minimum execution time: 46_000_000 picoseconds.
-		Weight::from_parts(52_000_000, 0)
-			.saturating_add(T::DbWeight::get().reads(35_u64))
-			.saturating_add(T::DbWeight::get().writes(31_u64))
+		// Minimum execution time: 48_000_000 picoseconds.
+		Weight::from_parts(54_000_000, 0)
+			.saturating_add(T::DbWeight::get().reads(36_u64))
+			.saturating_add(T::DbWeight::get().writes(32_u64))
 	}
 	/// The range of component `v` is `[0, 256]`.
 	fn plotting_rate_on_finalize(v: u32, ) -> Weight {
@@ -301,9 +301,9 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Measured:  `4018 + v * (257 ±0)`
 		//  Estimated: `0`
 		// Minimum execution time: 8_000_000 picoseconds.
-		Weight::from_parts(11_652_878, 0)
-			// Standard Error: 110
-			.saturating_add(Weight::from_parts(423_025, 0).saturating_mul(v.into()))
+		Weight::from_parts(12_294_400, 0)
+			// Standard Error: 103
+			.saturating_add(Weight::from_parts(418_724, 0).saturating_mul(v.into()))
 			.saturating_add(T::DbWeight::get().reads(7_u64))
 			.saturating_add(T::DbWeight::get().writes(3_u64))
 	}
@@ -312,13 +312,13 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `101 + s * (49 ±0)`
 		//  Estimated: `0`
-		// Minimum execution time: 16_000_000 picoseconds.
-		Weight::from_parts(18_000_000, 0)
-			// Standard Error: 3_783
-			.saturating_add(Weight::from_parts(5_173_487, 0).saturating_mul(s.into()))
+		// Minimum execution time: 18_000_000 picoseconds.
+		Weight::from_parts(19_000_000, 0)
+			// Standard Error: 4_799
+			.saturating_add(Weight::from_parts(6_289_318, 0).saturating_mul(s.into()))
 			.saturating_add(T::DbWeight::get().reads(2_u64))
 			.saturating_add(T::DbWeight::get().writes(3_u64))
-			.saturating_add(T::DbWeight::get().writes((2_u64).saturating_mul(s.into())))
+			.saturating_add(T::DbWeight::get().writes((3_u64).saturating_mul(s.into())))
 	}
 	/// The range of component `s` is `[1, 4096]`.
 	fn set_blob_live(s: u32, ) -> Weight {
@@ -327,8 +327,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Estimated: `0`
 		// Minimum execution time: 16_000_000 picoseconds.
 		Weight::from_parts(16_000_000, 0)
-			// Standard Error: 22_192
-			.saturating_add(Weight::from_parts(11_423_861, 0).saturating_mul(s.into()))
+			// Standard Error: 21_885
+			.saturating_add(Weight::from_parts(11_517_325, 0).saturating_mul(s.into()))
 			.saturating_add(T::DbWeight::get().reads(4_u64))
 			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(s.into())))
 			.saturating_add(T::DbWeight::get().writes(3_u64))
@@ -337,44 +337,44 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// The range of component `s` is `[1, 4096]`.
 	fn release_blob(s: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `717 + s * (107 ±0)`
+		//  Measured:  `754 + s * (107 ±0)`
 		//  Estimated: `0`
-		// Minimum execution time: 18_000_000 picoseconds.
-		Weight::from_parts(18_000_000, 0)
-			// Standard Error: 16_878
-			.saturating_add(Weight::from_parts(8_648_406, 0).saturating_mul(s.into()))
+		// Minimum execution time: 19_000_000 picoseconds.
+		Weight::from_parts(20_000_000, 0)
+			// Standard Error: 18_933
+			.saturating_add(Weight::from_parts(9_815_638, 0).saturating_mul(s.into()))
 			.saturating_add(T::DbWeight::get().reads(2_u64))
 			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(s.into())))
 			.saturating_add(T::DbWeight::get().writes(3_u64))
-			.saturating_add(T::DbWeight::get().writes((3_u64).saturating_mul(s.into())))
+			.saturating_add(T::DbWeight::get().writes((4_u64).saturating_mul(s.into())))
 	}
 	/// The range of component `s` is `[1, 4096]`.
 	fn process_soft_expiry(s: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `793 + s * (107 ±0)`
+		//  Measured:  `893 + s * (107 ±0)`
 		//  Estimated: `0`
 		// Minimum execution time: 28_000_000 picoseconds.
-		Weight::from_parts(29_000_000, 0)
-			// Standard Error: 17_492
-			.saturating_add(Weight::from_parts(8_042_482, 0).saturating_mul(s.into()))
-			.saturating_add(T::DbWeight::get().reads(12_u64))
+		Weight::from_parts(30_000_000, 0)
+			// Standard Error: 15_470
+			.saturating_add(Weight::from_parts(9_090_159, 0).saturating_mul(s.into()))
+			.saturating_add(T::DbWeight::get().reads(13_u64))
 			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(s.into())))
 			.saturating_add(T::DbWeight::get().writes(6_u64))
-			.saturating_add(T::DbWeight::get().writes((3_u64).saturating_mul(s.into())))
+			.saturating_add(T::DbWeight::get().writes((4_u64).saturating_mul(s.into())))
 	}
 	/// The range of component `b` is `[1, 64]`.
 	fn process_soft_expiry_blobs(b: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `55 + b * (2036 ±0)`
+		//  Measured:  `309 + b * (2042 ±0)`
 		//  Estimated: `0`
-		// Minimum execution time: 122_000_000 picoseconds.
-		Weight::from_parts(134_000_000, 0)
-			// Standard Error: 121_239
-			.saturating_add(Weight::from_parts(129_483_664, 0).saturating_mul(b.into()))
-			.saturating_add(T::DbWeight::get().reads(10_u64))
+		// Minimum execution time: 140_000_000 picoseconds.
+		Weight::from_parts(145_000_000, 0)
+			// Standard Error: 158_769
+			.saturating_add(Weight::from_parts(143_816_611, 0).saturating_mul(b.into()))
+			.saturating_add(T::DbWeight::get().reads(11_u64))
 			.saturating_add(T::DbWeight::get().reads((18_u64).saturating_mul(b.into())))
 			.saturating_add(T::DbWeight::get().writes(3_u64))
-			.saturating_add(T::DbWeight::get().writes((51_u64).saturating_mul(b.into())))
+			.saturating_add(T::DbWeight::get().writes((67_u64).saturating_mul(b.into())))
 	}
 	/// The range of component `h` is `[1, 1024]`.
 	fn process_hard_expiry_queue(h: u32, ) -> Weight {
@@ -383,8 +383,8 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Estimated: `0`
 		// Minimum execution time: 10_000_000 picoseconds.
 		Weight::from_parts(11_000_000, 0)
-			// Standard Error: 4_576
-			.saturating_add(Weight::from_parts(7_522_184, 0).saturating_mul(h.into()))
+			// Standard Error: 5_267
+			.saturating_add(Weight::from_parts(7_624_360, 0).saturating_mul(h.into()))
 			.saturating_add(T::DbWeight::get().reads(4_u64))
 			.saturating_add(T::DbWeight::get().reads((2_u64).saturating_mul(h.into())))
 			.saturating_add(T::DbWeight::get().writes(4_u64))
@@ -408,9 +408,9 @@ impl WeightInfo for () {
 		//  Measured:  `0`
 		//  Estimated: `0`
 		// Minimum execution time: 7_000_000 picoseconds.
-		Weight::from_parts(3_684_041, 0)
-			// Standard Error: 589
-			.saturating_add(Weight::from_parts(4_479_762, 0).saturating_mul(x.into()))
+		Weight::from_parts(3_825_607, 0)
+			// Standard Error: 748
+			.saturating_add(Weight::from_parts(4_513_341, 0).saturating_mul(x.into()))
 			.saturating_add(ParityDbWeight::get().reads(2_u64))
 			.saturating_add(ParityDbWeight::get().reads((1_u64).saturating_mul(x.into())))
 			.saturating_add(ParityDbWeight::get().writes(3_u64))
@@ -429,8 +429,8 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `0`
 		//  Estimated: `0`
-		// Minimum execution time: 5_000_000 picoseconds.
-		Weight::from_parts(6_000_000, 0)
+		// Minimum execution time: 6_000_000 picoseconds.
+		Weight::from_parts(7_000_000, 0)
 			.saturating_add(ParityDbWeight::get().reads(2_u64))
 			.saturating_add(ParityDbWeight::get().writes(2_u64))
 	}
@@ -464,32 +464,32 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `91`
 		//  Estimated: `0`
-		// Minimum execution time: 61_149_000_000 picoseconds.
-		Weight::from_parts(61_644_000_000, 0)
+		// Minimum execution time: 61_196_000_000 picoseconds.
+		Weight::from_parts(61_595_000_000, 0)
 			.saturating_add(ParityDbWeight::get().reads(1_u64))
 			.saturating_add(ParityDbWeight::get().writes(1_u64))
 	}
 	fn ticket() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1255`
+		//  Measured:  `1332`
 		//  Estimated: `0`
-		// Minimum execution time: 16_000_000 picoseconds.
-		Weight::from_parts(19_000_000, 0)
-			.saturating_add(ParityDbWeight::get().reads(7_u64))
-			.saturating_add(ParityDbWeight::get().writes(6_u64))
+		// Minimum execution time: 19_000_000 picoseconds.
+		Weight::from_parts(22_000_000, 0)
+			.saturating_add(ParityDbWeight::get().reads(8_u64))
+			.saturating_add(ParityDbWeight::get().writes(7_u64))
 	}
+	/// The range of component `e` is `[0, 1024]`.
 	/// The range of component `l` is `[16, 128]`.
-	/// The range of component `e` is `[0, 4096]`.
 	fn advance_live_set_version(l: u32, e: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `52594 + e * (204 ±0) + l * (394 ±0)`
+		//  Measured:  `52293 + e * (204 ±0) + l * (390 ±0)`
 		//  Estimated: `0`
-		// Minimum execution time: 9_694_000_000 picoseconds.
-		Weight::from_parts(9_718_000_000, 0)
-			// Standard Error: 2_016_522
-			.saturating_add(Weight::from_parts(16_491_009, 0).saturating_mul(l.into()))
-			// Standard Error: 63_992
-			.saturating_add(Weight::from_parts(7_212_240, 0).saturating_mul(e.into()))
+		// Minimum execution time: 8_385_000_000 picoseconds.
+		Weight::from_parts(8_455_000_000, 0)
+			// Standard Error: 1_524_278
+			.saturating_add(Weight::from_parts(30_734_932, 0).saturating_mul(l.into()))
+			// Standard Error: 193_505
+			.saturating_add(Weight::from_parts(2_398_172, 0).saturating_mul(e.into()))
 			.saturating_add(ParityDbWeight::get().reads(4_u64))
 			.saturating_add(ParityDbWeight::get().reads((12_u64).saturating_mul(l.into())))
 			.saturating_add(ParityDbWeight::get().reads((2_u64).saturating_mul(e.into())))
@@ -498,17 +498,17 @@ impl WeightInfo for () {
 			.saturating_add(ParityDbWeight::get().writes((2_u64).saturating_mul(e.into())))
 	}
 	/// The range of component `l` is `[16, 512]`.
-	/// The range of component `e` is `[0, 4096]`.
+	/// The range of component `e` is `[0, 1024]`.
 	fn process_live_set_changes(l: u32, e: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `154596 + e * (203 ±0) + l * (407 ±0)`
+		//  Measured:  `157185 + e * (201 ±0) + l * (407 ±0)`
 		//  Estimated: `0`
-		// Minimum execution time: 33_483_000_000 picoseconds.
-		Weight::from_parts(33_861_000_000, 0)
-			// Standard Error: 1_684_952
-			.saturating_add(Weight::from_parts(32_485_487, 0).saturating_mul(l.into()))
-			// Standard Error: 211_357
-			.saturating_add(Weight::from_parts(3_065_073, 0).saturating_mul(e.into()))
+		// Minimum execution time: 8_118_000_000 picoseconds.
+		Weight::from_parts(8_187_000_000, 0)
+			// Standard Error: 483_821
+			.saturating_add(Weight::from_parts(65_836_562, 0).saturating_mul(l.into()))
+			// Standard Error: 242_783
+			.saturating_add(Weight::from_parts(2_168_154, 0).saturating_mul(e.into()))
 			.saturating_add(ParityDbWeight::get().reads(4_u64))
 			.saturating_add(ParityDbWeight::get().reads((12_u64).saturating_mul(l.into())))
 			.saturating_add(ParityDbWeight::get().reads((2_u64).saturating_mul(e.into())))
@@ -522,9 +522,9 @@ impl WeightInfo for () {
 		//  Measured:  `0`
 		//  Estimated: `0`
 		// Minimum execution time: 0_000 picoseconds.
-		Weight::from_parts(943_939, 0)
-			// Standard Error: 1_167
-			.saturating_add(Weight::from_parts(6_202_685, 0).saturating_mul(n.into()))
+		Weight::from_parts(0, 0)
+			// Standard Error: 190
+			.saturating_add(Weight::from_parts(6_169_634, 0).saturating_mul(n.into()))
 	}
 	/// The range of component `d` is `[1, 512]`.
 	fn prune_live_set_trees(d: u32, ) -> Weight {
@@ -533,8 +533,8 @@ impl WeightInfo for () {
 		//  Estimated: `0`
 		// Minimum execution time: 4_000_000 picoseconds.
 		Weight::from_parts(5_000_000, 0)
-			// Standard Error: 1_117
-			.saturating_add(Weight::from_parts(2_862_167, 0).saturating_mul(d.into()))
+			// Standard Error: 1_121
+			.saturating_add(Weight::from_parts(2_856_527, 0).saturating_mul(d.into()))
 			.saturating_add(ParityDbWeight::get().reads(2_u64))
 			.saturating_add(ParityDbWeight::get().reads((1_u64).saturating_mul(d.into())))
 			.saturating_add(ParityDbWeight::get().writes(1_u64))
@@ -543,12 +543,12 @@ impl WeightInfo for () {
 	/// The range of component `s` is `[1, 4096]`.
 	fn test_blob(s: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `2929 + s * (80 ±0)`
+		//  Measured:  `2933 + s * (80 ±0)`
 		//  Estimated: `0`
 		// Minimum execution time: 60_000_000 picoseconds.
-		Weight::from_parts(6_049_270, 0)
-			// Standard Error: 2_675
-			.saturating_add(Weight::from_parts(1_843_630, 0).saturating_mul(s.into()))
+		Weight::from_parts(9_288_766, 0)
+			// Standard Error: 2_860
+			.saturating_add(Weight::from_parts(1_842_463, 0).saturating_mul(s.into()))
 			.saturating_add(ParityDbWeight::get().reads(47_u64))
 			.saturating_add(ParityDbWeight::get().reads((1_u64).saturating_mul(s.into())))
 			.saturating_add(ParityDbWeight::get().writes(3_u64))
@@ -559,32 +559,32 @@ impl WeightInfo for () {
 		//  Measured:  `0`
 		//  Estimated: `0`
 		// Minimum execution time: 2_000_000 picoseconds.
-		Weight::from_parts(3_239_632, 0)
-			// Standard Error: 14
-			.saturating_add(Weight::from_parts(196_279, 0).saturating_mul(t.into()))
+		Weight::from_parts(2_632_718, 0)
+			// Standard Error: 11
+			.saturating_add(Weight::from_parts(196_121, 0).saturating_mul(t.into()))
 	}
 	fn run_blob_tests_at_budget() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `114427`
+		//  Measured:  `114431`
 		//  Estimated: `0`
-		// Minimum execution time: 150_287_000_000 picoseconds.
-		Weight::from_parts(151_091_000_000, 0)
+		// Minimum execution time: 149_461_000_000 picoseconds.
+		Weight::from_parts(150_795_000_000, 0)
 			.saturating_add(ParityDbWeight::get().reads(467_u64))
 			.saturating_add(ParityDbWeight::get().writes(94_u64))
 	}
 	/// The range of component `s` is `[1, 256]`.
 	fn process_promotions(s: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1409 + s * (108 ±0)`
+		//  Measured:  `1450 + s * (108 ±0)`
 		//  Estimated: `0`
-		// Minimum execution time: 18_000_000 picoseconds.
-		Weight::from_parts(3_614_487, 0)
-			// Standard Error: 2_563
-			.saturating_add(Weight::from_parts(8_224_603, 0).saturating_mul(s.into()))
+		// Minimum execution time: 19_000_000 picoseconds.
+		Weight::from_parts(21_000_000, 0)
+			// Standard Error: 2_296
+			.saturating_add(Weight::from_parts(9_091_151, 0).saturating_mul(s.into()))
 			.saturating_add(ParityDbWeight::get().reads(4_u64))
 			.saturating_add(ParityDbWeight::get().reads((1_u64).saturating_mul(s.into())))
 			.saturating_add(ParityDbWeight::get().writes(3_u64))
-			.saturating_add(ParityDbWeight::get().writes((2_u64).saturating_mul(s.into())))
+			.saturating_add(ParityDbWeight::get().writes((3_u64).saturating_mul(s.into())))
 	}
 	/// The range of component `d` is `[1, 256]`.
 	fn prune_ticket_ids(d: u32, ) -> Weight {
@@ -593,8 +593,8 @@ impl WeightInfo for () {
 		//  Estimated: `0`
 		// Minimum execution time: 2_000_000 picoseconds.
 		Weight::from_parts(2_000_000, 0)
-			// Standard Error: 253
-			.saturating_add(Weight::from_parts(512_205, 0).saturating_mul(d.into()))
+			// Standard Error: 246
+			.saturating_add(Weight::from_parts(511_776, 0).saturating_mul(d.into()))
 			.saturating_add(ParityDbWeight::get().reads(1_u64))
 			.saturating_add(ParityDbWeight::get().reads((1_u64).saturating_mul(d.into())))
 			.saturating_add(ParityDbWeight::get().writes(1_u64))
@@ -611,12 +611,12 @@ impl WeightInfo for () {
 	}
 	fn note_data_slot_solution() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1360`
+		//  Measured:  `1437`
 		//  Estimated: `0`
-		// Minimum execution time: 46_000_000 picoseconds.
-		Weight::from_parts(52_000_000, 0)
-			.saturating_add(ParityDbWeight::get().reads(35_u64))
-			.saturating_add(ParityDbWeight::get().writes(31_u64))
+		// Minimum execution time: 48_000_000 picoseconds.
+		Weight::from_parts(54_000_000, 0)
+			.saturating_add(ParityDbWeight::get().reads(36_u64))
+			.saturating_add(ParityDbWeight::get().writes(32_u64))
 	}
 	/// The range of component `v` is `[0, 256]`.
 	fn plotting_rate_on_finalize(v: u32, ) -> Weight {
@@ -624,9 +624,9 @@ impl WeightInfo for () {
 		//  Measured:  `4018 + v * (257 ±0)`
 		//  Estimated: `0`
 		// Minimum execution time: 8_000_000 picoseconds.
-		Weight::from_parts(11_652_878, 0)
-			// Standard Error: 110
-			.saturating_add(Weight::from_parts(423_025, 0).saturating_mul(v.into()))
+		Weight::from_parts(12_294_400, 0)
+			// Standard Error: 103
+			.saturating_add(Weight::from_parts(418_724, 0).saturating_mul(v.into()))
 			.saturating_add(ParityDbWeight::get().reads(7_u64))
 			.saturating_add(ParityDbWeight::get().writes(3_u64))
 	}
@@ -635,13 +635,13 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `101 + s * (49 ±0)`
 		//  Estimated: `0`
-		// Minimum execution time: 16_000_000 picoseconds.
-		Weight::from_parts(18_000_000, 0)
-			// Standard Error: 3_783
-			.saturating_add(Weight::from_parts(5_173_487, 0).saturating_mul(s.into()))
+		// Minimum execution time: 18_000_000 picoseconds.
+		Weight::from_parts(19_000_000, 0)
+			// Standard Error: 4_799
+			.saturating_add(Weight::from_parts(6_289_318, 0).saturating_mul(s.into()))
 			.saturating_add(ParityDbWeight::get().reads(2_u64))
 			.saturating_add(ParityDbWeight::get().writes(3_u64))
-			.saturating_add(ParityDbWeight::get().writes((2_u64).saturating_mul(s.into())))
+			.saturating_add(ParityDbWeight::get().writes((3_u64).saturating_mul(s.into())))
 	}
 	/// The range of component `s` is `[1, 4096]`.
 	fn set_blob_live(s: u32, ) -> Weight {
@@ -650,8 +650,8 @@ impl WeightInfo for () {
 		//  Estimated: `0`
 		// Minimum execution time: 16_000_000 picoseconds.
 		Weight::from_parts(16_000_000, 0)
-			// Standard Error: 22_192
-			.saturating_add(Weight::from_parts(11_423_861, 0).saturating_mul(s.into()))
+			// Standard Error: 21_885
+			.saturating_add(Weight::from_parts(11_517_325, 0).saturating_mul(s.into()))
 			.saturating_add(ParityDbWeight::get().reads(4_u64))
 			.saturating_add(ParityDbWeight::get().reads((1_u64).saturating_mul(s.into())))
 			.saturating_add(ParityDbWeight::get().writes(3_u64))
@@ -660,44 +660,44 @@ impl WeightInfo for () {
 	/// The range of component `s` is `[1, 4096]`.
 	fn release_blob(s: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `717 + s * (107 ±0)`
+		//  Measured:  `754 + s * (107 ±0)`
 		//  Estimated: `0`
-		// Minimum execution time: 18_000_000 picoseconds.
-		Weight::from_parts(18_000_000, 0)
-			// Standard Error: 16_878
-			.saturating_add(Weight::from_parts(8_648_406, 0).saturating_mul(s.into()))
+		// Minimum execution time: 19_000_000 picoseconds.
+		Weight::from_parts(20_000_000, 0)
+			// Standard Error: 18_933
+			.saturating_add(Weight::from_parts(9_815_638, 0).saturating_mul(s.into()))
 			.saturating_add(ParityDbWeight::get().reads(2_u64))
 			.saturating_add(ParityDbWeight::get().reads((1_u64).saturating_mul(s.into())))
 			.saturating_add(ParityDbWeight::get().writes(3_u64))
-			.saturating_add(ParityDbWeight::get().writes((3_u64).saturating_mul(s.into())))
+			.saturating_add(ParityDbWeight::get().writes((4_u64).saturating_mul(s.into())))
 	}
 	/// The range of component `s` is `[1, 4096]`.
 	fn process_soft_expiry(s: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `793 + s * (107 ±0)`
+		//  Measured:  `893 + s * (107 ±0)`
 		//  Estimated: `0`
 		// Minimum execution time: 28_000_000 picoseconds.
-		Weight::from_parts(29_000_000, 0)
-			// Standard Error: 17_492
-			.saturating_add(Weight::from_parts(8_042_482, 0).saturating_mul(s.into()))
-			.saturating_add(ParityDbWeight::get().reads(12_u64))
+		Weight::from_parts(30_000_000, 0)
+			// Standard Error: 15_470
+			.saturating_add(Weight::from_parts(9_090_159, 0).saturating_mul(s.into()))
+			.saturating_add(ParityDbWeight::get().reads(13_u64))
 			.saturating_add(ParityDbWeight::get().reads((1_u64).saturating_mul(s.into())))
 			.saturating_add(ParityDbWeight::get().writes(6_u64))
-			.saturating_add(ParityDbWeight::get().writes((3_u64).saturating_mul(s.into())))
+			.saturating_add(ParityDbWeight::get().writes((4_u64).saturating_mul(s.into())))
 	}
 	/// The range of component `b` is `[1, 64]`.
 	fn process_soft_expiry_blobs(b: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `55 + b * (2036 ±0)`
+		//  Measured:  `309 + b * (2042 ±0)`
 		//  Estimated: `0`
-		// Minimum execution time: 122_000_000 picoseconds.
-		Weight::from_parts(134_000_000, 0)
-			// Standard Error: 121_239
-			.saturating_add(Weight::from_parts(129_483_664, 0).saturating_mul(b.into()))
-			.saturating_add(ParityDbWeight::get().reads(10_u64))
+		// Minimum execution time: 140_000_000 picoseconds.
+		Weight::from_parts(145_000_000, 0)
+			// Standard Error: 158_769
+			.saturating_add(Weight::from_parts(143_816_611, 0).saturating_mul(b.into()))
+			.saturating_add(ParityDbWeight::get().reads(11_u64))
 			.saturating_add(ParityDbWeight::get().reads((18_u64).saturating_mul(b.into())))
 			.saturating_add(ParityDbWeight::get().writes(3_u64))
-			.saturating_add(ParityDbWeight::get().writes((51_u64).saturating_mul(b.into())))
+			.saturating_add(ParityDbWeight::get().writes((67_u64).saturating_mul(b.into())))
 	}
 	/// The range of component `h` is `[1, 1024]`.
 	fn process_hard_expiry_queue(h: u32, ) -> Weight {
@@ -706,8 +706,8 @@ impl WeightInfo for () {
 		//  Estimated: `0`
 		// Minimum execution time: 10_000_000 picoseconds.
 		Weight::from_parts(11_000_000, 0)
-			// Standard Error: 4_576
-			.saturating_add(Weight::from_parts(7_522_184, 0).saturating_mul(h.into()))
+			// Standard Error: 5_267
+			.saturating_add(Weight::from_parts(7_624_360, 0).saturating_mul(h.into()))
 			.saturating_add(ParityDbWeight::get().reads(4_u64))
 			.saturating_add(ParityDbWeight::get().reads((2_u64).saturating_mul(h.into())))
 			.saturating_add(ParityDbWeight::get().writes(4_u64))

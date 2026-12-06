@@ -138,10 +138,6 @@ pub const BLOB_TEST_WEIGHT_BUDGET: u64 = 200_000_000_000;
 /// tickets concentrated on at most 127 available positions cannot make a segment with 129 pieces
 /// withheld pass, however many there are.
 pub const MIN_SEGMENT_POSITIONS: u32 = ArchivedHistorySegment::NUM_PIECES as u32 / 2;
-/// Estimated proof size of reading a segment's position bitmap ([`SegmentTicketPositions`], a
-/// 32-byte value in `Measured` mode, with its key and trie path), charged until the benchmarks
-/// that touch it are rerun
-const SEGMENT_POSITIONS_PROOF_SIZE: u64 = 3_000;
 /// Poisson bounds a blob test evaluates at most: `ρ_b` and `R̄_b` for `Plotted`, `ρ_seg` for
 /// `Recoverable`
 const POISSON_BOUNDS_PER_TEST: u64 = 3;
@@ -377,14 +373,6 @@ fn note_position(bits: &mut [u8; 32], position: u16) -> bool {
     }
     *byte |= 1 << bit;
     bits.iter().map(|byte| byte.count_ones()).sum::<u32>() == MIN_SEGMENT_POSITIONS
-}
-
-/// Weight of reading and writing a segment's position bitmap when a ticket is counted, on top of
-/// the benchmarks `ticket` and `note_data_slot_solution`, which predate it
-fn segment_positions_weight<T: Config>() -> Weight {
-    T::DbWeight::get()
-        .reads_writes(1, 1)
-        .saturating_add(Weight::from_parts(0, SEGMENT_POSITIONS_PROOF_SIZE))
 }
 
 fn mul_div(a: u128, b: u128, c: u128) -> u128 {
@@ -1100,9 +1088,9 @@ impl<T: Config> Pallet<T> {
     /// Upper bound on the weight of [`Self::note_data_slot_solution`]: the Fenwick update and a
     /// ticket count. Charged when the solution is queued.
     pub(crate) fn data_slot_hit_weight(_witness: &DataSlotWitness) -> Weight {
-        // Benchmark `note_data_slot_solution`: every Fenwick node of a version and a ticket counted;
-        // the segment's position bitmap on top
-        T::WeightInfo::note_data_slot_solution().saturating_add(segment_positions_weight::<T>())
+        // Benchmark `note_data_slot_solution`: every Fenwick node of a version and a ticket counted,
+        // completing the segment's positions
+        T::WeightInfo::note_data_slot_solution()
     }
 
     /// `μ_tickets(b) = n_b · Σ_{v ≥ v_b}` of the Fenwick tree, Q64.64.
@@ -1296,16 +1284,14 @@ impl<T: Config> Pallet<T> {
             weight_budget.consume(db.reads(1));
             return db.reads(1);
         }
-        // Benchmark `process_promotions`: one blob's segments promoted and the blob finished; each
-        // further entry visited adds its reads and writes
-        // and each promoted segment's position bitmap deleted, which the benchmark predates
+        // Benchmark `process_promotions`: one blob's segments promoted (with their counters and
+        // position bitmaps deleted) and the blob finished; each further entry visited adds its
+        // reads and writes
         let weight_of = |promoted: u32, entries: u64| {
-            T::WeightInfo::process_promotions(promoted)
-                .saturating_add(
-                    db.reads_writes(3, 2)
-                        .saturating_mul(entries.saturating_sub(1)),
-                )
-                .saturating_add(db.writes(u64::from(promoted)))
+            T::WeightInfo::process_promotions(promoted).saturating_add(
+                db.reads_writes(3, 2)
+                    .saturating_mul(entries.saturating_sub(1)),
+            )
         };
         let mut entries = 0u64;
         let mut promoted = 0u32;
@@ -1412,10 +1398,10 @@ pub fn ticket_verification_weight<T: Config>() -> Weight {
     T::ExtensionWeightInfo::ticket()
 }
 
-/// Weight of counting a ticket at dispatch (benchmark `ticket`, and the segment's position bitmap,
-/// which the benchmark predates).
+/// Weight of counting a ticket at dispatch (benchmark `ticket`: the ticket completes its segment's
+/// positions).
 pub fn submit_ticket_weight<T: Config>() -> Weight {
-    T::WeightInfo::ticket().saturating_add(segment_positions_weight::<T>())
+    T::WeightInfo::ticket()
 }
 
 /// `Plotted` (AIP-6 Section 5.4.3): the lower `1 − ε_P` bounds of `ρ_b` and of `R̄_b` clear `ρ_P`

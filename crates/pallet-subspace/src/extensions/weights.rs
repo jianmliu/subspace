@@ -59,7 +59,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `243`
 		//  Estimated: `0`
-		// Minimum execution time: 1_110_000_000 picoseconds.
+		// Minimum execution time: 1_114_000_000 picoseconds.
 		Weight::from_parts(1_203_000_000, 0)
 			.saturating_add(T::DbWeight::get().reads(14_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
@@ -68,16 +68,16 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `377`
 		//  Estimated: `0`
-		// Minimum execution time: 1_107_000_000 picoseconds.
+		// Minimum execution time: 1_115_000_000 picoseconds.
 		Weight::from_parts(1_205_000_000, 0)
 			.saturating_add(T::DbWeight::get().reads(13_u64))
 			.saturating_add(T::DbWeight::get().writes(2_u64))
 	}
 	fn ticket() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1436`
+		//  Measured:  `1440`
 		//  Estimated: `0`
-		// Minimum execution time: 1_100_000_000 picoseconds.
+		// Minimum execution time: 1_115_000_000 picoseconds.
 		Weight::from_parts(1_203_000_000, 0)
 			.saturating_add(T::DbWeight::get().reads(11_u64))
 	}
@@ -89,7 +89,7 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `243`
 		//  Estimated: `0`
-		// Minimum execution time: 1_110_000_000 picoseconds.
+		// Minimum execution time: 1_114_000_000 picoseconds.
 		Weight::from_parts(1_203_000_000, 0)
 			.saturating_add(ParityDbWeight::get().reads(14_u64))
 			.saturating_add(ParityDbWeight::get().writes(1_u64))
@@ -98,16 +98,16 @@ impl WeightInfo for () {
 		// Proof Size summary in bytes:
 		//  Measured:  `377`
 		//  Estimated: `0`
-		// Minimum execution time: 1_107_000_000 picoseconds.
+		// Minimum execution time: 1_115_000_000 picoseconds.
 		Weight::from_parts(1_205_000_000, 0)
 			.saturating_add(ParityDbWeight::get().reads(13_u64))
 			.saturating_add(ParityDbWeight::get().writes(2_u64))
 	}
 	fn ticket() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1436`
+		//  Measured:  `1440`
 		//  Estimated: `0`
-		// Minimum execution time: 1_100_000_000 picoseconds.
+		// Minimum execution time: 1_115_000_000 picoseconds.
 		Weight::from_parts(1_203_000_000, 0)
 			.saturating_add(ParityDbWeight::get().reads(11_u64))
 	}

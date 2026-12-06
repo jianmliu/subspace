@@ -20,7 +20,8 @@ mod benchmarks {
     use crate::pallet::{
         BlobTickets, Blobs, CumulativeTicketRate, CurrentBlockAuthorInfo, CurrentBlockVoters,
         DataSegments, LiveSetChanges, LiveSetVersions, LiveTreeLeafItems, LiveTreePruneCursor,
-        LiveTreeRetired, PlottingRateEra, PlottingRatePendingVotes, SegmentTickets, TicketEras,
+        LiveTreeRetired, PlottingRateEra, PlottingRatePendingVotes, SegmentTicketPositions,
+        SegmentTickets, TicketEras,
         TicketIds, TicketIdsPrunedTo, TicketPromotionBounds, TicketPromotions,
         TicketRateAtActivation, TicketSlots, TicketTestQueue, TicketTestQueueBounds,
         TicketWeightTotal,
@@ -157,6 +158,18 @@ mod benchmarks {
             },
         );
         data_segments
+    }
+
+    /// A segment's position bitmap one short of [`crate::tickets::MIN_SEGMENT_POSITIONS`], without
+    /// `position`: a ticket at `position` completes it (the worst path, the blob's covered segments
+    /// counted) and a deletion removes a stored value.
+    fn positions_but<T: Config>(segment: DataSegmentIndex, position: u16) {
+        let mut bits = [0u8; 32];
+        (0..crate::tickets::MIN_SEGMENT_POSITIONS as u16 + 1)
+            .filter(|p| *p != position)
+            .take(crate::tickets::MIN_SEGMENT_POSITIONS as usize - 1)
+            .for_each(|p| bits[usize::from(p / 8)] |= 1 << (p % 8));
+        SegmentTicketPositions::<T>::insert(segment, bits);
     }
 
     /// Live-set version `version` created at genesis (so active at [`bench_block`]).
@@ -417,10 +430,12 @@ mod benchmarks {
                 active_version: Some(1),
             },
         );
+        let solution = data_slot_solution::<T>(segment);
+        positions_but::<T>(segment, crate::tickets::data_slot_position(&solution));
         let signed_ticket = SignedTicket {
             ticket: Ticket::V0 {
                 slot,
-                solution: data_slot_solution::<T>(segment),
+                solution,
                 proof_of_time: PotOutput::default(),
             },
             signature: RewardSignature::from([2u8; 64]),
@@ -430,6 +445,11 @@ mod benchmarks {
         _(SubspaceOrigin::ValidatedUnsigned, Box::new(signed_ticket));
 
         assert_eq!(SegmentTickets::<T>::get(segment), 1);
+        assert_eq!(
+            BlobTickets::<T>::get(blob_id(0)).unwrap().covered_segments,
+            1,
+            "the ticket completes the segment's positions"
+        );
         assert_eq!(TicketTestQueueBounds::<T>::get().2, 1);
     }
 
@@ -631,6 +651,7 @@ mod benchmarks {
         let segments = insert_blob::<T>(id, 0, s, DataSegmentStatus::Live);
         for segment in &segments {
             SegmentTickets::<T>::insert(segment, 1);
+            positions_but::<T>(*segment, 0);
         }
         BlobTickets::<T>::insert(id, ticket_state::<T>(s, Some(1)));
         TicketPromotions::<T>::insert(0, (id, DataSegmentStatus::Recoverable, true));
@@ -720,6 +741,7 @@ mod benchmarks {
             live_set_proof: LiveSetProof::default(),
             data_segment: segment,
         };
+        positions_but::<T>(segment, 0);
 
         #[block]
         {
@@ -734,6 +756,11 @@ mod benchmarks {
         }
 
         assert_eq!(SegmentTickets::<T>::get(segment), 1);
+        assert_eq!(
+            BlobTickets::<T>::get(blob_id(0)).unwrap().covered_segments,
+            1,
+            "the solution completes the segment's positions"
+        );
     }
 
     /// PoC-2: the plotting-rate estimator in `on_finalize` with the block's author and `v` votes
@@ -859,6 +886,7 @@ mod benchmarks {
         let segments = insert_blob::<T>(id, 0, s, DataSegmentStatus::Live);
         for segment in &segments {
             SegmentTickets::<T>::insert(segment, 1);
+            positions_but::<T>(*segment, 0);
         }
         BlobTickets::<T>::insert(id, ticket_state::<T>(s, Some(1)));
         let owner = Blobs::<T>::mutate(id, |blob| {
@@ -891,6 +919,7 @@ mod benchmarks {
             );
             for segment in &data_segments {
                 SegmentTickets::<T>::insert(segment, 1);
+                positions_but::<T>(*segment, 0);
             }
             BlobTickets::<T>::insert(id, ticket_state::<T>(segments, Some(1)));
             Blobs::<T>::mutate(id, |blob| {
