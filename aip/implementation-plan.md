@@ -253,6 +253,44 @@ A second blob (version 3, from #164) then had its pieces refilled into all 1,000
 - **The hard-expiry rejections** came 1.6, 2.1 and 6.9 s after #140 was imported: within one cycle of the farmer's status refresh, which sleeps 6 s after its own RPC work.
 - Still open after the rerun: the runtime queues left unbounded (`HardExpiryQueue`, `SoftExpiryAt`, the version loop in `expected_blob_hits`), and storage tickets with `Recoverable`. The re-review's farmer items (a cluster chunk loop that could not end, kept files deleted while the node lags, a data-segment bound that only grew, the lock order) were fixed after the rerun and are covered by unit tests, not by this run.
 
+### 5.4 Storage tickets and `Recoverable` (stage E1)
+
+Storage tickets (AIP-6 Section 5.4) and the plotting-rate estimator (AIP-6 Section 6) were implemented and run on the development chain: branch `claude/poc2-storage-tickets`, commits `bafc7d4ed` (interface) to `06691c28f`, release, `poc2-dev-params`, same platform and setup as Section 5.3 (`H` = 500, one farmer with 2 sectors, one-segment blobs). Raw data: [`poc2-results/run3-tickets/`](./poc2-results/run3-tickets/) (ticket range at least 16 times the voting range) and [`poc2-results/run4-tickets-x3/`](./poc2-results/run4-tickets-x3/) (at least 3 times).
+
+**What was built.**
+- **Runtime** (`pallet-subspace`): a `ticket` unsigned call, verified like a vote at the era's ticket range `r_t`; the per-era `r_t` and `q_t` from `R̂`; `μ_tickets` in a Fenwick tree over live-set versions; per-segment counters and a per-blob histogram; the replication floor `R̄_b`; `Plotted` and `Recoverable` decided at era boundaries by an exact integer Poisson lower bound (Garwood, checked against 40-digit values for k = 1 to 100,000); status changes spread over blocks; counters deleted on `Recoverable` and on soft expiry. It replaces the consensus-hit counting of Sections 5.2–5.3.
+- **Estimator:** `R̂ = N / Σ(τ_i/S_i)` over the last 48 eras, in sectors per day, fixed point, counting only solutions whose reward survived the equivocation checks.
+- **Farmer:** a second audit of data slots at `r_t`, on slots that have a block, for candidate segments only; tickets signed with the farm's key and sent through `subspace_submitTicket`; at most 4 per slot; on its own thread, with panics caught and plot locks held one batch at a time.
+
+**Runs.**
+
+| | `r_t` ≥ 16 × voting range | `r_t` ≥ 3 × voting range |
+|---|---|---|
+| First ticket counted | #27 (254 s) | #39 (259 s) |
+| **Plotted** | #342 after 446 tickets | #382 after 419 tickets |
+| **Recoverable** | not within 400 blocks; released at #419 | **#382**, in the same test |
+| SoftExpired / HardExpired / next version active | #419 / #440 / #450 | #383 / #400 / #410 |
+| `r_t` at the end; `R̂` | 9.8 × 10¹⁶; 84 sectors a day | 3.5 × 10¹⁶; 75 sectors a day |
+| Farmer ticket passes; mean / max time | 127; 6.6 / 13.3 s | 154; 5.2 s mean |
+| Consensus solutions too late for their slot | 16 (5 in the minute ticket proving began) | 18 |
+
+**Findings.**
+- **The lifecycle runs end to end with tickets.** Tickets submitted by the farmer are verified and counted; the blob reaches `Plotted` and `Recoverable`; after release the counters read 0, the farmer stops after 3 rejected tickets (one 6-second status refresh), and solutions on the hard-expired segment are rejected.
+- **The run found two bugs that unit tests missed.** The wasm build failed on a missing `no_std` import, and the ticket RPC called the runtime without registering the offchain transaction pool, so the first real ticket stopped the node (fixed in `6900a0b20`, the vote path's pattern).
+- **Proving a ticket costs about 3 s on the farmer** (Mac mini M4, a 2-thread pool for tickets): the ticket passes averaged 5–7 s for 1–4 proofs; each proof includes generating the sector's proof-of-space table. At 16 times the voting range one farmer handled about 40% of block slots, and the chain, which assumes every ticket is submitted, read replication too low. Together with the `R̂` transient below, `Plotted` came late and `Recoverable` not within 400 blocks. AIP-6 states a verifier cost per ticket but not the prover's; the prover cost bounds how wide `r_t` can be per farm.
+- **Ticket proving competes with consensus proving.** Late consensus solutions clustered when ticket proving began. No run without tickets was made in the same session to compare.
+- **Far more tickets than `E_P` were needed, and the binding rule was the replication floor `R̄_b`, not `Recoverable`.** A model of the runtime's arithmetic, fitted to the logs, reproduces both the failing test at #361 (392 counted, 334 needed for the floor) and the passing one at #381 (419, 359). Two causes, neither a counting bug:
+  - **`R̂` is wrong on a young chain, and early eras dominate `Σ q_t`.** The estimator gives a value after one era and reads the space plotted at genesis as freshly plotted, so `R̂` falls about as 1/age (75 sectors a day at era 20, about 1,500 at era 1). `r_t` follows it: in era 1 it was about 109 times the voting range, at the end 5.7 times (3.5 × 10¹⁶; the floor was 1.8 × 10¹⁶). `Σ q_t` since `Live` is then about 340 tickets' worth, against about 86 had `r_t` been constant. The farmer's log shows the same fall: 3.0 tickets per audit in eras 2–3 (capped), 0.8 in eras 17–18.
+  - **The farmer reported about 43% of the tickets that existed** (about 975 at 3.9 replicas per piece; 419 counted, 243 of them tickets). It audited 154 of about 343 block slots, hit its cap of 4 per slot 22 times early, and dropped chunks inside the voting range, which on this chain equals the block range, so no votes exist to count them (about 17% of late tickets).
+  - About 85 of the 340 accrued between `Live` (#9) and the end of the refill (#39), when no ticket could exist. The measured replication ratio was then 1.16–1.22 against a floor of 1, where the 99.9% bound needs hundreds of tickets.
+- **For AIP-6:** `R̂` must not be used before its `K_R` window is full (or must be bounded), or `r_t` and `q_t` are wrong exactly when a chain or a measurement starts; `R̄_b` should count `q_t` from when the blob's version becomes active, not from `Live`; the chain reads tickets a farmer cannot or will not prove as low replication, which is safe but makes `Plotted` depend on prover capacity, so AIP-6 should state the prover cost per ticket and the farmer should not drop voting-range chunks when no vote will carry them.
+
+**Deviations from AIP-6, to carry into the AIP.**
+- **Tickets only at slots that have a block.** The runtime cannot recompute proof of time for old slots, so it records each block's PoT output (with the history size and active version) for `W_t` eras, and a ticket must match a recorded slot. `q_t` is per block, and `r_t` widens to compensate. A block author can withhold a slot it dislikes, bounded by its share of blocks.
+- **The per-segment count cap of `2 E_P` = 96 (Section 5.7) is too low.** The weakest of many segments needs more: about 83 tickets for 8 segments, 117 for 64, 171 for 4,096. The PoC uses 256, and reads the exact minimum from the per-segment counters when the cap is reached.
+- **Tickets can still be made after the fact within `W_t`.** A ticket is rejected if its sector's history size or witness version is newer than at its slot, but a sector plotted later at an old history size can prove every recorded slot of the window. Only a short `W_t` closes this.
+- **Tickets share the block and vote signing context.** A production version should use its own.
+
 ## 6. AIP-6 estimator check (done)
 
 - **Question:** AIP-6 sets its write quota from a plotting rate it measures on chain. Does the estimate follow real plotting?
@@ -321,7 +359,7 @@ After PoC-1 (done) and PoC-2 have produced data. The AIP drafts are edited in th
   - 测量结果回填到 AIP 的成本表，并注明平台。
 - **六个 PoC**：
   - PoC-1：AIP-3/6 核心（库级），已完成；
-  - PoC-2：开发链上的数据段完整生命周期已跑通（第 5.2 节，用的是求和树之前的 live list）：写入 → Pending → Live → 激活 → 数据槽出块 → Plotted → 释放 → 软过期 → 硬过期 → 死槽重填。数据槽的解校验开销与历史槽相同（多出的 witness 检查只有几微秒），区块导入耗时不受影响；重填在 farmer 同时出块时约 0.5 秒/记录。H 必须在创世时确定或与扇区绑定。改用求和树（第 5.1 节）并修复审查问题后重跑（第 5.3 节）：生命周期 476 秒跑完，数据槽与历史槽区块导入耗时相同（中位数 64.2 / 64.5 ms），重填降到 0.18–0.20 秒/记录，wasm 中 on_initialize 的 live set 工作在此规模下可忽略；add_records 的成本仍需单独 benchmark。下一步：storage ticket 与 Recoverable；
+  - PoC-2：开发链上的数据段完整生命周期已跑通（第 5.2 节，用的是求和树之前的 live list）：写入 → Pending → Live → 激活 → 数据槽出块 → Plotted → 释放 → 软过期 → 硬过期 → 死槽重填。数据槽的解校验开销与历史槽相同（多出的 witness 检查只有几微秒），区块导入耗时不受影响；重填在 farmer 同时出块时约 0.5 秒/记录。H 必须在创世时确定或与扇区绑定。改用求和树（第 5.1 节）并修复审查问题后重跑（第 5.3 节）：生命周期 476 秒跑完，数据槽与历史槽区块导入耗时相同（中位数 64.2 / 64.5 ms），重填降到 0.18–0.20 秒/记录，wasm 中 on_initialize 的 live set 工作在此规模下可忽略；add_records 的成本仍需单独 benchmark。storage ticket 与 Recoverable 也已在开发链上跑通（第 5.4 节）：farmer 提交的 ticket 被验证和计数，blob 到达 Plotted 和 Recoverable，释放后计数器清除。发现：farmer 证明一个 ticket 约 3 秒，跟不上时链上读出的复制度偏低；R̂ 在新链上随链龄约按 1/age 下降，早期 r_t 过宽，使复制度下限 R̄_b 需要数百个 ticket 才能通过；AIP-6 的段计数上限 96 太低（PoC 用 256）；ticket 只能用有区块的 slot；W_t 内仍可事后补交 ticket；
   - PoC-3：用 drand 加比特币锚点替换 PoT，先做影子模式，再做替换分支；**影子模式已完成**：真实数据验证了 Δ = 4 h 和 S 的取值，并据此在 AIP-2 中加入锚点确认数 k = 3、slot 从激活时刻起算；替换分支已开始：**`pallet-bitcoin-timestamps` 已完成**（运行时内的比特币区块头中继与时间戳提交），用跨难度调整边界的真实区块头和真实 Merkle 证明测试；
   - PoC-4：AIP-7 抽样；
   - PoC-5：最小版 Data Domain；
