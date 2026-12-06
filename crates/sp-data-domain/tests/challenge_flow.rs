@@ -269,6 +269,21 @@ fn publish_challenge() {
         ),
         Ok(())
     );
+    // the encoded form (ingestion and reads check the same proof, `poc5_fs_ingest`)
+    let com = rec.commitment_bytes();
+    let (yb, pb) = (y.to_bytes(), proof.to_bytes());
+    assert_eq!(
+        publish::verify_encoded(&setup.verifier(), &com, &data, &yb, &pb),
+        Ok(())
+    );
+    assert_eq!(
+        publish::verify_encoded(&setup.verifier(), &com, &data, &[0xff; 32], &pb),
+        Err(publish::PublishError::Encoding)
+    );
+    assert_eq!(
+        publish::verify_encoded(&setup.verifier(), &com, &data, &yb, &[0; 48]),
+        Err(publish::PublishError::Encoding)
+    );
     // one wrong scalar: the point moves and the value no longer matches the opening
     let mut wrong = data.clone();
     wrong[100][31] ^= 1;

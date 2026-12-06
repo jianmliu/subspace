@@ -69,8 +69,14 @@ pub trait Chain: Send + Sync {
     /// The record commitments of an object, from the body of the `create` or `update` that
     /// made it. Callers check them against the registry's root.
     fn commitments(&self, object: ObjectId) -> Option<Vec<Commitment>>;
+    /// The publish answer (scalars, commitment, path, `y`, `π`) a replica submitted, from the
+    /// block body.
+    fn published_answer(&self, id: PublishId) -> Option<PublishAnswer>;
+
     /// The scalars a replica published in answer to a publish challenge, from the block body.
-    fn published_record(&self, id: PublishId) -> Option<Vec<[u8; 32]>>;
+    fn published_record(&self, id: PublishId) -> Option<Vec<[u8; 32]>> {
+        self.published_answer(id).map(|a| a.data)
+    }
 }
 
 /// The account of a signing key.

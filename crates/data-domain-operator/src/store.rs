@@ -1,6 +1,8 @@
-//! Record stores: records of 1,015,808 bytes keyed by `(object, index)`.
+//! Record stores: records of 1,015,808 bytes keyed by `(object, index)`, each with its
+//! Fiat–Shamir opening (80 bytes) when the operator has one.
 
 use data_domain_client::challenger::RecordSource;
+use data_domain_client::records::RecordOpening;
 use data_domain_client::types::ObjectId;
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -14,6 +16,9 @@ pub trait RecordStore: Send + Sync {
     fn has(&self, object: ObjectId, index: u32) -> bool;
     fn remove(&self, object: ObjectId, index: u32);
     fn remove_object(&self, object: ObjectId);
+    /// Stores a record's opening (kept until the record is removed).
+    fn put_opening(&self, object: ObjectId, index: u32, opening: &RecordOpening) -> io::Result<()>;
+    fn get_opening(&self, object: ObjectId, index: u32) -> Option<RecordOpening>;
     /// Records held.
     fn len(&self) -> usize;
     fn is_empty(&self) -> bool {
@@ -25,6 +30,7 @@ pub trait RecordStore: Send + Sync {
 #[derive(Default)]
 pub struct MemStore {
     records: Mutex<HashMap<(ObjectId, u32), Vec<u8>>>,
+    openings: Mutex<HashMap<(ObjectId, u32), RecordOpening>>,
 }
 
 impl RecordStore for MemStore {
@@ -43,10 +49,21 @@ impl RecordStore for MemStore {
 
     fn remove(&self, object: ObjectId, index: u32) {
         self.records.lock().remove(&(object, index));
+        self.openings.lock().remove(&(object, index));
     }
 
     fn remove_object(&self, object: ObjectId) {
         self.records.lock().retain(|(o, _), _| *o != object);
+        self.openings.lock().retain(|(o, _), _| *o != object);
+    }
+
+    fn put_opening(&self, object: ObjectId, index: u32, opening: &RecordOpening) -> io::Result<()> {
+        self.openings.lock().insert((object, index), *opening);
+        Ok(())
+    }
+
+    fn get_opening(&self, object: ObjectId, index: u32) -> Option<RecordOpening> {
+        self.openings.lock().get(&(object, index)).copied()
     }
 
     fn len(&self) -> usize {
@@ -54,7 +71,8 @@ impl RecordStore for MemStore {
     }
 }
 
-/// On disk: `dir/{object}/{index}.rec`, written to a temporary file and renamed.
+/// On disk: `dir/{object}/{index}.rec` and its opening `dir/{object}/{index}.open`, each
+/// written to a temporary file and renamed.
 pub struct DiskStore {
     dir: PathBuf,
 }
@@ -71,15 +89,25 @@ impl DiskStore {
             .join(object.to_string())
             .join(format!("{index}.rec"))
     }
+
+    fn opening_path(&self, object: ObjectId, index: u32) -> PathBuf {
+        self.path(object, index).with_extension("open")
+    }
+
+    fn write(path: PathBuf, data: &[u8]) -> io::Result<()> {
+        std::fs::create_dir_all(path.parent().expect("has a parent"))?;
+        let ext = path
+            .extension()
+            .map_or(String::new(), |e| e.to_string_lossy().into_owned());
+        let tmp = path.with_extension(format!("{ext}.tmp"));
+        std::fs::write(&tmp, data)?;
+        std::fs::rename(tmp, path)
+    }
 }
 
 impl RecordStore for DiskStore {
     fn put(&self, object: ObjectId, index: u32, data: &[u8]) -> io::Result<()> {
-        let path = self.path(object, index);
-        std::fs::create_dir_all(path.parent().expect("has a parent"))?;
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, data)?;
-        std::fs::rename(tmp, path)
+        Self::write(self.path(object, index), data)
     }
 
     fn get(&self, object: ObjectId, index: u32) -> Option<Vec<u8>> {
@@ -92,6 +120,15 @@ impl RecordStore for DiskStore {
 
     fn remove(&self, object: ObjectId, index: u32) {
         let _ = std::fs::remove_file(self.path(object, index));
+        let _ = std::fs::remove_file(self.opening_path(object, index));
+    }
+
+    fn put_opening(&self, object: ObjectId, index: u32, opening: &RecordOpening) -> io::Result<()> {
+        Self::write(self.opening_path(object, index), &opening.to_bytes())
+    }
+
+    fn get_opening(&self, object: ObjectId, index: u32) -> Option<RecordOpening> {
+        RecordOpening::from_bytes(&std::fs::read(self.opening_path(object, index)).ok()?)
     }
 
     fn remove_object(&self, object: ObjectId) {

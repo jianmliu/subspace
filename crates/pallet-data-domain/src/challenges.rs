@@ -846,7 +846,9 @@ impl<T: Config> Pallet<T> {
             Error::<T>::BadCommitmentPath
         );
         let y = curve::fr_decode(&answer.y).ok_or(Error::<T>::BadPublishAnswer)?;
-        let proof = curve::g1_decode(&answer.proof).ok_or(Error::<T>::BadPublishAnswer)?;
+        // The identity is a valid opening (an all-zero record commits and opens to it).
+        let proof =
+            curve::g1_decode_or_identity(&answer.proof).ok_or(Error::<T>::BadPublishAnswer)?;
         publish::verify(&Verifier::new(), &answer.com, &answer.data, &y, &proof)
             .map_err(|_| Error::<T>::BadPublishAnswer)?;
         PublishChallenges::<T>::remove(id);

@@ -196,7 +196,13 @@ impl<C: Chain> Writer<C> {
                         for (i, rec) in prepared.records.iter().enumerate() {
                             let i = i as u32;
                             let receipt = net
-                                .put_record(&op.endpoint, object, i, rec.clone())
+                                .put_record(
+                                    &op.endpoint,
+                                    object,
+                                    i,
+                                    rec.clone(),
+                                    prepared.opening(i as usize),
+                                )
                                 .map_err(|error| ClientError::Transport {
                                     operator: op.id,
                                     index: i,
@@ -229,8 +235,10 @@ impl<C: Chain> Writer<C> {
             receipts.extend(r?);
         }
         Ok(UploadReport {
-            bytes: (prepared.records.len() * targets.len()) as u64
-                * crate::records::RECORD_PAYLOAD as u64,
+            bytes: (prepared.records.len() * crate::records::RECORD_PAYLOAD
+                + prepared.openings.len() * crate::records::RecordOpening::BYTES)
+                as u64
+                * targets.len() as u64,
             receipts,
             elapsed: start.elapsed(),
         })

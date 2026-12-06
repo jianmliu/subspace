@@ -6,7 +6,7 @@
 use data_domain_client::chain::{Chain, account_of};
 use data_domain_client::mock_chain::MockChain;
 use data_domain_client::reader::Reader;
-use data_domain_client::records::RECORD_PAYLOAD;
+use data_domain_client::records::{RECORD_PAYLOAD, VerifyMode};
 use data_domain_client::transport::LocalNetwork;
 use data_domain_client::types::*;
 use data_domain_client::writer::Writer;
@@ -52,11 +52,20 @@ pub struct Sim {
     pub writer: Writer<MockChain>,
     pub reader: Reader<MockChain>,
     pub reader_pair: sr25519::Pair,
+    /// How operators and the reader check records; with [`VerifyMode::Opening`] the writer
+    /// sends a Fiat–Shamir opening with each record.
+    pub mode: VerifyMode,
 }
 
 impl Sim {
-    /// `n` operators, on disk under `disk` if given, in memory otherwise.
+    /// `n` operators, on disk under `disk` if given, in memory otherwise; records checked by
+    /// recomputing commitments.
     pub fn new(n: usize, disk: Option<&Path>) -> Self {
+        Self::with_mode(n, disk, VerifyMode::Recompute)
+    }
+
+    /// As [`Sim::new`], with every operator and the reader checking records under `mode`.
+    pub fn with_mode(n: usize, disk: Option<&Path>, mode: VerifyMode) -> Self {
         let mut accounts: Vec<(AccountId, Balance)> = (0..n)
             .map(|i| (account_of(&pair(&format!("Op{i}"))), ENDOWMENT))
             .collect();
@@ -82,6 +91,7 @@ impl Sim {
                         profile: profile(i),
                         bond: OPERATOR_BOND,
                         price_per_mib_era: 1,
+                        verify: mode,
                     },
                 );
                 net.register(&endpoint, op.service());
@@ -90,7 +100,7 @@ impl Sim {
             })
             .collect();
         let writer = Writer::new(chain.clone(), pair("Writer"), net.clone());
-        let reader = Reader::new(chain.clone(), pair("Reader"), net.clone());
+        let reader = Reader::with_mode(chain.clone(), pair("Reader"), net.clone(), mode);
         Self {
             chain,
             net,
@@ -98,6 +108,7 @@ impl Sim {
             writer,
             reader,
             reader_pair: pair("Reader"),
+            mode,
         }
     }
 
@@ -150,8 +161,7 @@ impl Sim {
     /// Creates an object of `len` bytes, uploads it, and runs until it is `Live`.
     pub fn live_object(&mut self, len: usize, seed: u8) -> (ObjectId, Vec<u8>) {
         let data = payload(len, seed);
-        let prepared =
-            data_domain_client::records::PreparedObject::new(&data, 4).expect("prepares");
+        let prepared = self.prepare(&data, 4);
         let id = self
             .writer
             .create(
@@ -166,6 +176,18 @@ impl Sim {
         self.run_until(60, |s| s.object(id).is_live())
             .expect("goes Live");
         (id, data)
+    }
+}
+
+impl Sim {
+    /// Records and commitments of `data`, with openings in [`VerifyMode::Opening`].
+    pub fn prepare(
+        &self,
+        data: &[u8],
+        threads: usize,
+    ) -> data_domain_client::records::PreparedObject {
+        data_domain_client::records::PreparedObject::for_mode(data, threads, self.mode)
+            .expect("prepares")
     }
 }
 
