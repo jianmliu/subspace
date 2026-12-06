@@ -1,0 +1,97 @@
+//! PoC-4 step 3: the handover of custody at an era change on a small in-process network.
+//! Custody of era 0 is seeded directly (the push is tested in `testnet.rs`); at the era change
+//! new custodians pull their rows from the previous era's custodians while every node samples.
+//! Uses the all-zero segment.
+
+mod support;
+
+use sc_das::EraParams;
+use sc_das::testing::zero_segment;
+use std::collections::HashSet;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use subspace_das::{DasSetup, DataIndex, RowIndex};
+use support::*;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn handover() {
+    let net = start().await;
+    let d = DataIndex(0);
+    let (announcement, rows) = zero_segment(&DasSetup::get(), d);
+    net.feed.announce(announcement);
+    for n in &net.nodes {
+        for r in 0..=u8::MAX {
+            if n.custody.is_custodian(d, RowIndex(r)) {
+                n.store
+                    .insert((d, RowIndex(r)), rows[usize::from(r)].clone());
+            }
+        }
+    }
+    for r in 0..=u8::MAX {
+        assert_eq!(holders(&net, d, r), 4, "row {r}");
+    }
+
+    // Era change with handover. Custody keys change with the era; new custodians pull their
+    // rows from the previous era's custodians (the writer is gone), which keep and serve them
+    // during the overlap. Every node samples at once, during the handover.
+    let era0: Vec<HashSet<u8>> = net
+        .nodes
+        .iter()
+        .map(|n| {
+            (0..=u8::MAX)
+                .filter(|&r| n.custody.is_custodian(d, RowIndex(r)))
+                .collect()
+        })
+        .collect();
+    assign(&net, EraParams { era: 1, strata: 1 }).await;
+    let moved: usize = net
+        .nodes
+        .iter()
+        .zip(&era0)
+        .map(|(n, before)| {
+            (0..=u8::MAX)
+                .filter(|&r| n.custody.is_custodian(d, RowIndex(r)) && !before.contains(&r))
+                .count()
+        })
+        .sum();
+    assert!(moved > 0);
+    assert!(sample_all(&net, d).await.into_iter().all(|a| a));
+    settle(&net).await;
+    let from_previous: u64 = net
+        .nodes
+        .iter()
+        .map(|n| n.metrics.custody_pulled_prev_era.load(Ordering::Relaxed))
+        .sum();
+    assert!(from_previous > 0);
+    for n in &net.nodes {
+        assert!(n.missing_custody_rows(d).is_empty());
+        n.custody.end_overlap();
+        n.prune();
+        for (data_index, row) in n.store.keys() {
+            assert!(n.custody.is_custodian(data_index, row));
+        }
+    }
+    for r in 0..=u8::MAX {
+        assert_eq!(holders(&net, d, r), 4, "row {r}");
+    }
+
+    // An era change without overlap: the new custodians cannot get their rows (the previous
+    // era's custodians are not asked and there is no reconstructor), so nodes that custody a
+    // moved row find the segment unavailable. This is why the overlap is needed.
+    for n in &net.nodes {
+        n.custody.set_overlap(Duration::ZERO);
+    }
+    assign(&net, EraParams { era: 2, strata: 1 }).await;
+    let available = sample_all(&net, d).await;
+    let lacking: Vec<bool> = net
+        .nodes
+        .iter()
+        .map(|n| !n.missing_custody_rows(d).is_empty())
+        .collect();
+    assert!(lacking.iter().any(|&l| l));
+    for (a, l) in available.iter().zip(&lacking) {
+        if *l {
+            assert!(!a);
+        }
+    }
+}

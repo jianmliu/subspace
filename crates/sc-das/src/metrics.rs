@@ -91,4 +91,26 @@ counters! {
     lookups,
     /// Time spent in lookups, microseconds
     lookup_micros,
+    /// DHT lookups that found no peer (failed or timed out; not cached)
+    lookups_empty,
+    /// Sample requests sent to custodians of the previous era (handover overlap)
+    sample_prev_era,
+    /// Sample requests refused by a selective policy (adversary model)
+    samples_refused,
+    /// Row requests refused by a selective policy (adversary model)
+    rows_refused,
+    /// Custody rows this node pulled itself (handover, joining, repair)
+    custody_pulled,
+    /// Of those, rows pulled from a custodian of the previous era
+    custody_pulled_prev_era,
+    /// Rows dropped after the handover overlap (no longer custodied)
+    rows_pruned,
+    /// Rows recovered by erasure decoding (reconstructor)
+    rows_reconstructed,
+    /// Time spent decoding, microseconds (wall, all threads)
+    reconstruct_micros,
+    /// Proof sets computed by FK20 (reconstructor)
+    proof_sets_computed,
+    /// Time spent on those proof sets, microseconds (wall per row, summed)
+    proof_set_micros,
 }

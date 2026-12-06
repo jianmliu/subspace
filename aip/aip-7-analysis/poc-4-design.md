@@ -4,7 +4,7 @@
 |---|---|
 | **Covers** | [AIP-7](../aip-7-data-availability-sampling-draft.md): the 16-cell group sample protocol, row custody by stratum, samples routed to custodians, writer-computed FK20 proof sets, and the pending-validity rule |
 | **Plan** | [implementation plan](../implementation-plan.md), PoC-4: `subspace-networking`, fork choice, level L2, 4–6 person-weeks |
-| **Status** | Design, 2026-12-05. Step 1 (`crates/subspace-das`) built and measured (Section 11a) |
+| **Status** | Design, 2026-12-05. Steps 1–3 built and measured (Sections 11a, 11b, 11d); fork-choice event simulation (Section 11c) |
 | **Code base** | this repository at `6cb26d4c6` |
 
 This document turns AIP-7 into a code-level plan for PoC-4: what the PoC answers, the crates and messages, how custody and sampling work on the existing DSN, a test network with adversaries, the fork-choice part, measurements, and tests. AIP-7's figures so far come from a CPU benchmark (FK20 and sample checks, `analysis/das_serving` in the research material) and a capacity model ([`custody/`](./custody/)). PoC-4 is the first test on a real network.
@@ -156,6 +156,19 @@ Fixed during the runs: `GenericRequestHandler` serves one request at a time and 
 - **Cost of the fix:** unconvinced nodes stall finality, but only when the convinced side was competitive and the data never arrives. This happens in at most 0.7% of runs when the adversary acts almost alone, and the stall ends when the data arrives.
 - **Fast verdicts are harmless:** with the verdict times measured in step 2 (8 s and 31 s), no rule ever split.
 
+## 11d. Step 3 results
+
+Reconstruction, era handover, churn, selective custodians, and networks of 64 and 128 nodes, all in [`crates/sc-das`](../../crates/sc-das); full results in [`das_testnet/step3/`](./das_testnet/step3/).
+
+- **Reconstructor.** It collects the rows it can, and with at least 128 of 256 recovers the rest by erasure decoding (the archiver's `ErasureCoding::recover` per chunk position), computes the missing proof sets by FK20, and re-seeds custodians. With 160 rows pushed in a 32-node network, decoding the 96 missing rows took 7.7 s on 3 threads; FK20 took 8.7 s per row per core, 97% of the cost (about 0.31 core-hours for half a segment). All 256 rows were back with 4 holders within 48 s, and all 32 nodes then found the segment available. With 127 rows it recovers nothing, and every node finds the segment unavailable.
+- **64 nodes.** Custody fill 253 s; self-assignment 100% correct, lookups 99.9%. Honest sampling: 128 of 128 available, median 10.6 s with all nodes at once (0.16 s alone). Serving over sampling per node: mean 1.00, range 0.49–1.87. Both withholding patterns found available by 0 of 64 nodes; no false alarms in honest rounds.
+- **Era handover** (64 nodes). New custodians pull from the previous era's custodians, which keep serving during an overlap; the writer is not needed. All 1,916 pulled rows came from previous-era custodians, with none failed or rejected. With samplers also asking previous-era custodians, all 64 nodes verified their samples within 18 s; without that, none did. 4 of 64 nodes did not yet hold their own new rows at `T_s`, so **AIP-7 needs an overlap rule**: the custody condition should apply to the previous era's rows until the overlap ends.
+- **Churn** (32 nodes; one leaves and one joins every 10 s for 300 s, 78% replaced). No row lost all its holders (fewest 1); a row below 4 holders returned to 4 after a median of 41 s (p90 139 s). 27 of 250 verdicts (11%) were false alarms from request timeouts, likely refresh lookups competing with sample requests; not fully isolated.
+- **Selective custodians** (64 nodes). Views split only on rows whose 4 custodians are all adversarial. Placing adversaries on 2 custodian sets captured 9–45 rows, and 6 of 208 unfavoured honest verdicts were convinced; with 12 captured rows every unfavoured node failed. An honest reconstructor healed every split. With a colluding writer, honest custodians of withheld rows refuse the segment even when their samples verify, so only 4–14% of honest verdicts were convinced. Convinced nodes decide in 5–10 s, unconvinced ones at 30 s. These are the inputs `q` and `τ` for the fork-choice simulation (Section 11c): `q` stays well below the 0.4–0.6 band where AIP-7 as first written split.
+- **128 nodes** is this machine's limit: honest sampling 256 of 256 available but with a median of 27.5 s, just under `T_s`, and adversarial and handover rounds gave false alarms from overload. About 10 requests per segment fail fast even for one node alone, possibly because `get_closest_peers` returns peers without addresses (unverified). Larger networks need several machines.
+
+Fixed during the runs: timed-out lookups were cached as a custodian set of only the node itself (now not cached, and retried each round); custodian row checks starved sample checks during the handover (samples now have their own CPU permits); stale previous-era lookups are dropped when the overlap ends; the custody condition now applies to the rows custodied when sampling started. Deviations: the overlap is a harness duration; the reconstructor is started by the harness, not by a trigger; recovered proof sets are recomputed by FK20, not decoded over G1. Not done: an automatic reconstructor trigger and several reconstructors, G1 decoding of proof sets, churn during an era change, and multi-machine runs.
+
 ## 11. Work breakdown
 
 | Step | Content | Effort (person-weeks) |
@@ -196,4 +209,5 @@ Steps 1–4 (4–4.5 person-weeks) answer questions 1–4 and the simulated half
   - 再接进节点：含 `mark_live` 而本节点尚未确认可用的区块按待定导入，不计权重、不在其上出块、不越过它归档，可用后补算权重，T_retry 后视为无效。
 - **对抗场景**：扣留数据的写入者、错误证明、不一致的校验行、选择性托管节点、沉默托管节点、节点进出。
 - **规模**：4 核云主机单进程约 32–64 个节点，几百个节点要用 Mac mini 或多台机器。这个规模下公式给出 S_e = 1，分层通过人为调高 S_e 来测，结果按主题报告以便外推。
+- **第 3 步结果**：重建者在拿到 ≥ 128 行时恢复其余行（32 节点下解码 7.7 秒，FK20 每行每核 8.7 秒、占 97%），48 秒内所有行恢复 4 个持有者；127 行时不恢复，所有节点判为不可用。64 节点：诚实抽样 128/128 可用，中位 10.6 秒，扣留全部被发现，无误报。era 交接：新托管者全部从上一 era 托管者拉行；抽样节点也问上一 era 托管者时全部 64 个节点 18 秒内通过，否则全部失败；4/64 个节点到 T_s 时尚未拿到自己的新行，AIP-7 需要交接期规则。节点进出（300 秒换掉 78%）：没有行丢失全部持有者，但有 11% 的误报（请求超时）。选择性托管：只有 4 个托管者全是对手的行才会分裂视图，诚实重建者能修复所有分裂；与写入者合谋时只有 4–14% 的诚实判定被说服，远低于分叉选择模拟中会分裂的区间。128 节点已到单机上限，更大规模需要多台机器。
 - **工作量**：约 5–5.5 人周；前四步 4–4.5 人周，可与 PoC-2 并行。

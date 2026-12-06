@@ -12362,6 +12362,7 @@ dependencies = [
  "subspace-core-primitives",
  "subspace-das",
  "subspace-data-segments",
+ "subspace-kzg",
  "subspace-networking",
  "subspace-process",
  "tokio",

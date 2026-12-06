@@ -93,9 +93,43 @@ impl CustodyStore {
         self.withheld.lock().clear();
     }
 
+    /// Drop a row (and its cached extension).
+    pub fn remove(&self, key: &RowKey) -> bool {
+        self.extended.lock().remove(key);
+        self.withheld.lock().remove(key);
+        self.rows.lock().remove(key).is_some()
+    }
+
+    /// All rows held.
+    pub fn keys(&self) -> Vec<RowKey> {
+        let mut keys: Vec<RowKey> = self.rows.lock().keys().copied().collect();
+        keys.sort();
+        keys
+    }
+
+    /// Drop all cached extensions (rows are kept).
+    pub fn clear_extended(&self) {
+        self.extended.lock().clear();
+    }
+
+    /// Drop a row's cached extension (the row is kept).
+    pub fn drop_extended(&self, key: &RowKey) {
+        self.extended.lock().remove(key);
+    }
+
     /// Drop a segment's rows (its blob became `Live` or `Dropped`).
     pub fn remove_segment(&self, data_index: DataIndex) {
         self.rows.lock().retain(|(d, _), _| *d != data_index);
+        let keys: Vec<RowKey> = self
+            .extended
+            .lock()
+            .iter()
+            .map(|(k, _)| *k)
+            .filter(|(d, _)| *d == data_index)
+            .collect();
+        for k in keys {
+            self.extended.lock().remove(&k);
+        }
         self.withheld.lock().retain(|(d, _), _| *d != data_index);
     }
 

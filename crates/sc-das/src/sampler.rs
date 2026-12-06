@@ -2,7 +2,7 @@
 
 use crate::node::DasNode;
 use crate::segments::SegmentAnnouncement;
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use parity_scale_codec::Encode;
 use rand::RngExt;
 use rand::seq::SliceRandom;
@@ -33,8 +33,11 @@ pub struct SamplingReport {
     pub custody_held: bool,
     /// Rows of the segment this node custodies
     pub custody_rows: usize,
-    /// Wall time from start to the last sample (including the manifest check)
+    /// Wall time from start to the verdict (including the manifest check and the pull of
+    /// missing custody rows)
     pub elapsed: Duration,
+    /// Wall time from start until the samples alone were done (verified, or given up at `T_s`)
+    pub samples_time: Duration,
     /// Time of the manifest check
     pub manifest_time: Duration,
     /// CPU time verifying samples
@@ -67,6 +70,14 @@ pub struct SamplingReport {
     pub invalid: u64,
     /// Encoded request and response bytes
     pub bytes: u64,
+    /// Requests to the previous era's custodians during the handover overlap
+    pub previous_era_requests: u64,
+    /// Rows with samples that did not verify by `T_s`
+    pub failed_rows: Vec<RowIndex>,
+    /// Rows of the segment this node custodies that it did not hold when sampling started
+    pub custody_missing: usize,
+    /// Of those, rows it pulled while sampling
+    pub custody_pulled: usize,
 }
 
 impl SamplingReport {
@@ -92,6 +103,9 @@ struct RowOutcome {
     invalid: u64,
     bytes: u64,
     verify_time: Duration,
+    previous_era: u64,
+    row: RowIndex,
+    failed_row: bool,
 }
 
 /// `k` distinct `(row, group)` pairs drawn uniformly from the node's secret randomness, grouped by
@@ -136,9 +150,13 @@ impl DasNode {
                 return report;
             }
         };
+        let custodied_at_start: Vec<RowIndex> = (0..=u8::MAX)
+            .map(RowIndex)
+            .filter(|&row| self.custody.is_custodian(segment.data_index, row))
+            .collect();
         let draws = draw_samples(self.config.samples_per_segment);
         report.rows = draws.len();
-        let outcomes: Vec<RowOutcome> = futures::stream::iter(draws)
+        let sampling = futures::stream::iter(draws)
             .map(|(row, groups)| {
                 let das = Arc::clone(self);
                 let manifest = Arc::clone(&manifest);
@@ -148,8 +166,16 @@ impl DasNode {
                 }
             })
             .buffer_unordered(self.config.parallel_rows.max(1))
-            .collect()
-            .await;
+            .collect::<Vec<RowOutcome>>()
+            .map(|outcomes| (outcomes, start.elapsed()));
+        // A node holds the rows it custodies before it finds a segment available (AIP-7
+        // Section 3); rows it lacks (handover after an era change, joining, repair) are pulled
+        // while it samples, within the same `T_s`.
+        let custody = self.ensure_custody(segment.data_index, start + self.config.sample_window);
+        let ((outcomes, samples_time), pull) = futures::join!(sampling, custody);
+        report.samples_time = samples_time;
+        report.custody_missing = pull.missing;
+        report.custody_pulled = pull.pulled;
         for o in outcomes {
             report.verified += o.verified;
             report.local_rows += usize::from(o.local);
@@ -164,11 +190,20 @@ impl DasNode {
             report.invalid += o.invalid;
             report.bytes += o.bytes;
             report.verify_time += o.verify_time;
+            report.previous_era_requests += o.previous_era;
+            if o.failed_row {
+                report.failed_rows.push(o.row);
+            }
         }
+        report.failed_rows.sort();
         report.samples_ok = report.manifest_ok && report.verified == report.samples;
-        let (held, custodied) = self.holds_custody_rows(segment.data_index);
-        report.custody_held = held;
-        report.custody_rows = custodied;
+        // The custody condition applies to the rows the node custodied when it started
+        // sampling: its topics can change meanwhile (a refresh under churn, an era change), and
+        // rows it newly custodies are pulled by the next refresh's pull.
+        report.custody_held = custodied_at_start
+            .iter()
+            .all(|&row| self.store.contains(&(segment.data_index, row)));
+        report.custody_rows = custodied_at_start.len();
         report.elapsed = start.elapsed();
         let m = &self.metrics;
         m.sample_groups_local
@@ -200,7 +235,11 @@ impl DasNode {
         manifest: &Arc<CheckedManifest>,
         start: Instant,
     ) -> RowOutcome {
-        let mut outcome = RowOutcome::default();
+        let mut outcome = RowOutcome {
+            row,
+            ..RowOutcome::default()
+        };
+        let total = groups.len();
         let me = self.id();
         let key = (data_index, row);
         let mut pending = groups;
@@ -240,14 +279,34 @@ impl DasNode {
         }
 
         let reconstructors = self.reconstructors();
+        // During the handover overlap, the previous era's custodians of the row come after the
+        // current ones and before reconstructors.
+        let previous = if self.samples_previous_custodians() {
+            self.custody.previous_custodians(data_index, row).await
+        } else {
+            None
+        };
         let make_order = |custodians: &[PeerId]| {
             let mut order: Vec<_> = custodians.iter().copied().filter(|p| *p != me).collect();
             order.shuffle(&mut rand::rng());
             let count = order.len();
-            order.extend(reconstructors.iter().copied().filter(|p| *p != me));
-            (order, count)
+            let mut old: Vec<_> = previous
+                .iter()
+                .flat_map(|p| p.iter().copied())
+                .filter(|p| *p != me && !order.contains(p))
+                .collect();
+            old.shuffle(&mut rand::rng());
+            let old_count = old.len();
+            order.extend(old);
+            let fallback: Vec<_> = reconstructors
+                .iter()
+                .copied()
+                .filter(|p| *p != me && !order.contains(p))
+                .collect();
+            order.extend(fallback);
+            (order, count, old_count)
         };
-        let (mut order, mut custodian_count) = make_order(&custodians);
+        let (mut order, mut custodian_count, mut previous_count) = make_order(&custodians);
         let deadline = start + self.config.sample_window;
         let mut relooked = false;
         let mut attempt = 0usize;
@@ -256,8 +315,9 @@ impl DasNode {
         // Ask the custodians in random order, then reconstructors; repeat in rounds, with a
         // back-off between rounds and doubled per-attempt timeouts, until all groups verified
         // or `T_s` has passed. After the first failed round, look the custodians up again
-        // once: a cached lookup that missed custodians would otherwise fail the row.
-        'rounds: while !pending.is_empty() && Instant::now() < deadline && !order.is_empty() {
+        // once: a cached lookup that missed custodians would otherwise fail the row. With no
+        // one to ask (the lookup found no peer), look up again every round.
+        'rounds: while !pending.is_empty() && Instant::now() < deadline {
             if round > 0 {
                 // Back off, so that custodians that answer at once without the groups
                 // (withheld, or custody still filling) are not flooded.
@@ -265,13 +325,26 @@ impl DasNode {
                 let left = deadline.saturating_duration_since(Instant::now());
                 tokio::time::sleep(backoff.min(left)).await;
             }
+            if order.is_empty() {
+                let key = self.custody.key(data_index, row);
+                self.custody.forget(&key);
+                let fresh = self.custody.custodians(key).await;
+                outcome.relookups += 1;
+                (order, custodian_count, previous_count) = make_order(&fresh);
+                if order.is_empty() {
+                    round += 1;
+                    continue;
+                }
+            }
             let attempt_timeout = self.config.attempt_timeout * 2u32.pow(round.min(4));
             for (i, &peer) in order.iter().enumerate() {
                 if pending.is_empty() || Instant::now() >= deadline {
                     break 'rounds;
                 }
-                if i >= custodian_count {
+                if i >= custodian_count + previous_count {
                     outcome.fallbacks += 1;
+                } else if i >= custodian_count {
+                    outcome.previous_era += 1;
                 } else if attempt > 0 {
                     outcome.retries += 1;
                 }
@@ -328,13 +401,14 @@ impl DasNode {
                 let fresh = self.custody.custodians(key).await;
                 if *fresh != *custodians {
                     outcome.relookups += 1;
-                    (order, custodian_count) = make_order(&fresh);
+                    (order, custodian_count, previous_count) = make_order(&fresh);
                     // A fresh set is tried at once.
                     continue;
                 }
             }
             round += 1;
         }
+        outcome.failed_row = outcome.verified < total;
         outcome
     }
 
@@ -369,7 +443,14 @@ impl DasNode {
         }
         let setup = Arc::clone(&self.setup);
         let manifest = Arc::clone(manifest);
-        let _permit = self.config.cpu.acquire().await.expect("never closed");
+        let _permit = self
+            .config
+            .verify_cpu
+            .as_ref()
+            .unwrap_or(&self.config.cpu)
+            .acquire()
+            .await
+            .expect("never closed");
         tokio::task::spawn_blocking(move || {
             let start = Instant::now();
             let mut ok = Vec::new();
