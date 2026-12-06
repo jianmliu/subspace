@@ -887,6 +887,12 @@ pub mod pallet {
     /// PoC-2: `(head, tail, next segment of the head entry)` of `TicketPromotions`.
     #[pallet::storage]
     pub(super) type TicketPromotionBounds<T> = StorageValue<_, (u64, u64, u32), ValueQuery>;
+
+    /// PoC-2: `CumulativeTicketRate` before the first block at which each live-set version was
+    /// active for verification: the start of `Σ q_t` for `R̄_b` of blobs it first lists (AIP-6
+    /// Section 5.4.2). One entry per version that became active.
+    #[pallet::storage]
+    pub(super) type TicketRateAtActivation<T> = StorageMap<_, Twox64Concat, u32, u128>;
     // PoC-2 storage tickets (AIP-6 §5.4): storage end
 
     // PoC-2 plotting-rate estimator (AIP-6 §6): storage begin

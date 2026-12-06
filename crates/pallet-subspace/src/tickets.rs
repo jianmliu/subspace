@@ -39,10 +39,9 @@
 //!   first block at which the blob's first live-set version `v_b` is active for verification
 //!   (created `D_v` blocks before), not at `Live`: no ticket or consensus solution can name the blob
 //!   before then, so `q_t` accrued between `Live` and activation is no evidence either way. Each
-//!   era records the cumulative rate before its first block ([`TicketEraInfo::rate_before`]), so
-//!   the value at any block of a recorded era is exact; a blob is queued for a test when it is
-//!   listed and requeued each era until its version is active, which reads it while that era is
-//!   still recorded ([`BlobTicketState::rate_at_active`]). Until then the blob is not tested. Its
+//!   version records the cumulative rate before the first block at which it is active
+//!   ([`crate::pallet::TicketRateAtActivation`], one entry per version), and a blob's first test
+//!   after that reads it ([`BlobTicketState::rate_at_active`]). Until then the blob is not tested. Its
 //!   numerator counts only tickets (and consensus solutions) at ticket slots, since `Σ q_t` runs
 //!   over blocks; consensus solutions at other slots count for `ρ_b` only.
 //! - Per segment: counts until `Recoverable` ([`crate::pallet::SegmentTickets`]); per blob a
@@ -77,8 +76,9 @@
 use crate::pallet::{
     BlobTickets, Blobs, Config, CumulativeTicketRate, DataSegments, DataSlotSolutionsPerVersion,
     Event, LiveSetVersions, Pallet, SegmentTickets, SolutionRanges, TicketEras, TicketIds,
-    TicketIdsPrunedTo, TicketPromotionBounds, TicketPromotions, TicketSlotOfBlock, TicketSlots,
-    TicketTestQueue, TicketTestQueueBounds, TicketWeightTotal, TicketWeightTree, TicketsInBlock,
+    TicketIdsPrunedTo, TicketPromotionBounds, TicketPromotions, TicketRateAtActivation,
+    TicketSlotOfBlock, TicketSlots, TicketTestQueue, TicketTestQueueBounds, TicketWeightTotal,
+    TicketWeightTree, TicketsInBlock,
 };
 use crate::poisson::{self, ONE, fraction_q64};
 #[cfg(not(feature = "std"))]
@@ -202,9 +202,6 @@ pub struct TicketEraInfo<BlockNumber> {
     pub start_block: BlockNumber,
     /// Slot of its first block
     pub start_slot: Slot,
-    /// `CumulativeTicketRate` before its first block: before block `b` of the era it is
-    /// `rate_before + (b − start_block) · rate`
-    pub rate_before: u128,
 }
 
 /// A ticket slot: the slot of a block on this chain and what tickets from it are checked against.
@@ -257,6 +254,9 @@ pub struct BlobTicketState<BlockNumber> {
     /// so that tools reading the leading fields are unaffected)
     pub rate_at_active: Option<u128>,
 }
+
+/// Later versions searched for the start of `Σ q_t` of a version that was never itself active.
+const MAX_ACTIVATION_LOOKAHEAD: u32 = 16;
 
 /// Start of `Σ q_t` for a version (see [`BlobTicketState::rate_at_active`]).
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -482,8 +482,6 @@ impl<T: Config> Pallet<T> {
                 ticket_slot_share,
                 start_block: block_number,
                 start_slot: slot,
-                // Called before this block's rate is added
-                rate_before: CumulativeTicketRate::<T>::get(),
             },
         );
         // Release blobs that received tickets so far for a test (AIP-6 Section 5.7)
@@ -511,15 +509,25 @@ impl<T: Config> Pallet<T> {
 
         // The block's slot and PoT output, verified by block import, with what a sector audited
         // at it could at most name
+        let active_version = Self::active_live_set_version_at(block_number);
         TicketSlots::<T>::insert(
             slot,
             TicketSlotInfo {
                 proof_of_time,
                 block: block_number,
                 history_size: Self::history_size(),
-                active_version: Self::active_live_set_version_at(block_number),
+                active_version,
             },
         );
+        // First block at which a version is active: the start of `Σ q_t` for blobs it lists, before
+        // this block's rate is added
+        if let Some(version) = active_version
+            && !TicketRateAtActivation::<T>::contains_key(version)
+        {
+            TicketRateAtActivation::<T>::insert(version, CumulativeTicketRate::<T>::get());
+            weight.saturating_accrue(db.reads_writes(1, 1));
+        }
+        weight.saturating_accrue(db.reads(1));
         TicketSlotOfBlock::<T>::insert(block_number, slot);
         let window = Self::window_blocks();
         if let Some(expired) = block_number.checked_sub(&window.saturating_add(One::one()))
@@ -879,14 +887,14 @@ impl<T: Config> Pallet<T> {
     }
 
     /// A segment of `blob_id` was first listed at `version`: `v_b` is the first such version. The
-    /// blob is queued for a test, which reads the start of its `Σ q_t` once `v_b` is active.
+    /// start of its `Σ q_t` is recorded per version when the version becomes active
+    /// ([`crate::pallet::TicketRateAtActivation`]), so nothing per blob is needed here.
     pub(crate) fn note_blob_listed(blob_id: BlobId, version: u32) {
         BlobTickets::<T>::mutate(blob_id, |state| {
             if let Some(state) = state
                 && state.live_version.is_none()
             {
                 state.live_version = Some(version);
-                Self::queue_blob_test(blob_id, state);
             }
         });
     }
@@ -916,16 +924,11 @@ impl<T: Config> Pallet<T> {
         if active_at > frame_system::Pallet::<T>::block_number() {
             return RateAtActivation::NotActive;
         }
-        match TicketEras::<T>::get(Self::ticket_era_of(active_at)) {
-            Some(era) if era.start_block <= active_at => {
-                let blocks: u128 = active_at.saturating_sub(era.start_block).saturated_into();
-                RateAtActivation::At(
-                    era.rate_before
-                        .saturating_add(era.rate.saturating_mul(blocks)),
-                )
-            }
-            _ => RateAtActivation::Unknown,
-        }
+        // `version` itself may never have been the active one, if a later version was created
+        // within `D_v`; then the first later version to become active starts its `Σ q_t`
+        (version..version.saturating_add(MAX_ACTIVATION_LOOKAHEAD))
+            .find_map(TicketRateAtActivation::<T>::get)
+            .map_or(RateAtActivation::Unknown, RateAtActivation::At)
     }
 
     /// Count a verified consensus data-slot solution, from a block or a vote, once (AIP-6

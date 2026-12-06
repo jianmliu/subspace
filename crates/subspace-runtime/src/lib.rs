@@ -2092,6 +2092,38 @@ impl_runtime_apis! {
 }
 
 #[cfg(test)]
+mod poc2_weight_bounds {
+    use crate::{Runtime, SubspaceBlockWeights};
+    use frame_support::dispatch::DispatchClass;
+
+    /// PoC-2 calls that declare their worst case must fit a block: a per-entry weight raised in
+    /// `process_live_set_changes` once made `advance_live_set_version` exceed it on the dev chain
+    /// while every pallet test (with zero database weights) still passed.
+    #[test]
+    fn poc2_declared_weights_fit_the_block() {
+        let weights = SubspaceBlockWeights::get();
+        let normal = weights
+            .get(DispatchClass::Normal)
+            .max_extrinsic
+            .expect("normal extrinsics are limited");
+        let operational = weights
+            .get(DispatchClass::Operational)
+            .max_extrinsic
+            .expect("operational extrinsics are limited");
+        let advance = pallet_subspace::data_segments::advance_live_set_version_weight_bound::<Runtime>();
+        assert!(
+            advance.all_lte(normal),
+            "advance_live_set_version declares {advance:?}, more than {normal:?}"
+        );
+        let ticket = pallet_subspace::tickets::submit_ticket_weight::<Runtime>();
+        assert!(
+            ticket.all_lte(operational),
+            "ticket declares {ticket:?}, more than {operational:?}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use crate::{
         AccountId, Balance, Executive, Runtime, RuntimeCall, SignedExtra,

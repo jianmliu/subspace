@@ -288,10 +288,9 @@ impl<T: Config> Pallet<T> {
         LiveSetChanges::<T>::put(BoundedVec::truncate_from(rest));
         stats.weight::<T>().saturating_add(
             // The queue, `CurrentLiveSetVersion` (twice) and the working tree; each added segment,
-            // plus for its blob `note_blob_listed`: `BlobTickets` and the test queue's bounds and
-            // entry
+            // plus `BlobTickets` of its blob (`note_blob_listed`)
             db.reads_writes(4, 2)
-                .saturating_add(db.reads_writes(4, 5).saturating_mul(added)),
+                .saturating_add(db.reads_writes(3, 3).saturating_mul(added)),
         )
     }
 
@@ -301,7 +300,7 @@ impl<T: Config> Pallet<T> {
         UpdateStats::apply_bound(max_leaves)
             .weight::<T>()
             .saturating_add(db.reads_writes(4, 2))
-            .saturating_add(db.reads_writes(4, 5).saturating_mul(u64::from(max_entries)))
+            .saturating_add(db.reads_writes(3, 3).saturating_mul(u64::from(max_entries)))
     }
 
     // PoC-2 storage tickets: `submit_ticket` and `ticket_range` are in `crate::tickets`
