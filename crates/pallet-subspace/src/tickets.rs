@@ -34,10 +34,17 @@
 //!   fraction `β` of slots (measured per era) with range `r_t`, consensus solutions at every slot
 //!   with the voting range `r_v`; and a solution at a ticket slot is also within `r_t ≥ r_v`, so it
 //!   is the same ticket (same identifier), while one at another slot adds one.
-//! - `R̄_b = tickets on b at ticket slots / (256 n_b Σ_{blocks since Live} q_t)`: the cumulative
-//!   `Σ q_t` is one number ([`crate::pallet::CumulativeTicketRate`]), snapshotted when the blob
-//!   became `Live`. It runs over blocks, so its numerator counts only tickets (and consensus
-//!   solutions) at ticket slots; consensus solutions at other slots count for `ρ_b` only.
+//! - `R̄_b = tickets on b at ticket slots / (256 n_b Σ_{blocks since v_b is active} q_t)`: the
+//!   cumulative `Σ q_t` is one number ([`crate::pallet::CumulativeTicketRate`]). It starts at the
+//!   first block at which the blob's first live-set version `v_b` is active for verification
+//!   (created `D_v` blocks before), not at `Live`: no ticket or consensus solution can name the blob
+//!   before then, so `q_t` accrued between `Live` and activation is no evidence either way. Each
+//!   era records the cumulative rate before its first block ([`TicketEraInfo::rate_before`]), so
+//!   the value at any block of a recorded era is exact; a blob is queued for a test when it is
+//!   listed and requeued each era until its version is active, which reads it while that era is
+//!   still recorded ([`BlobTicketState::rate_at_active`]). Until then the blob is not tested. Its
+//!   numerator counts only tickets (and consensus solutions) at ticket slots, since `Σ q_t` runs
+//!   over blocks; consensus solutions at other slots count for `ρ_b` only.
 //! - Per segment: counts until `Recoverable` ([`crate::pallet::SegmentTickets`]); per blob a
 //!   histogram of segment counts, giving the segment with the fewest tickets in `O(1)` per ticket
 //!   ([`BlobTicketState`]). Deviation: AIP-6 Section 5.7 caps the histogram at `2 E_P` = 96, but
@@ -195,6 +202,9 @@ pub struct TicketEraInfo<BlockNumber> {
     pub start_block: BlockNumber,
     /// Slot of its first block
     pub start_slot: Slot,
+    /// `CumulativeTicketRate` before its first block: before block `b` of the era it is
+    /// `rate_before + (b − start_block) · rate`
+    pub rate_before: u128,
 }
 
 /// A ticket slot: the slot of a block on this chain and what tickets from it are checked against.
@@ -220,7 +230,8 @@ pub struct BlobTicketState<BlockNumber> {
     pub live_at: BlockNumber,
     /// Slot of that block: only tickets from later slots count
     pub live_slot: Slot,
-    /// `CumulativeTicketRate` when it became `Live`
+    /// `CumulativeTicketRate` when it became `Live`: the start of `Σ q_t` only as a conservative
+    /// fallback, when the rate at `v_b`'s activation can no longer be read
     pub rate_at_live: u128,
     /// `v_b`: first live-set version listing one of its segments
     pub live_version: Option<u32>,
@@ -241,6 +252,21 @@ pub struct BlobTicketState<BlockNumber> {
     pub recoverable: bool,
     /// Status its segments are being moved to, a few per block
     pub promotion: Option<DataSegmentStatus>,
+    /// `CumulativeTicketRate` before the first block at which `v_b` is active for verification:
+    /// the start of `Σ q_t` for `R̄_b`. `None` until read at a test after that block (kept last
+    /// so that tools reading the leading fields are unaffected)
+    pub rate_at_active: Option<u128>,
+}
+
+/// Start of `Σ q_t` for a version (see [`BlobTicketState::rate_at_active`]).
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum RateAtActivation {
+    /// The version is not active for verification yet: no ticket can name it
+    NotActive,
+    /// `CumulativeTicketRate` before the first block at which it is active
+    At(u128),
+    /// Active, but that block's era is no longer recorded (or the version is unknown)
+    Unknown,
 }
 
 /// Why a ticket is invalid.
@@ -456,6 +482,8 @@ impl<T: Config> Pallet<T> {
                 ticket_slot_share,
                 start_block: block_number,
                 start_slot: slot,
+                // Called before this block's rate is added
+                rate_before: CumulativeTicketRate::<T>::get(),
             },
         );
         // Release blobs that received tickets so far for a test (AIP-6 Section 5.7)
@@ -815,14 +843,7 @@ impl<T: Config> Pallet<T> {
         if at_ticket_slot {
             state.slot_tickets = state.slot_tickets.saturating_add(1);
         }
-        let current_era = Self::ticket_era_of(frame_system::Pallet::<T>::block_number());
-        if state.queued_era != Some(current_era) {
-            state.queued_era = Some(current_era);
-            TicketTestQueueBounds::<T>::mutate(|(_head, _released, tail)| {
-                TicketTestQueue::<T>::insert(*tail, blob_id);
-                *tail += 1;
-            });
-        }
+        Self::queue_blob_test(blob_id, &mut state);
         BlobTickets::<T>::insert(blob_id, state);
         Self::deposit_event(Event::TicketCounted {
             blob_id,
@@ -852,17 +873,59 @@ impl<T: Config> Pallet<T> {
                 queued_era: None,
                 recoverable: false,
                 promotion: None,
+                rate_at_active: None,
             },
         );
     }
 
-    /// A segment of `blob_id` was first listed at `version`: `v_b` is the first such version.
+    /// A segment of `blob_id` was first listed at `version`: `v_b` is the first such version. The
+    /// blob is queued for a test, which reads the start of its `Σ q_t` once `v_b` is active.
     pub(crate) fn note_blob_listed(blob_id: BlobId, version: u32) {
         BlobTickets::<T>::mutate(blob_id, |state| {
-            if let Some(state) = state {
-                state.live_version.get_or_insert(version);
+            if let Some(state) = state
+                && state.live_version.is_none()
+            {
+                state.live_version = Some(version);
+                Self::queue_blob_test(blob_id, state);
             }
         });
+    }
+
+    /// Queue a blob for a test at the next era boundary, once per era.
+    fn queue_blob_test(blob_id: BlobId, state: &mut BlobTicketState<BlockNumberFor<T>>) {
+        let current_era = Self::ticket_era_of(frame_system::Pallet::<T>::block_number());
+        if state.queued_era != Some(current_era) {
+            state.queued_era = Some(current_era);
+            TicketTestQueueBounds::<T>::mutate(|(_head, _released, tail)| {
+                TicketTestQueue::<T>::insert(*tail, blob_id);
+                *tail += 1;
+            });
+        }
+    }
+
+    /// `CumulativeTicketRate` before the first block at which `version` is active for
+    /// verification, `created_at + D_v` (the first block whose ticket slot can carry a ticket or
+    /// solution naming it), from that block's era record.
+    pub fn rate_at_activation(version: u32) -> RateAtActivation {
+        let Some(info) = LiveSetVersions::<T>::get(version) else {
+            return RateAtActivation::Unknown;
+        };
+        let active_at = info
+            .created_at
+            .saturating_add(T::LiveSetActivationDelay::get());
+        if active_at > frame_system::Pallet::<T>::block_number() {
+            return RateAtActivation::NotActive;
+        }
+        match TicketEras::<T>::get(Self::ticket_era_of(active_at)) {
+            Some(era) if era.start_block <= active_at => {
+                let blocks: u128 = active_at.saturating_sub(era.start_block).saturated_into();
+                RateAtActivation::At(
+                    era.rate_before
+                        .saturating_add(era.rate.saturating_mul(blocks)),
+                )
+            }
+            _ => RateAtActivation::Unknown,
+        }
     }
 
     /// Count a verified consensus data-slot solution, from a block or a vote, once (AIP-6
@@ -928,7 +991,7 @@ impl<T: Config> Pallet<T> {
     /// Run up to `max` released blob tests. Returns the weight.
     fn run_blob_tests(max: u32) -> Weight {
         let db = T::DbWeight::get();
-        let (mut head, released, tail) = TicketTestQueueBounds::<T>::get();
+        let (mut head, released, _tail) = TicketTestQueueBounds::<T>::get();
         let mut weight = db.reads(1);
         let mut done = 0;
         while head < released && done < max && weight.ref_time() < BLOB_TEST_WEIGHT_BUDGET {
@@ -939,21 +1002,25 @@ impl<T: Config> Pallet<T> {
             done += 1;
         }
         if done > 0 {
-            TicketTestQueueBounds::<T>::put((head, released, tail));
+            // A test may requeue its blob at the tail: write back only the head
+            TicketTestQueueBounds::<T>::mutate(|bounds| bounds.0 = head);
             weight.saturating_accrue(db.reads_writes(u64::from(done), u64::from(done) + 1));
         }
         weight
     }
 
     /// The rules of AIP-6 Section 5.4.3 for one blob. A blob that passes is queued for promotion,
-    /// applied a few segments per block ([`Self::process_promotions`]). Returns the weight, at most
-    /// [`max_blob_test_weight`] for the blob's segment count.
+    /// applied a few segments per block ([`Self::process_promotions`]). A `Live` blob whose
+    /// version `v_b` is not active yet is not tested but requeued for the next era: `Σ q_t` starts
+    /// at activation. Returns the weight, at most [`max_blob_test_weight`] for the blob's segment
+    /// count.
     pub fn test_blob(blob_id: BlobId) -> Weight {
         let db = T::DbWeight::get();
         let params = T::TicketParams::get();
-        // Blob state, blob, the first segment, the Fenwick query, the cumulative rate
+        // Blob state, blob, the first segment, the Fenwick query, the cumulative rate, the
+        // version and era of the activation
         let mut weight = db
-            .reads(4 + FENWICK_DEPTH)
+            .reads(6 + FENWICK_DEPTH)
             .saturating_add(Weight::from_parts(3 * POISSON_BASE_WEIGHT, 0));
         let Some(mut state) = BlobTickets::<T>::get(blob_id) else {
             return weight;
@@ -976,11 +1043,39 @@ impl<T: Config> Pallet<T> {
         };
         let segments = blob.segments;
         let mu = Self::expected_blob_tickets(segments, live_version);
-        let rate_since_live = CumulativeTicketRate::<T>::get().saturating_sub(state.rate_at_live);
         let mut terms = 0;
 
         let plotted = match status {
             DataSegmentStatus::Live => {
+                let rate_at_active = match state.rate_at_active {
+                    Some(rate) => rate,
+                    None => {
+                        let rate = match Self::rate_at_activation(live_version) {
+                            RateAtActivation::At(rate) => rate,
+                            RateAtActivation::NotActive => {
+                                // Not testable yet: no ticket can name it, and `Σ q_t` has not
+                                // started. Requeued so that the start is read while recorded.
+                                Self::queue_blob_test(blob_id, &mut state);
+                                BlobTickets::<T>::insert(blob_id, state);
+                                return weight.saturating_add(db.reads_writes(1, 3));
+                            }
+                            RateAtActivation::Unknown => {
+                                // Conservative: a longer `Σ q_t` only makes `R̄_b` harder to pass
+                                log::warn!(
+                                    "Ticket rate at activation of version {live_version} unknown; \
+                                     counting from Live"
+                                );
+                                state.rate_at_live
+                            }
+                        };
+                        state.rate_at_active = Some(rate);
+                        BlobTickets::<T>::insert(blob_id, state.clone());
+                        weight.saturating_accrue(db.writes(1));
+                        rate
+                    }
+                };
+                let rate_since_active =
+                    CumulativeTicketRate::<T>::get().saturating_sub(rate_at_active);
                 let (passed, used) = is_plotted(
                     &params,
                     state.tickets,
@@ -988,7 +1083,7 @@ impl<T: Config> Pallet<T> {
                     state.min_segment_tickets,
                     mu,
                     segments,
-                    rate_since_live,
+                    rate_since_active,
                 );
                 terms += used;
                 passed
@@ -1122,7 +1217,7 @@ impl<T: Config> Pallet<T> {
 /// such test.
 pub fn max_blob_test_weight<T: Config>(segments: u32) -> Weight {
     T::DbWeight::get()
-        .reads_writes(5 + FENWICK_DEPTH + u64::from(segments), 3)
+        .reads_writes(7 + FENWICK_DEPTH + u64::from(segments), 4)
         .saturating_add(Weight::from_parts(
             3 * (POISSON_BASE_WEIGHT + POISSON_TERM_WEIGHT * poisson::MAX_TAIL_TERMS),
             0,
@@ -1148,8 +1243,9 @@ pub fn submit_ticket_weight<T: Config>() -> Weight {
 ///
 /// `tickets` (every counted ticket) is the `ρ_b` numerator, against `μ_tickets`, which includes
 /// consensus solutions at slots without a block; `slot_tickets` (those at ticket slots) is the
-/// `R̄_b` numerator, against `256 n_b Σ q_t`, which runs over blocks. Returns the result and the
-/// Poisson tail terms summed.
+/// `R̄_b` numerator, against `256 n_b Σ q_t`, which runs over blocks since `v_b` became active.
+/// With no `Σ q_t` yet there is no replication evidence, and the blob does not pass. Returns the
+/// result and the Poisson tail terms summed.
 pub fn is_plotted(
     params: &TicketParams,
     tickets: u32,
@@ -1157,7 +1253,7 @@ pub fn is_plotted(
     min_segment_tickets: u32,
     expected_tickets: u128,
     segments: u32,
-    rate_since_live: u128,
+    rate_since_active: u128,
 ) -> (bool, u64) {
     let epsilon = fraction_q64(params.plotted_epsilon.0, params.plotted_epsilon.1);
     if min_segment_tickets < params.min_segment_tickets {
@@ -1169,11 +1265,11 @@ pub fn is_plotted(
         params.plotted_ratio,
         epsilon,
     );
-    if !relative {
+    if !relative || rate_since_active == 0 {
         return (false, terms);
     }
     // Expected tickets at one replica per piece: 256 n_b Σ q_t
-    let per_replica = rate_since_live
+    let per_replica = rate_since_active
         .saturating_mul(u128::from(PIECES_PER_SEGMENT))
         .saturating_mul(u128::from(segments));
     let (absolute, more) = poisson::lower_bound_at_least_counted(

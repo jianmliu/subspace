@@ -40,9 +40,17 @@
 //! # When an estimate exists
 //!
 //! The window covers only complete eras, so `R̂` stays fixed within an era (the quota of AIP-6
-//! Section 6 is set per era). [`PlottingRateWindow::estimate`] returns `Some` as soon as one era
-//! is complete, over however many complete eras exist (up to [`K_R`]), so a dev chain gets a value
-//! after its first era; it returns `None` before that, or when the denominator is zero.
+//! Section 6 is set per era). [`PlottingRateWindow::estimate`] returns `Some` only once the window
+//! holds the full [`K_R`] complete eras, and `None` before that or when the denominator is zero;
+//! users fall back to their floors meanwhile (the ticket range `r_t` to its floor).
+//!
+//! A shorter window is biased on a young chain: the space plotted at genesis (or before the
+//! estimator started) has `history_size ≥ h0` and reads as freshly plotted, so over `a` blocks
+//! `R̂ ≈ S / a` falls as 1/age. On the development chain it read about 1,500 sectors a day after
+//! one era and 75 after 20, and `r_t` followed it. Waiting for the full window spreads the genesis
+//! space over `K_R` eras (the first full window still reads it, at `S_0 / (K_R` eras`)`), and from
+//! the next era on the window starts after genesis, whose sectors then fall below `h0`.
+//!
 //! The first era after the estimator starts (genesis, or the runtime upgrade that adds it) may be
 //! partial; it starts at the first block finalized with the estimator.
 //!
@@ -195,9 +203,18 @@ impl EraAccumulator {
 }
 
 impl PlottingRateWindow {
-    /// `R̂` in sectors per day of [`BLOCKS_PER_DAY`] blocks, over the complete eras of the window.
-    /// `None` without a complete era or when `Σ τ_i / S_i` is zero.
+    /// `R̂` in sectors per day of [`BLOCKS_PER_DAY`] blocks, over the window of [`K_R`] complete
+    /// eras. `None` until the window holds `K_R` complete eras, or when `Σ τ_i / S_i` is zero.
     pub fn estimate(&self) -> Option<u64> {
+        if !self.eras.is_full() {
+            return None;
+        }
+        self.rate()
+    }
+
+    /// `N / Σ τ_i / S_i` in sectors per day over however many complete eras the window holds.
+    /// `None` without a complete era or when `Σ τ_i / S_i` is zero.
+    fn rate(&self) -> Option<u64> {
         let oldest = self.eras.first()?;
         let denominator = self.eras.iter().fold(0u128, |sum, era| {
             let lead = u128::from(era.start.saturating_sub(oldest.a0));
@@ -384,6 +401,25 @@ mod tests {
     }
 
     #[test]
+    fn young_chain_reads_genesis_space_as_new_until_the_window_is_full() {
+        // A dev chain: 1,000 sectors plotted at genesis, then 0.01 a block. Over a short window
+        // the genesis space reads as fresh (R̂ ∝ 1/age, many times the truth); the estimate waits
+        // for K_R eras.
+        let truth = 0.01 * BLOCKS_PER_DAY as f64;
+        let window = simulate(1_000, 0.01, 10, 50, 100, 300, 3);
+        assert_eq!(window.estimate(), None);
+        assert!(window.rate().unwrap() as f64 > 10.0 * truth);
+        let early = window.rate().unwrap();
+        // The first full window still includes genesis, spread over K_R eras
+        let window = simulate(1_000, 0.01, 10, 50, 100, 100 * u64::from(K_R), 3);
+        let first = window.estimate().unwrap();
+        assert!(first * 10 < early, "{first} {early}");
+        // Once the window starts after genesis, the genesis sectors are below h0
+        let window = simulate(1_000, 0.01, 10, 50, 100, 100 * (u64::from(K_R) + 2), 3);
+        assert_close(window.estimate().unwrap(), truth, 0.5);
+    }
+
+    #[test]
     fn matches_direct_formula() {
         // The running sums give exactly R̂ = N / Σ τ_i / S_i computed directly over the window
         let mut window = PlottingRateWindow::default();
@@ -411,8 +447,9 @@ mod tests {
             .map(|&(t, _, p)| (t - oldest.a0) as f64 * f64::from(PIECES_IN_SECTOR) / p as f64)
             .sum();
         let truth = n / d * BLOCKS_PER_DAY as f64;
-        // The estimate is rounded down to whole sectors a day
-        assert!((truth - window.estimate().unwrap() as f64).abs() < 1.0);
+        // The rate is rounded down to whole sectors a day; no estimate before K_R eras
+        assert!((truth - window.rate().unwrap() as f64).abs() < 1.0);
+        assert_eq!(window.estimate(), None);
 
         // A later era's anchor: h0 and a0 come from when that history size was reached
         let era3 = &window.eras[3];
@@ -433,6 +470,12 @@ mod tests {
             acc = acc.close(&mut window, era * 10 + 11);
             assert_eq!(window.eras.len(), (era as usize + 1).min(K_R as usize));
             assert_eq!(acc.counts.len(), window.eras.len());
+            // An estimate only once the window is full
+            assert_eq!(
+                window.estimate().is_some(),
+                era + 1 >= u64::from(K_R),
+                "era {era}"
+            );
         }
         // The oldest kept era is the sixth; its count covers itself and all later complete eras
         let oldest = &window.eras[0];
@@ -457,23 +500,33 @@ mod tests {
         // A complete era without solutions: zero denominator
         let mut window = PlottingRateWindow::default();
         let _ = acc.clone().close(&mut window, 11);
-        assert_eq!(window.estimate(), None);
+        assert_eq!(window.rate(), None);
 
         // Solutions all at τ = 0 (a0 = start = block of the solutions): zero denominator
         let mut window = PlottingRateWindow::default();
         let mut acc = EraAccumulator::new(5, (1, 5), &window);
         acc.note_solution(5, 1, 1 << 30);
         let _ = acc.close(&mut window, 6);
-        assert_eq!(window.estimate(), None);
+        assert_eq!(window.rate(), None);
 
-        // Only old sectors: N = 0, so R̂ = 0
+        // Only old sectors: N = 0, so R̂ = 0, but no estimate from one era
         let mut window = PlottingRateWindow::default();
         let mut acc = EraAccumulator::new(1, (3, 0), &window);
         for block in 1..=10 {
             acc.note_solution(block, 2, 1 << 30);
         }
         let _ = acc.close(&mut window, 11);
-        assert_eq!(window.estimate(), Some(0));
+        assert_eq!(window.rate(), Some(0));
+        assert_eq!(window.estimate(), None);
+
+        // A full window without solutions: still a zero denominator
+        let mut window = PlottingRateWindow::default();
+        let mut acc = EraAccumulator::new(1, (1, 0), &window);
+        for era in 0..u64::from(K_R) {
+            acc = acc.close(&mut window, era * 10 + 11);
+        }
+        assert!(window.eras.is_full());
+        assert_eq!(window.estimate(), None);
 
         // Degenerate solution ranges and sector sizes do not panic
         assert_eq!(sector_weight(0, 0), 1 << 64);
@@ -505,7 +558,7 @@ mod tests {
         );
         assert_eq!(era.weighted_offset, u * m * u128::from(tau));
         // R̂ = M / (M τ / 1 sector) = 1/τ per block, i.e. 14,400 / τ ≈ 0 per day
-        assert_eq!(window.estimate(), Some(0));
+        assert_eq!(window.rate(), Some(0));
 
         // Mainnet scale: 10^9 sectors, about 10^6 solutions in the window, half of them from
         // sectors plotted after a0, τ up to 10^5 blocks
@@ -527,11 +580,7 @@ mod tests {
             .step_by(100)
             .map(|b| 1_000.0 * b as f64 / 1e9)
             .sum();
-        assert_close(
-            window.estimate().unwrap(),
-            n / d * BLOCKS_PER_DAY as f64,
-            1e-6,
-        );
+        assert_close(window.rate().unwrap(), n / d * BLOCKS_PER_DAY as f64, 1e-6);
 
         // Saturation instead of panics far beyond the bound
         let mut acc = EraAccumulator::new(0, (1, 0), &PlottingRateWindow::default());

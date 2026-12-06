@@ -7,8 +7,8 @@ use crate::mock::{
 };
 use crate::poisson::{self, ONE, fraction_q64, poisson_tail_at_most};
 use crate::tickets::{
-    TicketError, TicketParams, is_plotted, is_recoverable, range_to_rate, ticket_range_for,
-    unclamped_ticket_range,
+    RateAtActivation, TicketError, TicketParams, is_plotted, is_recoverable, range_to_rate,
+    ticket_range_for, unclamped_ticket_range,
 };
 use crate::{Blobs, DataSegments, Event, pallet};
 use frame_support::assert_ok;
@@ -739,8 +739,12 @@ fn blobs_are_tested_at_era_boundaries() {
             progress_to_block(&keypair, 6, 1);
             // μ = 2 · 60 expected tickets at ρ = 1, and enough replication for R̄
             pallet::TicketWeightTotal::<Test>::put(q(60.0));
-            let rate_at_live = pallet::BlobTickets::<Test>::get(BLOB).unwrap().rate_at_live;
-            pallet::CumulativeTicketRate::<Test>::put(rate_at_live + q(0.1));
+            // Its version became active at block 5, where its test read the start of `Σ q_t`
+            let rate_at_active = pallet::BlobTickets::<Test>::get(BLOB)
+                .unwrap()
+                .rate_at_active
+                .unwrap();
+            pallet::CumulativeTicketRate::<Test>::put(rate_at_active + q(0.1));
 
             let mut id = 0;
             // Era 1 (blocks 5..=8): segment 0 gets 60, segment 1 gets 60 or 30 (ρ_j = 0.5)
@@ -791,25 +795,113 @@ fn blobs_are_tested_at_era_boundaries() {
     }
 }
 
-/// Only blobs that received tickets in an era are tested at its end, and at most `B_test` per block.
+/// Only blobs that received tickets in an era (or were listed, to read the start of their
+/// `Σ q_t`) are tested at its end, and at most `B_test` per block.
 #[test]
 fn only_touched_blobs_are_tested() {
     new_test_ext(allow_all_pot_extension()).execute_with(|| {
         let keypair = Keypair::generate();
         progress_to_block(&keypair, 2, 1);
         live_blob(BLOB, 1);
-        assert_ok!(Subspace::advance_live_set_version(RuntimeOrigin::root()));
-        progress_to_block(&keypair, 6, 1);
         assert_eq!(pallet::TicketTestQueueBounds::<Test>::get(), (0, 0, 0));
+        // Listed: queued, and tested at block 5, where its version is active
+        assert_ok!(Subspace::advance_live_set_version(RuntimeOrigin::root()));
+        assert_eq!(pallet::TicketTestQueueBounds::<Test>::get(), (0, 0, 1));
+        progress_to_block(&keypair, 6, 1);
+        assert_eq!(pallet::TicketTestQueueBounds::<Test>::get(), (1, 1, 1));
+        assert!(
+            pallet::BlobTickets::<Test>::get(BLOB)
+                .unwrap()
+                .rate_at_active
+                .is_some()
+        );
         let mut id = 0;
         add_tickets(DataSegmentIndex(0), 3, &mut id);
         // Queued once per era
-        assert_eq!(pallet::TicketTestQueueBounds::<Test>::get(), (0, 0, 1));
-        progress_to_block(&keypair, 9, 1);
-        assert_eq!(pallet::TicketTestQueueBounds::<Test>::get(), (1, 1, 1));
+        assert_eq!(pallet::TicketTestQueueBounds::<Test>::get(), (1, 1, 2));
         add_tickets(DataSegmentIndex(0), 1, &mut id);
         assert_eq!(pallet::TicketTestQueueBounds::<Test>::get(), (1, 1, 2));
+        progress_to_block(&keypair, 9, 1);
+        assert_eq!(pallet::TicketTestQueueBounds::<Test>::get(), (2, 2, 2));
+        add_tickets(DataSegmentIndex(0), 1, &mut id);
+        assert_eq!(pallet::TicketTestQueueBounds::<Test>::get(), (2, 2, 3));
     });
+}
+
+/// Dev-chain finding: `R̄_b`'s `Σ q_t` starts when the blob's version becomes active, not at
+/// `Live`. Before that the blob is not tested (and requeued), and `q_t` accrued between `Live` and
+/// activation does not count.
+#[test]
+fn ticket_rate_counts_from_activation() {
+    new_test_ext(allow_all_pot_extension()).execute_with(|| {
+        let keypair = Keypair::generate();
+        progress_to_block(&keypair, 2, 1);
+        let segments = live_blob(BLOB, 1);
+        let rate_at_live = pallet::BlobTickets::<Test>::get(BLOB).unwrap().rate_at_live;
+        // Listed at version 1, created at block 2: active from block 5 (D_v = 3)
+        assert_ok!(Subspace::advance_live_set_version(RuntimeOrigin::root()));
+        progress_to_block(&keypair, 3, 1);
+        // A large `Σ q_t` accrues before activation
+        let before_activation = q(1_000.0);
+        pallet::CumulativeTicketRate::<Test>::mutate(|rate| *rate += before_activation);
+        assert_eq!(Subspace::rate_at_activation(1), RateAtActivation::NotActive);
+
+        // Not testable before activation, however many tickets (μ = 0 here keeps the automatic
+        // test at block 5 from passing)
+        let mut id = 0;
+        add_tickets(segments[0], 100, &mut id);
+        Subspace::test_blob(BLOB);
+        let state = pallet::BlobTickets::<Test>::get(BLOB).unwrap();
+        assert_eq!((state.promotion, state.rate_at_active), (None, None));
+        // Still queued (once for era 0)
+        assert_eq!(state.queued_era, Some(0));
+
+        // The start is `CumulativeTicketRate` before block 5, read by the test at block 5
+        progress_to_block(&keypair, 4, 1);
+        let before_block_5 = pallet::CumulativeTicketRate::<Test>::get();
+        progress_to_block(&keypair, 6, 1);
+        assert_eq!(
+            Subspace::rate_at_activation(1),
+            RateAtActivation::At(before_block_5)
+        );
+        let state = pallet::BlobTickets::<Test>::get(BLOB).unwrap();
+        assert_eq!(state.rate_at_active, Some(before_block_5));
+        assert_eq!(state.promotion, None);
+        assert!(before_block_5 >= rate_at_live + before_activation);
+
+        // 100 tickets against 50 expected at one replica per piece since activation: `Plotted`.
+        // Counted from `Live`, the expectation would include the large accrual and fail.
+        pallet::TicketWeightTotal::<Test>::put(q(40.0));
+        let since_active = q(50.0 / 256.0);
+        pallet::CumulativeTicketRate::<Test>::put(before_block_5 + since_active);
+        let mu = Subspace::expected_blob_tickets(1, 1);
+        let params = TicketParams::AIP6;
+        assert!(
+            !is_plotted(
+                &params,
+                100,
+                100,
+                100,
+                mu,
+                1,
+                before_block_5 + since_active - rate_at_live
+            )
+            .0
+        );
+        Subspace::test_blob(BLOB);
+        assert_eq!(
+            pallet::BlobTickets::<Test>::get(BLOB).unwrap().promotion,
+            Some(DataSegmentStatus::Recoverable)
+        );
+    });
+}
+
+/// No `Σ q_t` means no replication evidence: a zero expectation never passes `R̄_b`.
+#[test]
+fn zero_ticket_rate_is_not_plotted() {
+    let params = TicketParams::AIP6;
+    assert!(!is_plotted(&params, 100, 100, 100, q(40.0), 1, 0).0);
+    assert!(is_plotted(&params, 100, 100, 100, q(40.0), 1, q(50.0 / 256.0)).0);
 }
 
 /// Live blob of `segments` segments listed at version 1, at block 6, with `μ_j` expected tickets
@@ -825,9 +917,12 @@ fn blob_with_expectation(
     assert_ok!(Subspace::advance_live_set_version(RuntimeOrigin::root()));
     progress_to_block(keypair, 6, 1);
     pallet::TicketWeightTotal::<Test>::put(q(mu_j));
-    let rate_at_live = pallet::BlobTickets::<Test>::get(BLOB).unwrap().rate_at_live;
+    let rate_at_active = pallet::BlobTickets::<Test>::get(BLOB)
+        .unwrap()
+        .rate_at_active
+        .unwrap();
     pallet::CumulativeTicketRate::<Test>::put(
-        rate_at_live + q(per_replica / 256.0 / f64::from(segments)),
+        rate_at_active + q(per_replica / 256.0 / f64::from(segments)),
     );
     indexes
 }

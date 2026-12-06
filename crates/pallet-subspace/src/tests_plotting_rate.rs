@@ -112,7 +112,8 @@ fn estimate_from_blocks_and_votes() {
         // Direct computation: (block, history_size) of every counted solution
         let mut counted = Vec::new();
         let mut history_at = Vec::new(); // (block, chain history size at finalization)
-        for n in 1..=era * 3 {
+        let eras = u64::from(K_R);
+        for n in 1..=era * eras {
             start_block(&keypair, n, 2 + (n.saturating_sub(2)) / 2);
             archive_to(2 + n / 2);
             history_at.push((n, Subspace::history_size().get()));
@@ -122,15 +123,14 @@ fn estimate_from_blocks_and_votes() {
             counted.push((n, 1));
             counted.push((n, 1));
             vote(&keypair, 3, 2 + n / 2, true);
-            if n <= era {
-                // Not even the block that closes the first era is finalized yet
-                assert_eq!(Subspace::plotting_rate_estimate(), None);
-            }
+            // No estimate until the window holds K_R complete eras: the block that closes the
+            // last one is not finalized yet
+            assert_eq!(Subspace::plotting_rate_estimate(), None);
         }
-        // Finalize the last block: three complete eras
-        <Subspace as Hooks<u64>>::on_finalize(era * 3);
+        // Finalize the last block: K_R complete eras
+        <Subspace as Hooks<u64>>::on_finalize(era * eras);
         let window = pallet::PlottingRateWindow::<Test>::get();
-        assert_eq!(window.eras.len(), 3);
+        assert_eq!(window.eras.len(), K_R as usize);
         assert!(pallet::PlottingRatePendingVotes::<Test>::get().is_empty());
 
         // The window starts at block 1 with the history size at block 1, reached at block 1
@@ -147,7 +147,7 @@ fn estimate_from_blocks_and_votes() {
 
         let n = counted.iter().filter(|(_, h)| *h >= h0).count();
         // Only the blocks' solutions are new
-        assert_eq!(n as u64, era * 3);
+        assert_eq!(n as u64, era * eras);
         let n = n as f64;
         let d: f64 = counted
             .iter()
@@ -155,8 +155,9 @@ fn estimate_from_blocks_and_votes() {
             .sum();
         let expected = n / d * BLOCKS_PER_DAY as f64;
         let estimate = Subspace::plotting_rate_estimate().unwrap() as f64;
+        // Rounded down to whole sectors a day
         assert!(
-            (estimate / expected - 1.0).abs() < 1e-6,
+            (0.0..1.0).contains(&(expected - estimate)),
             "{estimate} {expected}"
         );
         assert!(estimate > 0.0);
@@ -164,32 +165,38 @@ fn estimate_from_blocks_and_votes() {
 }
 
 #[test]
-fn some_after_first_era_and_window_rolls() {
+fn none_until_window_is_full_and_window_rolls() {
     new_test_ext(allow_all_pot_extension()).execute_with(|| {
         let keypair = Keypair::generate();
         let era = u64::from(<Test as Config>::EraDuration::get());
+        let full = era * u64::from(K_R);
         // All solutions from sectors plotted at the current history (every sector is new):
-        // R̂ = N / Σ τ_i / S_i is then of order S per window length, and positive
-        for n in 1..=era {
+        // R̂ = N / Σ τ_i / S_i is then of order S per window length, and positive. Until the
+        // window holds K_R complete eras there is no estimate, though eras are complete.
+        for n in 1..=full {
             start_block(&keypair, n, 1);
+            assert_eq!(Subspace::plotting_rate_estimate(), None, "block {n}");
         }
-        assert_eq!(Subspace::plotting_rate_estimate(), None);
-        start_block(&keypair, era + 1, 1);
-        let first = Subspace::plotting_rate_estimate().expect("one complete era");
-        // Solutions at τ = 0, 1, 2, 3 blocks, all new: R̂ = 4 S / 6 per block
-        let expected = 4.0 * sectors() / 6.0 * BLOCKS_PER_DAY as f64;
+        assert_eq!(
+            pallet::PlottingRateWindow::<Test>::get().eras.len(),
+            K_R as usize - 1
+        );
+        start_block(&keypair, full + 1, 1);
+        let first = Subspace::plotting_rate_estimate().expect("K_R complete eras");
+        // M = full solutions at τ = 0, 1, ..., M − 1 blocks, all new: R̂ = 2 S / (M − 1) per block
+        let expected = 2.0 * sectors() / (full - 1) as f64 * BLOCKS_PER_DAY as f64;
         assert!(
             (first as f64 / expected - 1.0).abs() < 1e-6,
             "{first} {expected}"
         );
 
         // Stays fixed within an era
-        start_block(&keypair, era + 2, 1);
+        start_block(&keypair, full + 2, 1);
         assert_eq!(Subspace::plotting_rate_estimate(), Some(first));
 
         // Rolls after K_R eras
         let total = era * (u64::from(K_R) + 3);
-        for n in era + 3..=total + 1 {
+        for n in full + 3..=total + 1 {
             start_block(&keypair, n, 1);
         }
         let window = pallet::PlottingRateWindow::<Test>::get();

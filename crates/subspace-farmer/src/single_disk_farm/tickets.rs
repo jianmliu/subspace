@@ -26,9 +26,11 @@ use subspace_core_primitives::PublicKey;
 use subspace_core_primitives::pos::PosSeed;
 use subspace_core_primitives::sectors::SectorIndex;
 use subspace_core_primitives::segments::HistorySize;
+use subspace_core_primitives::solutions::SolutionRange;
 use subspace_erasure_coding::ErasureCoding;
 use subspace_farmer_components::ReadAtSync;
 use subspace_farmer_components::auditing::{audit_plot_sync, audit_sector_sync};
+use subspace_farmer_components::proving::SolutionCandidates;
 use subspace_farmer_components::reading::ReadSectorRecordChunksMode;
 use subspace_farmer_components::sector::{SectorMetadataChecksummed, sector_size};
 use subspace_kzg::Kzg;
@@ -61,6 +63,31 @@ pub(super) struct FarmTicketsOptions<NC> {
     pub(super) read_sector_record_chunks_mode: ReadSectorRecordChunksMode,
     /// Small pool for ticket audits and proofs, apart from the farming pool
     pub(super) thread_pool: ThreadPool,
+}
+
+/// The range whose chunks are not submitted as tickets: the voting range when votes are possible
+/// (voting range above the block range), since consensus counts those chunks as votes. When the
+/// ranges are equal (development chains) no vote exists, and a chunk within the range is a ticket
+/// unless it won the block: the farm cannot tell from the slot which of its solutions, if any,
+/// authored the slot's block, so it submits them all and the runtime rejects the winner's ticket
+/// as a duplicate (it counted the block's own solution under the same identifier).
+fn ticket_exclusion_range(slot_info: &SlotInfo) -> Option<SolutionRange> {
+    (slot_info.voting_solution_range > slot_info.solution_range)
+        .then_some(slot_info.voting_solution_range)
+}
+
+/// Candidates outside [`ticket_exclusion_range`], if any.
+fn without_consensus<'a, Sector>(
+    candidates: SolutionCandidates<'a, Sector>,
+    exclusion_range: Option<SolutionRange>,
+) -> SolutionCandidates<'a, Sector>
+where
+    Sector: ReadAtSync + 'a,
+{
+    match exclusion_range {
+        Some(range) => candidates.excluding_solution_range(range),
+        None => candidates,
+    }
 }
 
 /// Submit storage tickets for every new block slot. Returns only if the node offers no slots or
@@ -165,10 +192,12 @@ where
     let Some(ticket_range) = data_slots.ticket_range() else {
         return;
     };
-    // Everything within the voting range is a consensus solution already
-    if max_tickets == 0 || ticket_range <= slot_info.voting_solution_range {
+    // Everything within the voting range is a consensus solution already, if votes are possible
+    let exclusion_range = ticket_exclusion_range(&slot_info);
+    if max_tickets == 0 || exclusion_range.is_some_and(|range| ticket_range <= range) {
         return;
     }
+
     let start = Instant::now();
     let plot = &**plot_file;
 
@@ -210,10 +239,7 @@ where
             audit_results
                 .into_iter()
                 .filter(|audit_result| {
-                    !audit_result
-                        .solution_candidates
-                        .clone()
-                        .excluding_solution_range(slot_info.voting_solution_range)
+                    !without_consensus(audit_result.solution_candidates.clone(), exclusion_range)
                         .is_empty()
                 })
                 .filter_map(|audit_result| {
@@ -252,9 +278,7 @@ where
             else {
                 return Ok(None);
             };
-            let candidates = audit_result
-                .solution_candidates
-                .excluding_solution_range(slot_info.voting_solution_range);
+            let candidates = without_consensus(audit_result.solution_candidates, exclusion_range);
             let table_generator =
                 PosTable::generator_for(is_post_cutover(*cutover, candidates.history_size()));
             // Data slots of segments that take tickets only, filtered before any proving
@@ -342,4 +366,30 @@ fn panic_message(panic: &(dyn Any + Send)) -> Option<&str> {
         .downcast_ref::<&str>()
         .copied()
         .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slot_info(solution_range: SolutionRange, voting_solution_range: SolutionRange) -> SlotInfo {
+        SlotInfo {
+            slot_number: 1,
+            global_challenge: Default::default(),
+            solution_range,
+            voting_solution_range,
+            proof_of_time: Default::default(),
+        }
+    }
+
+    /// Chunks within the voting range are left to consensus only when votes are possible; with
+    /// the voting range equal to the block range (no votes, as on development chains) they are
+    /// tickets.
+    #[test]
+    fn voting_range_excluded_only_when_votes_are_possible() {
+        assert_eq!(ticket_exclusion_range(&slot_info(100, 1_000)), Some(1_000));
+        assert_eq!(ticket_exclusion_range(&slot_info(100, 100)), None);
+        // Not expected, but no exclusion either
+        assert_eq!(ticket_exclusion_range(&slot_info(100, 50)), None);
+    }
 }
