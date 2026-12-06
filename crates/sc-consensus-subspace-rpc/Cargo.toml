@@ -24,6 +24,7 @@ sc-client-api.workspace = true
 sc-consensus-subspace.workspace = true
 sc-rpc.workspace = true
 sc-rpc-api.workspace = true
+sc-transaction-pool-api.workspace = true
 sc-utils.workspace = true
 serde = { workspace = true, features = ["alloc", "derive"] }
 sp-api.workspace = true

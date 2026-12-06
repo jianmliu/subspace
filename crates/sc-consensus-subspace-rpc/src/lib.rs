@@ -23,9 +23,10 @@ use sc_rpc::utils::{BoundedVecDeque, PendingSubscription};
 use sc_rpc_api::{UnsafeRpcError, check_if_safe};
 use sc_utils::mpsc::TracingUnboundedSender;
 use schnellru::{ByLength, LruMap};
-use sp_api::{ApiError, ProvideRuntimeApi};
+use sp_api::{ApiError, ApiExt, ProvideRuntimeApi};
 use sp_blockchain::HeaderBackend;
 use sp_consensus::SyncOracle;
+use sc_transaction_pool_api::OffchainTransactionPoolFactory;
 use sp_consensus_subspace::{ChainConstants, SignedTicket, SubspaceApi};
 use parity_scale_codec::Decode;
 use sp_core::{Bytes, H256};
@@ -302,8 +303,9 @@ impl CachedArchivedSegment {
 }
 
 /// Subspace RPC configuration
-pub struct SubspaceRpcConfig<Client, SO, AS>
+pub struct SubspaceRpcConfig<Block, Client, SO, AS>
 where
+    Block: BlockT,
     SO: SyncOracle + Send + Sync + Clone + 'static,
     AS: AuxStore + Send + Sync + 'static,
 {
@@ -330,6 +332,9 @@ where
     pub kzg: Kzg,
     /// Erasure coding instance
     pub erasure_coding: ErasureCoding,
+    /// Offchain transaction pool, for runtime calls that submit unsigned extrinsics
+    /// (`subspace_submitTicket`), as the slot worker registers it for votes
+    pub offchain_tx_pool_factory: OffchainTransactionPoolFactory<Block>,
 }
 
 /// Implements the [`SubspaceRpcApiServer`] trait for interacting with Subspace.
@@ -359,6 +364,7 @@ where
     max_pieces_in_sector: u16,
     kzg: Kzg,
     erasure_coding: ErasureCoding,
+    offchain_tx_pool_factory: OffchainTransactionPoolFactory<Block>,
     _block: PhantomData<Block>,
 }
 
@@ -378,7 +384,7 @@ where
     AS: AuxStore + Send + Sync + 'static,
 {
     /// Creates a new instance of the `SubspaceRpc` handler.
-    pub fn new(config: SubspaceRpcConfig<Client, SO, AS>) -> Result<Self, ApiError> {
+    pub fn new(config: SubspaceRpcConfig<Block, Client, SO, AS>) -> Result<Self, ApiError> {
         let info = config.client.info();
         let best_hash = info.best_hash;
         let genesis_hash = BlockHash::try_from(info.genesis_hash.as_ref())
@@ -417,6 +423,7 @@ where
             max_pieces_in_sector,
             kzg: config.kzg,
             erasure_coding: config.erasure_coding,
+            offchain_tx_pool_factory: config.offchain_tx_pool_factory,
             _block: PhantomData,
         })
     }
@@ -1090,8 +1097,14 @@ where
         let signed_ticket = SignedTicket::<PublicKey>::decode(&mut signed_ticket.as_ref())
             .map_err(|error| Error::StringError(format!("Invalid ticket encoding: {error}")))?;
         let best_hash = self.client.info().best_hash;
-        self.client
-            .runtime_api()
+        let mut runtime_api = self.client.runtime_api();
+        // `submit_ticket_extrinsic` submits through the offchain transaction pool, which is only
+        // available to a runtime call that has it registered
+        runtime_api.register_extension(
+            self.offchain_tx_pool_factory
+                .offchain_transaction_pool(best_hash),
+        );
+        runtime_api
             .submit_ticket_extrinsic(best_hash, signed_ticket)
             .map_err(runtime_api_error)
     }

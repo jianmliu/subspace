@@ -19,7 +19,7 @@ use sc_consensus_subspace::slot_worker::{
 };
 use sc_consensus_subspace_rpc::{SubspaceRpc, SubspaceRpcApiServer, SubspaceRpcConfig};
 use sc_rpc::SubscriptionTaskExecutor;
-use sc_transaction_pool_api::TransactionPool;
+use sc_transaction_pool_api::{OffchainTransactionPoolFactory, TransactionPool};
 use sp_api::ProvideRuntimeApi;
 use sp_block_builder::BlockBuilder;
 use sp_blockchain::{Error as BlockChainError, HeaderBackend, HeaderMetadata};
@@ -68,6 +68,8 @@ where
     pub erasure_coding: ErasureCoding,
     /// Backend used by the node.
     pub backend: Arc<B>,
+    /// Offchain transaction pool, for the ticket submission RPC
+    pub offchain_tx_pool_factory: OffchainTransactionPoolFactory<Block>,
 }
 
 /// Instantiate all full RPC extensions.
@@ -109,6 +111,7 @@ where
         kzg,
         erasure_coding,
         backend,
+        offchain_tx_pool_factory,
     } = deps;
 
     module.merge(System::new(client.clone(), pool).into_rpc())?;
@@ -127,6 +130,7 @@ where
             sync_oracle,
             kzg,
             erasure_coding,
+            offchain_tx_pool_factory,
         })?
         .into_rpc(),
     )?;

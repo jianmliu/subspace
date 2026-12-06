@@ -12270,6 +12270,7 @@ dependencies = [
  "sc-consensus-subspace",
  "sc-rpc",
  "sc-rpc-api",
+ "sc-transaction-pool-api",
  "sc-utils",
  "schnellru",
  "serde",
