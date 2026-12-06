@@ -102,7 +102,7 @@ impl<T: Config> Pallet<T> {
     ///
     /// Reads `CurrentLiveSetVersion` and at most [`ACTIVE_VERSION_LOOKUP_MAX_READS`] versions,
     /// however many versions were created within `D_v` blocks: see
-    /// [`Self::find_active_live_set_version`].
+    /// `Self::find_active_live_set_version`.
     pub fn active_live_set_version_at(block_number: BlockNumberFor<T>) -> Option<u32> {
         Self::find_active_live_set_version(block_number).0
     }
@@ -385,7 +385,7 @@ impl<T: Config> Pallet<T> {
         )
     }
 
-    /// Most weight of [`Self::process_live_set_changes`] for these budgets, whatever the tree, as
+    /// Most weight of `Self::process_live_set_changes` for these budgets, whatever the tree, as
     /// it counts its storage operations (the measured worst case is the benchmark
     /// `process_live_set_changes`; [`live_set_changes_weight`] is the larger of both).
     pub fn process_live_set_changes_weight_bound(max_leaves: u32, max_entries: u32) -> Weight {
@@ -536,9 +536,9 @@ fn seal_weight<T: Config>() -> Weight {
 }
 
 /// Declared weight of `advance_live_set_version`: its worst case, measured (benchmark
-/// `advance_live_set_version`): the change budget of [`Pallet::do_advance_live_set_version`] on
+/// `advance_live_set_version`): the change budget of `Pallet::do_advance_live_set_version` on
 /// the deepest tree right after a seal, and the seal. The call refunds down to the work it did,
-/// counted as [`Pallet::process_live_set_changes`] counts it.
+/// counted as `Pallet::process_live_set_changes` counts it.
 pub fn advance_live_set_version_weight_bound<T: Config>() -> Weight {
     use crate::weights::WeightInfo;
     T::WeightInfo::advance_live_set_version(
@@ -547,7 +547,7 @@ pub fn advance_live_set_version_weight_bound<T: Config>() -> Weight {
     )
 }
 
-/// Most storage reads and writes of one [`Pallet::do_set_data_segment_status`]: the segment,
+/// Most storage reads and writes of one `Pallet::do_set_data_segment_status`: the segment,
 /// `CountingDataSegments`, and the live-set change queue (its length, then the append).
 pub const STATUS_CHANGE_READS_WRITES: (u64, u64) = (3, 3);
 
@@ -672,7 +672,7 @@ const SOFT_EXPIRY_SEGMENT_READS_WRITES: (u64, u64) = (
 const SOFT_RELEASE_BLOB_READS_WRITES: (u64, u64) = (1, 1);
 
 /// Weight of soft-expiring one segment of an `AtHeight` release: its storage as counted
-/// ([`SOFT_EXPIRY_SEGMENT_READS_WRITES`] and its ticket counter and position bitmap deleted), or
+/// (`SOFT_EXPIRY_SEGMENT_READS_WRITES` and its ticket counter and position bitmap deleted), or
 /// as measured (benchmark `process_soft_expiry`, per segment), whichever is more.
 pub fn soft_expiry_segment_weight<T: Config>() -> Weight {
     let (r, w) = SOFT_EXPIRY_SEGMENT_READS_WRITES;

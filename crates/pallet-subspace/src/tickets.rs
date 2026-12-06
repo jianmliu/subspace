@@ -14,7 +14,7 @@
 //! checking an old slot through the PoT host function would make block import re-prove PoT
 //! (seconds per slot) and read historical state for the PoT parameters. The only PoT outputs the
 //! runtime has evidence for are those in block pre-digests, which block import verifies. So each
-//! block records `slot → (PoT output, block number)` ([`crate::pallet::TicketSlots`]), kept for
+//! block records `slot → (PoT output, block number)` (`crate::pallet::TicketSlots`), kept for
 //! `W_t` eras of blocks, and a ticket must name a recorded slot and carry its PoT output.
 //!
 //! - This deviates from AIP-6 Section 5.4.1 ("at each slot"): only slots with a block qualify,
@@ -30,29 +30,29 @@
 //! # Counting (AIP-6 Section 5.4.2)
 //!
 //! - `μ_tickets(b) = n_b × Σ_{s: v_s ≥ v_b} w_s / |live_{v_s}|` over consensus data-slot solutions,
-//!   kept in a Fenwick tree over live-set versions ([`crate::pallet::TicketWeightTree`]). A
+//!   kept in a Fenwick tree over live-set versions (`crate::pallet::TicketWeightTree`). A
 //!   solution's weight `w_s = β · r_t / r_v + [s is not at a ticket slot]`: tickets come at a
 //!   fraction `β` of slots (measured per era) with range `r_t`, consensus solutions at every slot
 //!   with the voting range `r_v`; and a solution at a ticket slot is also within `r_t ≥ r_v`, so it
 //!   is the same ticket (same identifier), while one at another slot adds one.
 //! - `R̄_b = tickets on b at ticket slots / (256 n_b Σ_{blocks since v_b is active} q_t)`: the
-//!   cumulative `Σ q_t` is one number ([`crate::pallet::CumulativeTicketRate`]). It starts at the
+//!   cumulative `Σ q_t` is one number (`crate::pallet::CumulativeTicketRate`). It starts at the
 //!   first block at which the blob's first live-set version `v_b` is active for verification
 //!   (created `D_v` blocks before), not at `Live`: no ticket or consensus solution can name the blob
 //!   before then, so `q_t` accrued between `Live` and activation is no evidence either way. Each
 //!   version records the cumulative rate before the first block at which it is active
-//!   ([`crate::pallet::TicketRateAtActivation`], one entry per version), and a blob's first test
+//!   (`crate::pallet::TicketRateAtActivation`, one entry per version), and a blob's first test
 //!   after that reads it ([`BlobTicketState::rate_at_active`]). Until then the blob is not tested. Its
 //!   numerator counts only tickets (and consensus solutions) at ticket slots, since `Σ q_t` runs
 //!   over blocks; consensus solutions at other slots count for `ρ_b` only.
-//! - Per segment: counts until `Recoverable` ([`crate::pallet::SegmentTickets`]); per blob a
+//! - Per segment: counts until `Recoverable` (`crate::pallet::SegmentTickets`); per blob a
 //!   histogram of segment counts, giving the segment with the fewest tickets in `O(1)` per ticket
 //!   ([`BlobTicketState`]). Deviation: AIP-6 Section 5.7 caps the histogram at `2 E_P` (400 at
 //!   `E_P` = 200); here [`TicketParams::segment_count_cap`] = 256, above the weakest segment's
 //!   count of an honest blob when it can pass (its segments then hold about `E_P` = 200 tickets,
 //!   the weakest fewer). At the cap the test reads every segment's counter for the true minimum.
 //! - Per segment also the piece positions its tickets cover, a 256-bit map
-//!   ([`crate::pallet::SegmentTicketPositions`]), and per blob the number of segments covering at
+//!   (`crate::pallet::SegmentTicketPositions`), and per blob the number of segments covering at
 //!   least [`MIN_SEGMENT_POSITIONS`] = 128 ([`BlobTicketState::covered_segments`]), both `O(1)`
 //!   per ticket. Addition to AIP-6: `Recoverable` needs every segment covered, besides the
 //!   `ρ_seg` bound. The bound counts tickets, not distinct pieces, so tickets concentrated on the
@@ -319,7 +319,7 @@ pub struct BlobTicketState<BlockNumber> {
     /// the fields tools read, so that they are unaffected)
     pub rate_at_active: Option<u128>,
     /// Its segments whose tickets cover at least [`MIN_SEGMENT_POSITIONS`] distinct piece
-    /// positions ([`SegmentTicketPositions`]): `Recoverable` needs all of them
+    /// positions (`SegmentTicketPositions`): `Recoverable` needs all of them
     pub covered_segments: u32,
 }
 
@@ -1152,7 +1152,7 @@ impl<T: Config> Pallet<T> {
     }
 
     /// The rules of AIP-6 Section 5.4.3 for one blob. A blob that passes is queued for promotion,
-    /// applied a few segments per block ([`Self::process_promotions`]). A `Live` blob whose
+    /// applied a few segments per block (`Self::process_promotions`). A `Live` blob whose
     /// version `v_b` is not active yet is not tested but requeued for the next era: `Σ q_t` starts
     /// at activation. So is a blob whose `Plotted` promotion is still in progress. Returns the weight, at most [`max_blob_test_weight`] for the blob's segment
     /// count.

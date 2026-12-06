@@ -3,7 +3,7 @@
 //! A sector of `pieces_in_sector` records is split at `H = ⌊φ · M⌋` (`history_slots`): offsets
 //! below `H` are history slots, drawn with `derive_piece_index` over `H` and encoded with
 //! [`SectorId::derive_evaluation_seed`]; offsets from `H` up are data slots. Each data slot stores
-//! the live-set version it was filled at in its [`RecordMetadata`], and is encoded with
+//! the live-set version it was filled at in its `RecordMetadata`, and is encoded with
 //! [`SectorId::derive_data_slot_evaluation_seed`] over that version and its record commitment. A
 //! data slot whose piece could not be fetched is left empty (version
 //! [`EMPTY_DATA_SLOT_VERSION`]): its record is a zero placeholder, stored unencoded, so the

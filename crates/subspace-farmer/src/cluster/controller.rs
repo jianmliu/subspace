@@ -683,9 +683,9 @@ impl NodeClient for ClusterNodeClient {
         }
     }
 
-    /// Fetched in chunks of [`LIVE_SET_CHUNK_SEGMENTS`], a whole list being larger than a NATS
+    /// Fetched in chunks of `LIVE_SET_CHUNK_SEGMENTS`, a whole list being larger than a NATS
     /// message; the list is bounded by the number of data segments on chain at `at`, as the
-    /// controller reports it (see [`assemble_live_set_chunks`])
+    /// controller reports it (see `assemble_live_set_chunks`)
     async fn live_set(
         &self,
         version: u32,
