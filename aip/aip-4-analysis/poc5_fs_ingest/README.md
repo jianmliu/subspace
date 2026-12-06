@@ -193,7 +193,7 @@ transfer = 8.6 s per operator at 1 Gbit/s, or 25.8 s if the writer's single 1 Gb
 
 ## 5. Proposed text for AIP-4
 
-The AIP itself was not edited.
+Adopted in AIP-4 (commit "AIP-4: check records by a Fiat–Shamir opening at ingestion and on reads").
 
 **Section 4 (Ingestion), replace the "Receipts" bullet with:**
 
