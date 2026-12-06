@@ -4,7 +4,7 @@ version = "0.1.0"
 authors = ["Jianming Liu"]
 edition.workspace = true
 license = "0BSD"
-description = "PoC-3 for AIP-2: node-side drand client (several relays, verification, cache, new-round stream)"
+description = "PoC-3 for AIP-2: node-side drand client (several relays, verification, cache, new-round stream) and beacon gossip"
 publish = false
 include = [
     "/src",
@@ -15,6 +15,7 @@ include = [
 async-trait.workspace = true
 futures.workspace = true
 hex = { workspace = true, features = ["std"] }
+parity-scale-codec = { workspace = true, features = ["std"] }
 parking_lot.workspace = true
 reqwest = { workspace = true, features = ["json", "rustls"] }
 serde = { workspace = true, features = ["derive"] }

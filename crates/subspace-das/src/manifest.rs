@@ -8,8 +8,9 @@
 //! `Kzg::poly` and `Kzg::commit`), as `subspace-data-segments::builder::build_from_commitments`
 //! does.
 
-use crate::grid::{ROWS, SOURCE_ROWS};
+use crate::grid::{ROWS, RowIndex, SOURCE_ROWS};
 use crate::setup::DasSetup;
+use rust_kzg_blst::types::g1::FsG1;
 use subspace_core_primitives::hashes::blake3_254_hash_to_scalar;
 use subspace_core_primitives::pieces::RecordCommitment;
 use subspace_core_primitives::segments::SegmentCommitment;
@@ -97,9 +98,65 @@ pub fn check_manifest(
     source: &[RecordCommitment],
     header_commitment: &SegmentCommitment,
 ) -> Result<(), ManifestError> {
-    let all = extend_manifest(setup, source)?;
-    if &segment_commitment(setup, &all)? != header_commitment {
-        return Err(ManifestError::SegmentCommitment);
+    CheckedManifest::check(setup, source, header_commitment).map(|_| ())
+}
+
+/// A segment's commitment manifest after [`check_manifest`]: the 256 record commitments the
+/// sampler (or custodian) then uses as `C_row` for every sample and row of the segment, kept
+/// both as bytes and decoded, so that each sample check needs no point decoding.
+#[derive(Debug, Clone)]
+pub struct CheckedManifest {
+    commitments: Vec<RecordCommitment>,
+    points: Vec<FsG1>,
+}
+
+impl CheckedManifest {
+    /// Check a manifest (128 source record commitments) against the segment commitment in the
+    /// header and keep the 256 record commitments it implies.
+    pub fn check(
+        setup: &DasSetup,
+        source: &[RecordCommitment],
+        header_commitment: &SegmentCommitment,
+    ) -> Result<Self, ManifestError> {
+        if source.len() != SOURCE_ROWS {
+            return Err(ManifestError::Length);
+        }
+        let points = source
+            .iter()
+            .enumerate()
+            .map(|(i, c)| Commitment::try_from(c).map_err(|_| ManifestError::Encoding(i)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let points = Commitment::vec_to_repr(
+            setup
+                .erasure_coding
+                .extend_commitments(&points)
+                .map_err(ManifestError::Kzg)?,
+        );
+        let commitments: Vec<RecordCommitment> = points
+            .iter()
+            .map(|p| RecordCommitment::from(Commitment::from(*p)))
+            .collect();
+        if &segment_commitment(setup, &commitments)? != header_commitment {
+            return Err(ManifestError::SegmentCommitment);
+        }
+        Ok(Self {
+            commitments,
+            points,
+        })
     }
-    Ok(())
+
+    /// The 256 record commitments, by row (piece position).
+    pub fn record_commitments(&self) -> &[RecordCommitment] {
+        &self.commitments
+    }
+
+    /// `C_row`, decoded.
+    pub fn row_commitment(&self, row: RowIndex) -> &FsG1 {
+        &self.points[usize::from(row.0)]
+    }
+
+    /// `C_row`, as bytes.
+    pub fn row_commitment_bytes(&self, row: RowIndex) -> &RecordCommitment {
+        &self.commitments[usize::from(row.0)]
+    }
 }

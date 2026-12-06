@@ -12001,11 +12001,31 @@ dependencies = [
  "async-trait",
  "futures",
  "hex",
+ "parity-scale-codec",
  "parking_lot 0.13.0",
  "reqwest",
  "serde",
  "serde_json",
  "sp-beacon",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "sc-bitcoin-follower"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "hex",
+ "parity-scale-codec",
+ "parking_lot 0.13.0",
+ "primitive-types",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sp-bitcoin-anchor",
+ "tempfile",
  "tokio",
  "tracing",
 ]
@@ -12327,6 +12347,24 @@ dependencies = [
  "subspace-networking",
  "subspace-rpc-primitives",
  "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "sc-das"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "parity-scale-codec",
+ "parking_lot 0.13.0",
+ "rand 0.10.4",
+ "schnellru",
+ "subspace-core-primitives",
+ "subspace-das",
+ "subspace-data-segments",
+ "subspace-networking",
+ "subspace-process",
+ "tokio",
  "tracing",
 ]
 
