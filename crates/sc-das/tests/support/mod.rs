@@ -39,11 +39,13 @@ fn verify_cpu() -> Arc<Semaphore> {
     Arc::clone(VERIFY.get_or_init(|| Arc::new(Semaphore::new(permits()))))
 }
 
+/// A permit per core but one, and at least 2: decoding takes `ReconstructPolicy::threads`
+/// permits at once, and `reconstruction.rs` decodes on 2.
 fn permits() -> usize {
     std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .saturating_sub(1)
-        .max(1)
+        .max(2)
 }
 
 pub fn config() -> DasConfig {
@@ -67,6 +69,8 @@ pub fn config() -> DasConfig {
             collect_window: Duration::from_secs(10),
             backoff: Duration::from_secs(5),
             max_attempts: 2,
+            // Decoding takes this many permits of `cpu` at once: no more than it has.
+            threads: permits(),
             ..ReconstructPolicy::default()
         },
         ..DasConfig::default()
