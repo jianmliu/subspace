@@ -9095,6 +9095,7 @@ dependencies = [
 name = "pallet-bitcoin-timestamps"
 version = "0.1.0"
 dependencies = [
+ "frame-benchmarking",
  "frame-support",
  "frame-system",
  "hex",
@@ -9102,6 +9103,7 @@ dependencies = [
  "scale-info",
  "serde",
  "serde_json",
+ "sp-bitcoin-anchor",
  "sp-core",
  "sp-io",
  "sp-runtime",
@@ -14332,7 +14334,9 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "parity-scale-codec",
+ "primitive-types",
  "scale-info",
+ "serde",
  "serde_json",
  "sha2 0.11.2",
 ]

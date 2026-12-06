@@ -217,6 +217,7 @@ sc-tracing = { git = "https://github.com/autonomys/polkadot-sdk", rev = "c2ece7a
 sc-transaction-pool = { git = "https://github.com/autonomys/polkadot-sdk", rev = "c2ece7ab11f8245193c3fe4c398e192e096e5394" }
 sc-transaction-pool-api = { git = "https://github.com/autonomys/polkadot-sdk", rev = "c2ece7ab11f8245193c3fe4c398e192e096e5394" }
 sc-utils = { git = "https://github.com/autonomys/polkadot-sdk", rev = "c2ece7ab11f8245193c3fe4c398e192e096e5394" }
+primitive-types = { version = "0.13.1", default-features = false }
 scale-info = { version = "2.11.6", default-features = false }
 schnellru = "0.2.4"
 schnorrkel = { version = "0.11.5", default-features = false }
@@ -229,6 +230,7 @@ sp-api = { git = "https://github.com/autonomys/polkadot-sdk", rev = "c2ece7ab11f
 sp-application-crypto = { git = "https://github.com/autonomys/polkadot-sdk", rev = "c2ece7ab11f8245193c3fe4c398e192e096e5394", default-features = false }
 sp-arithmetic = { git = "https://github.com/autonomys/polkadot-sdk", rev = "c2ece7ab11f8245193c3fe4c398e192e096e5394", default-features = false }
 sp-auto-id = { version = "0.1.0", path = "domains/primitives/auto-id", default-features = false }
+sp-bitcoin-anchor = { version = "0.1.0", path = "crates/sp-bitcoin-anchor", default-features = false }
 sp-block-builder = { git = "https://github.com/autonomys/polkadot-sdk", rev = "c2ece7ab11f8245193c3fe4c398e192e096e5394", default-features = false }
 sp-block-fees = { version = "0.1.0", path = "domains/primitives/block-fees", default-features = false }
 sp-blockchain = { git = "https://github.com/autonomys/polkadot-sdk", rev = "c2ece7ab11f8245193c3fe4c398e192e096e5394", default-features = false }
