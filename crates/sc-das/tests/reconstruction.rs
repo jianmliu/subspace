@@ -23,7 +23,7 @@ async fn reconstruction() {
     push_and_leave(&net, d, &rows).await;
     let collected = net
         .reconstructor
-        .collect_segment(d, Instant::now() + Duration::from_secs(4))
+        .collect_segment(d, collect_deadline())
         .await;
     assert_eq!(collected.pulled, 127, "{collected:?}");
     let report = net.reconstructor.reconstruct_segment(d, 2).await;
@@ -45,7 +45,7 @@ async fn reconstruction() {
     push_and_leave(&net, d, &rows).await;
     let collected = net
         .reconstructor
-        .collect_segment(d, Instant::now() + Duration::from_secs(4))
+        .collect_segment(d, collect_deadline())
         .await;
     assert_eq!(collected.pulled, 130, "{collected:?}");
     let report = net.reconstructor.reconstruct_segment(d, 2).await;
@@ -69,4 +69,11 @@ async fn reconstruction() {
         n.set_reconstructors(Vec::new());
     }
     assert!(sample_all(&net, d).await.into_iter().all(|a| a));
+}
+
+/// Until when the reconstructor collects rows. Past it, each row is still tried once; before it,
+/// a row whose fetch failed is retried. 4 s left no retry on Windows CI (debug build), where 3 of
+/// 127 rows failed their one try.
+fn collect_deadline() -> Instant {
+    Instant::now() + Duration::from_secs(30)
 }
