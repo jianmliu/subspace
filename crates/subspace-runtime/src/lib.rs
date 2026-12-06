@@ -191,13 +191,16 @@ const HARD_EXPIRY_GRACE_PERIOD: BlockNumber = 10;
 #[cfg(not(feature = "poc2-dev-params"))]
 const STORAGE_TICKET_PARAMS: pallet_subspace::tickets::TicketParams =
     pallet_subspace::tickets::TicketParams::AIP6;
-/// PoC-2 dev chain: AIP-6 values, except that the ticket range is at least 16 times the voting
-/// range. A single farmer's sector then yields about 1.3 tickets a block for a one-segment live
+/// PoC-2 dev chain: AIP-6 values, except that the ticket range is at least 3 times the voting
+/// range. A single farmer's sector then yields about 0.25 tickets a block for a one-segment live
 /// set (instead of about 0.08), so a blob reaches `Recoverable` within minutes of being plotted.
+/// At 16 times (about 1.3 a block) one farmer on a Mac mini M4 could not prove tickets fast
+/// enough (about 3 s each) and handled only about 40% of block slots, which the chain reads as
+/// low replication (implementation plan Section 5.4).
 #[cfg(feature = "poc2-dev-params")]
 const STORAGE_TICKET_PARAMS: pallet_subspace::tickets::TicketParams =
     pallet_subspace::tickets::TicketParams {
-        min_range_multiplier: 16,
+        min_range_multiplier: 3,
         ..pallet_subspace::tickets::TicketParams::AIP6
     };
 
