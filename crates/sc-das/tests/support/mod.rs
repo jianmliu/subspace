@@ -105,14 +105,26 @@ pub async fn sample_all(net: &Net, d: DataIndex) -> Vec<bool> {
         let segment = segment.clone();
         async move {
             let report = das.sample_segment(&segment).await;
-            if !report.available() && std::env::var("DAS_TEST_VERBOSE").is_ok() {
+            // Printed on every unavailable report: the test harness shows it only when the
+            // test fails, and it says which condition failed.
+            if !report.available() {
                 println!(
-                    "unavailable: verified {} of {}, custody missing {} pulled {}, failed rows {}, {:?}",
+                    "unavailable: manifest {}, verified {} of {}, custody held {} of {} rows \
+                     (missing {} pulled {}), failed rows {:?}, requests {} failed {} timeouts {} \
+                     retries {} invalid {}, {:?}",
+                    report.manifest_ok,
                     report.verified,
                     report.samples,
+                    report.custody_held,
+                    report.custody_rows,
                     report.custody_missing,
                     report.custody_pulled,
-                    report.failed_rows.len(),
+                    report.failed_rows,
+                    report.requests,
+                    report.failed_requests,
+                    report.timeouts,
+                    report.retries,
+                    report.invalid,
                     report.elapsed
                 );
             }
