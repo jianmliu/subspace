@@ -6,8 +6,12 @@
 //! Wrong data would need `z` to be one of at most 2^15 roots of a nonzero polynomial.
 
 use crate::curve::{self, Fr};
-use crate::{RECORD_SCALARS, Record, Setup, check_opening};
+use crate::{RECORD_SCALARS, Verifier, check_opening};
+#[cfg(feature = "std")]
+use crate::{Record, Setup};
+use alloc::vec::Vec;
 use kzg::{FFTSettings, Fr as _};
+use rust_kzg_blst::types::fft_settings::FsFFTSettings;
 use rust_kzg_blst::types::g1::FsG1;
 
 /// Domain tag of the Fiat–Shamir point.
@@ -28,6 +32,7 @@ pub fn point(com: &[u8; 48], data: &[[u8; 32]]) -> Fr {
 }
 
 /// Respondent: `(y, π)` for its record and the published data (its own scalars).
+#[cfg(feature = "std")]
 pub fn answer(setup: &Setup, record: &Record) -> (Fr, FsG1) {
     let data: Vec<[u8; 32]> = record.values.iter().map(|v| v.to_bytes()).collect();
     let z = point(&record.commitment_bytes(), &data);
@@ -38,10 +43,14 @@ pub fn answer(setup: &Setup, record: &Record) -> (Fr, FsG1) {
 /// (natural order) are `values`: `f(z) = (z^n − 1)/n · Σ v_i ω^i / (z − ω^i)`.
 /// `None` if `z` is in the domain (then `f(z)` is a value; not reachable with a hashed point
 /// except with negligible probability).
-pub fn evaluate_barycentric(setup: &Setup, values: &[Fr], z: &Fr) -> Option<Fr> {
+pub fn evaluate_barycentric(values: &[Fr], z: &Fr) -> Option<Fr> {
     let n = values.len();
+    if !n.is_power_of_two() {
+        return None;
+    }
+    let fft = FsFFTSettings::new(n.ilog2() as usize).ok()?;
     let roots: Vec<Fr> = (0..n)
-        .map(|i| setup.fft.get_expanded_roots_of_unity_at(i))
+        .map(|i| fft.get_expanded_roots_of_unity_at(i))
         .collect();
     let mut den: Vec<Fr> = roots.iter().map(|w| z.sub(w)).collect();
     if den.iter().any(|d| d.is_zero()) {
@@ -81,7 +90,7 @@ pub enum PublishError {
 
 /// The runtime's check of a publish answer.
 pub fn verify(
-    setup: &Setup,
+    verifier: &Verifier,
     com_bytes: &[u8; 48],
     data: &[[u8; 32]],
     y: &Fr,
@@ -97,11 +106,11 @@ pub fn verify(
         .collect::<Result<Vec<_>, _>>()?;
     let com = curve::g1_decode(com_bytes).ok_or(PublishError::Commitment)?;
     let z = point(com_bytes, data);
-    let fz = evaluate_barycentric(setup, &values, &z).ok_or(PublishError::WrongValue)?;
+    let fz = evaluate_barycentric(&values, &z).ok_or(PublishError::WrongValue)?;
     if !fz.equals(y) {
         return Err(PublishError::WrongValue);
     }
-    if !check_opening(setup, &com, &z, y, proof) {
+    if !check_opening(verifier, &com, &z, y, proof) {
         return Err(PublishError::BadOpening);
     }
     Ok(())

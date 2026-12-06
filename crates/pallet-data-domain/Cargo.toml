@@ -18,11 +18,12 @@ frame-system.workspace = true
 parity-scale-codec = { workspace = true, features = ["derive", "max-encoded-len"] }
 scale-info = { workspace = true, features = ["derive"] }
 sp-core.workspace = true
+sp-data-domain = { path = "../sp-data-domain", default-features = false }
 sp-runtime.workspace = true
 
 [dev-dependencies]
+kzg = { workspace = true, features = ["std"] }
 pallet-balances = { workspace = true, features = ["std"] }
-sp-data-domain.path = "../sp-data-domain"
 sp-io = { workspace = true, features = ["std"] }
 subspace-runtime-primitives = { workspace = true, features = ["std"] }
 
@@ -35,6 +36,7 @@ std = [
     "parity-scale-codec/std",
     "scale-info/std",
     "sp-core/std",
+    "sp-data-domain/std",
     "sp-runtime/std",
 ]
 

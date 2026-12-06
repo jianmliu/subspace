@@ -71,7 +71,14 @@ fn main() {
         let (t_ans, ok) = time(10_000, || answer_ok(&published.key_hash, &k2));
         assert!(ok);
         let (t_d2, out) = time(10, || {
-            dispute_d2(&setup, &id, &checked, alphas, &published.key_hash, &proofs)
+            dispute_d2(
+                &setup.verifier(),
+                &id,
+                &checked,
+                alphas,
+                &published.key_hash,
+                &proofs,
+            )
         });
         assert_eq!(out, D2::Passed);
         println!(
@@ -84,7 +91,7 @@ fn main() {
     let beta = rec.evaluate(&a);
     let proof = rec.open(&setup, &a);
     let (t, ok) = time(50, || {
-        sp_data_domain::check_opening(&setup, &rec.commitment, &a, &beta, &proof)
+        sp_data_domain::check_opening(&setup.verifier(), &rec.commitment, &a, &beta, &proof)
     });
     assert!(ok);
     println!("D1 / one KZG check at an arbitrary point: {t:.2} ms");
@@ -96,11 +103,11 @@ fn main() {
     let (t, (y, pi)) = time(5, || publish::answer(&setup, &rec));
     println!("publish answer (respondent: point, f(z), opening): {t:.1} ms");
     let (t, _) = time(5, || {
-        publish::evaluate_barycentric(&setup, &rec.values, &curve::hash_to_fr(b"z"))
+        publish::evaluate_barycentric(&rec.values, &curve::hash_to_fr(b"z"))
     });
     println!("barycentric evaluation over 2^15 (one batch inversion): {t:.1} ms");
     let (t, r) = time(5, || {
-        publish::verify(&setup, &rec.commitment_bytes(), &data, &y, &pi)
+        publish::verify(&setup.verifier(), &rec.commitment_bytes(), &data, &y, &pi)
     });
     assert_eq!(r, Ok(()));
     println!(
