@@ -7,7 +7,8 @@ use sc_das::testing::{start_node, zero_segment};
 use sc_das::writer::{load_segment, push_segment};
 use sc_das::{DasConfig, DasNode, EraParams, PendingFeed};
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use tokio::sync::Semaphore;
 
 use std::time::Duration;
 use subspace_das::{DasSetup, DataIndex, RowIndex};
@@ -21,8 +22,34 @@ pub struct Net {
     pub feed: Arc<PendingFeed>,
 }
 
+/// All nodes of a test network run on one machine, so they share one semaphore for CPU-heavy
+/// jobs (row checks, extensions), with a permit per core but one, as in the `das_step3` example.
+/// Without it, each node would take a permit per core: 8 nodes on 4 cores ran up to 32 such
+/// jobs at once, and a node answering samples (one request at a time, each waiting for a row
+/// extension) timed its peers out.
+fn cpu() -> Arc<Semaphore> {
+    static CPU: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    Arc::clone(CPU.get_or_init(|| Arc::new(Semaphore::new(permits()))))
+}
+
+/// Sample checks get their own permits, shared by all nodes, so that rows pulled at an era
+/// change do not delay them (see `DasConfig::verify_cpu`).
+fn verify_cpu() -> Arc<Semaphore> {
+    static VERIFY: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    Arc::clone(VERIFY.get_or_init(|| Arc::new(Semaphore::new(permits()))))
+}
+
+fn permits() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .saturating_sub(1)
+        .max(1)
+}
+
 pub fn config() -> DasConfig {
     DasConfig {
+        cpu: cpu(),
+        verify_cpu: Some(verify_cpu()),
         attempt_timeout: Duration::from_secs(2),
         // Keep the requests a server receives at once below the 50 that the networking
         // crate's request handler queues.
