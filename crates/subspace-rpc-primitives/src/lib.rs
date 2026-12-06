@@ -6,6 +6,7 @@ use std::time::Duration;
 use subspace_core_primitives::data_slots::DataSegmentStatus;
 use subspace_core_primitives::hashes::Blake3Hash;
 use subspace_core_primitives::objects::GlobalObjectMapping;
+use subspace_core_primitives::pot::PotOutput;
 use subspace_core_primitives::segments::{DataSegmentIndex, SegmentCommitment};
 use subspace_core_primitives::solutions::{LiveSetProof, RewardSignature, Solution, SolutionRange};
 use subspace_core_primitives::{BlockHash, BlockNumber, PublicKey, SlotNumber};
@@ -106,6 +107,9 @@ pub struct SlotInfo {
     pub solution_range: SolutionRange,
     /// Acceptable solution range for voting
     pub voting_solution_range: SolutionRange,
+    /// PoC-2: proof of time of the slot, from which `global_challenge` is derived. Storage
+    /// tickets carry it (AIP-6 Section 5.4.1, `Ticket::V0::proof_of_time`).
+    pub proof_of_time: PotOutput,
 }
 
 /// Response of a slot challenge consisting of an optional solution and

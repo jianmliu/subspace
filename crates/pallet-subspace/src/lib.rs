@@ -16,6 +16,12 @@ mod tests;
 mod tests_live_sum_tree;
 #[cfg(test)]
 mod tests_poc2;
+// PoC-2 plotting-rate estimator (AIP-6 §6)
+#[cfg(test)]
+mod tests_plotting_rate;
+// PoC-2 storage tickets (AIP-6 §5.4)
+#[cfg(test)]
+mod tests_tickets;
 
 #[cfg(feature = "runtime-benchmarks")]
 mod benchmarking;
@@ -25,6 +31,11 @@ pub mod data_segments;
 // PoC-2: the live-set sum tree of AIP-3 Section 4a
 pub mod extensions;
 pub mod live_sum_tree;
+// PoC-2 plotting-rate estimator (AIP-6 §6)
+pub mod plotting_rate;
+// PoC-2 storage tickets (AIP-6 §5.4): exact Poisson bounds and the ticket pipeline
+pub mod poisson;
+pub mod tickets;
 pub mod weights;
 
 use crate::extensions::weights::WeightInfo as ExtensionWeightInfo;
@@ -297,6 +308,10 @@ pub mod pallet {
         /// (AIP-3 Section 4)
         #[pallet::constant]
         type HardExpiryRatePermille: Get<u32>;
+
+        /// PoC-2: storage ticket parameters and the `Plotted` / `Recoverable` rules (AIP-6
+        /// Sections 5.4 and 8)
+        type TicketParams: Get<crate::tickets::TicketParams>;
     }
 
     #[derive(Debug, Default, Encode, Decode, TypeInfo)]
@@ -465,8 +480,16 @@ pub mod pallet {
         BlobDropped { blob_id: BlobId },
         /// PoC-2: a blob's retention predicate fired (soft expiry, AIP-3 Section 4)
         BlobReleased { blob_id: BlobId },
-        /// PoC-2: a blob became `Plotted` (AIP-6 Section 5.4)
+        /// PoC-2: a blob became `Plotted` (AIP-6 Section 5.4); `hits` is the number of tickets
+        /// counted, consensus solutions on its segments included
         BlobPlotted { blob_id: BlobId, hits: u32 },
+        /// PoC-2: a blob became `Recoverable` (AIP-6 Section 5.4.3)
+        BlobRecoverable { blob_id: BlobId },
+        /// PoC-2: a storage ticket (or a consensus solution on a candidate segment) was counted
+        TicketCounted {
+            blob_id: BlobId,
+            data_segment: DataSegmentIndex,
+        },
     }
 
     #[pallet::origin]
@@ -524,6 +547,8 @@ pub mod pallet {
         NotOwnerReleasable,
         /// PoC-2: the blob's predicate already fired
         BlobAlreadyReleased,
+        /// PoC-2: a ticket that no longer counts at dispatch
+        InvalidTicket,
     }
 
     /// Bounded mapping from block number to slot
@@ -780,13 +805,111 @@ pub mod pallet {
         ValueQuery,
     >;
 
-    /// PoC-2: hits per data segment from slots filled at or after its blob became listed.
+    // PoC-2 storage tickets (AIP-6 §5.4): storage begin
+    /// PoC-2: ticket slots, the slots of this chain's blocks, with the PoT output the block's
+    /// pre-digest carried and the block number; kept `W_t` eras of blocks (one entry a block).
     #[pallet::storage]
-    pub(super) type SegmentHits<T> = StorageMap<_, Twox64Concat, DataSegmentIndex, u32, ValueQuery>;
+    pub(super) type TicketSlots<T: Config> =
+        StorageMap<_, Twox64Concat, Slot, crate::tickets::TicketSlotInfo<BlockNumberFor<T>>>;
 
-    /// PoC-2: hits per blob.
+    /// PoC-2: the slot of each block in `TicketSlots`, to prune it.
     #[pallet::storage]
-    pub(super) type BlobHits<T> = StorageMap<_, Blake2_128Concat, BlobId, u32, ValueQuery>;
+    pub(super) type TicketSlotOfBlock<T: Config> =
+        StorageMap<_, Twox64Concat, BlockNumberFor<T>, Slot>;
+
+    /// PoC-2: ticket parameters per era, kept `W_t + 2` eras.
+    #[pallet::storage]
+    pub(super) type TicketEras<T: Config> =
+        StorageMap<_, Twox64Concat, u32, crate::tickets::TicketEraInfo<BlockNumberFor<T>>>;
+
+    /// PoC-2: identifiers of counted tickets and consensus solutions, by the era of their slot's
+    /// block; deleted once tickets of that era can no longer be included.
+    #[pallet::storage]
+    pub(super) type TicketIds<T> = StorageDoubleMap<
+        _,
+        Twox64Concat,
+        u32,
+        Blake2_128Concat,
+        crate::tickets::TicketId,
+        (),
+    >;
+
+    /// PoC-2: eras below this one have had their ticket identifiers deleted.
+    #[pallet::storage]
+    pub(super) type TicketIdsPrunedTo<T> = StorageValue<_, u32, ValueQuery>;
+
+    /// PoC-2: tickets included in this block (at most `T_blk`).
+    #[pallet::storage]
+    pub(super) type TicketsInBlock<T> = StorageValue<_, u32, ValueQuery>;
+
+    /// PoC-2: Fenwick tree over live-set versions of `Σ w / |live_v|` (Q64.64) over consensus
+    /// data-slot solutions, for `μ_tickets` (AIP-6 Section 5.4.2).
+    #[pallet::storage]
+    pub(super) type TicketWeightTree<T> = StorageMap<_, Twox64Concat, u32, u128, ValueQuery>;
+
+    /// PoC-2: sum of every entry of `TicketWeightTree`.
+    #[pallet::storage]
+    pub(super) type TicketWeightTotal<T> = StorageValue<_, u128, ValueQuery>;
+
+    /// PoC-2: `Σ q_t` over every block (Q64.64), for `R̄_b` (AIP-6 Section 5.4.2).
+    #[pallet::storage]
+    pub(super) type CumulativeTicketRate<T> = StorageValue<_, u128, ValueQuery>;
+
+    /// PoC-2: ticket counting per blob, from the time it becomes `Live`.
+    #[pallet::storage]
+    pub(super) type BlobTickets<T: Config> = StorageMap<
+        _,
+        Blake2_128Concat,
+        BlobId,
+        crate::tickets::BlobTicketState<BlockNumberFor<T>>,
+    >;
+
+    /// PoC-2: tickets per data segment, until its blob is `Recoverable`.
+    #[pallet::storage]
+    pub(super) type SegmentTickets<T> =
+        StorageMap<_, Twox64Concat, DataSegmentIndex, u32, ValueQuery>;
+
+    /// PoC-2: blobs queued for a test (AIP-6 Section 5.7), by position.
+    #[pallet::storage]
+    pub(super) type TicketTestQueue<T> = StorageMap<_, Twox64Concat, u64, BlobId>;
+
+    /// PoC-2: `(head, released, tail)` of `TicketTestQueue`: entries before `released` were queued
+    /// before the last era boundary and may be tested.
+    #[pallet::storage]
+    pub(super) type TicketTestQueueBounds<T> = StorageValue<_, (u64, u64, u64), ValueQuery>;
+
+    /// PoC-2: blobs that passed a rule, `(blob, target status, whether it was Live)`, by position;
+    /// their segments move a few hundred per block.
+    #[pallet::storage]
+    pub(super) type TicketPromotions<T> =
+        StorageMap<_, Twox64Concat, u64, (BlobId, DataSegmentStatus, bool)>;
+
+    /// PoC-2: `(head, tail, next segment of the head entry)` of `TicketPromotions`.
+    #[pallet::storage]
+    pub(super) type TicketPromotionBounds<T> = StorageValue<_, (u64, u64, u32), ValueQuery>;
+    // PoC-2 storage tickets (AIP-6 §5.4): storage end
+
+    // PoC-2 plotting-rate estimator (AIP-6 §6): storage begin
+    /// PoC-2: the complete eras of the plotting-rate window (at most `K_R`), written at era ends.
+    #[pallet::storage]
+    pub(super) type PlottingRateWindow<T> =
+        StorageValue<_, crate::plotting_rate::PlottingRateWindow, ValueQuery>;
+
+    /// PoC-2: the era being accumulated for the plotting-rate window, and when the current
+    /// history size was reached. `None` until the first block finalized with the estimator.
+    #[pallet::storage]
+    pub(super) type PlottingRateEra<T> =
+        StorageValue<_, crate::plotting_rate::EraAccumulator, OptionQuery>;
+
+    /// PoC-2: this block's votes with their `history_size`, counted for the plotting rate in
+    /// `on_finalize` only if the voter's reward was not revoked for equivocation.
+    #[pallet::storage]
+    pub(super) type PlottingRatePendingVotes<T> = StorageValue<
+        _,
+        BTreeMap<(PublicKey, SectorIndex, PieceOffset, ScalarBytes, Slot), u64>,
+        ValueQuery,
+    >;
+    // PoC-2 plotting-rate estimator (AIP-6 §6): storage end
 
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
@@ -807,6 +930,8 @@ pub mod pallet {
             if let Some(witness) = PendingBlockDataSlotHit::<T>::get() {
                 weight.saturating_accrue(Self::data_slot_hit_weight(&witness));
             }
+            // PoC-2 plotting-rate estimator (AIP-6 §6): counting in `on_finalize`
+            weight.saturating_accrue(Self::plotting_rate_weight());
             weight
         }
 
@@ -1064,6 +1189,19 @@ pub mod pallet {
         pub fn release_blob(origin: OriginFor<T>, blob_id: BlobId) -> DispatchResult {
             let who = ensure_signed(origin)?;
             Self::do_release_blob(who, blob_id)
+        }
+
+        /// PoC-2: a storage ticket (AIP-6 Section 5.4.4, stage E1), verified by
+        /// `SubspaceExtension` like a vote; counted here.
+        #[pallet::call_index(17)]
+        #[pallet::weight((crate::tickets::submit_ticket_weight::<T>(), DispatchClass::Operational))]
+        #[allow(clippy::boxed_local)]
+        pub fn ticket(
+            origin: OriginFor<T>,
+            signed_ticket: Box<sp_consensus_subspace::SignedTicket<T::AccountId>>,
+        ) -> DispatchResult {
+            T::SubspaceOrigin::ensure_origin(origin)?;
+            Self::do_submit_ticket(*signed_ticket)
         }
     }
 
@@ -1446,17 +1584,27 @@ impl<T: Config> Pallet<T> {
             }
         }
 
-        poc2_weight
+        // PoC-2 storage tickets (AIP-6 §5.4): record this block's slot as a ticket slot, start
+        // the ticket era at its first block (after the solution ranges moved and the estimator
+        // closed the previous era), run queued blob tests
+        poc2_weight.saturating_add(Self::tickets_on_initialize(
+            block_number,
+            current_slot,
+            pre_digest.pot_info().proof_of_time(),
+        ))
     }
 
     fn do_finalize(_block_number: BlockNumberFor<T>) {
+        // PoC-2 plotting-rate estimator (AIP-6 §6): count this block's solutions, equivocation-safe
+        Self::plotting_rate_on_finalize(_block_number);
+
         // PoC-2: count this block's data-slot solutions for `Plotted`, each solution once, and only
         // those whose reward survived equivocation checks (AIP-6 Section 5.4)
         if let Some(witness) = PendingBlockDataSlotHit::<T>::take()
-            && CurrentBlockAuthorInfo::<T>::get()
-                .is_some_and(|(.., reward_address)| reward_address.is_some())
+            && let Some((public_key, sector_index, piece_offset, _chunk, slot, Some(_))) =
+                CurrentBlockAuthorInfo::<T>::get()
         {
-            Self::note_data_slot_solution(&witness);
+            Self::note_data_slot_solution(public_key, sector_index, piece_offset, slot, &witness);
         }
         let voters = CurrentBlockVoters::<T>::get().unwrap_or_default();
         for (key, witness) in PendingDataSlotHits::<T>::take() {
@@ -1464,7 +1612,14 @@ impl<T: Config> Pallet<T> {
                 .get(&key)
                 .is_some_and(|(reward_address, _signature)| reward_address.is_some())
             {
-                Self::note_data_slot_solution(&witness);
+                let (public_key, sector_index, piece_offset, _chunk, slot) = key;
+                Self::note_data_slot_solution(
+                    public_key,
+                    sector_index,
+                    piece_offset,
+                    slot,
+                    &witness,
+                );
             }
         }
 
@@ -1589,6 +1744,9 @@ impl<T: Config> Pallet<T> {
                 frame_support::dispatch::DispatchClass::Mandatory,
             );
         }
+
+        // PoC-2 plotting-rate estimator (AIP-6 §6): counted in `on_finalize`
+        Self::note_plotting_rate_vote(&solution, slot);
 
         Self::deposit_event(Event::FarmerVote {
             public_key: solution.public_key,

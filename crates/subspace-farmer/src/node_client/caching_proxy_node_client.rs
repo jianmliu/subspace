@@ -12,9 +12,9 @@ use futures::{FutureExt, Stream, StreamExt, select};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use subspace_core_primitives::BlockHash;
 use subspace_core_primitives::pieces::{Piece, PieceIndex};
 use subspace_core_primitives::segments::{DataSegmentIndex, SegmentHeader, SegmentIndex};
+use subspace_core_primitives::{BlockHash, SlotNumber};
 use subspace_process::AsyncJoinOnDrop;
 use subspace_rpc_primitives::{
     DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership, LiveSetVersionInfo,
@@ -488,6 +488,16 @@ where
         at: Option<BlockHash>,
     ) -> anyhow::Result<Option<DataSegmentState>> {
         self.inner.data_segment(index, at).await
+    }
+
+    async fn submit_ticket(&self, signed_ticket: Vec<u8>) -> anyhow::Result<()> {
+        self.inner.submit_ticket(signed_ticket).await
+    }
+
+    async fn subscribe_block_slots(
+        &self,
+    ) -> anyhow::Result<Pin<Box<dyn Stream<Item = SlotNumber> + Send + 'static>>> {
+        self.inner.subscribe_block_slots().await
     }
 }
 

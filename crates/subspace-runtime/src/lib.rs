@@ -187,6 +187,24 @@ const HARD_EXPIRY_GRACE_PERIOD: BlockNumber = ERA_DURATION_IN_BLOCKS;
 #[cfg(feature = "poc2-dev-params")]
 const HARD_EXPIRY_GRACE_PERIOD: BlockNumber = 10;
 
+/// PoC-2: storage ticket parameters (AIP-6 Section 8).
+#[cfg(not(feature = "poc2-dev-params"))]
+const STORAGE_TICKET_PARAMS: pallet_subspace::tickets::TicketParams =
+    pallet_subspace::tickets::TicketParams::AIP6;
+/// PoC-2 dev chain: AIP-6 values, except that the ticket range is at least 16 times the voting
+/// range. A single farmer's sector then yields about 1.3 tickets a block for a one-segment live
+/// set (instead of about 0.08), so a blob reaches `Recoverable` within minutes of being plotted.
+#[cfg(feature = "poc2-dev-params")]
+const STORAGE_TICKET_PARAMS: pallet_subspace::tickets::TicketParams =
+    pallet_subspace::tickets::TicketParams {
+        min_range_multiplier: 16,
+        ..pallet_subspace::tickets::TicketParams::AIP6
+    };
+
+parameter_types! {
+    pub const StorageTicketParams: pallet_subspace::tickets::TicketParams = STORAGE_TICKET_PARAMS;
+}
+
 /// Tx range is adjusted every DOMAIN_TX_RANGE_ADJUSTMENT_INTERVAL blocks.
 const TX_RANGE_ADJUSTMENT_INTERVAL_BLOCKS: u64 = 100;
 
@@ -338,6 +356,8 @@ impl pallet_subspace::Config for Runtime {
     // PoC-2: G and x (AIP-3 Section 9: one era, 10% per era)
     type HardExpiryGracePeriod = ConstU32<HARD_EXPIRY_GRACE_PERIOD>;
     type HardExpiryRatePermille = ConstU32<100>;
+    // PoC-2: storage tickets (AIP-6 Sections 5.4 and 8)
+    type TicketParams = StorageTicketParams;
 }
 
 impl pallet_timestamp::Config for Runtime {

@@ -599,23 +599,28 @@ impl Node {
             .await
     }
 
-    /// Hits of a data segment
-    pub async fn segment_hits(
+    /// Storage tickets counted for a data segment (AIP-6 Section 5.4); 0 once its blob is
+    /// `Recoverable`, when the per-segment counter is deleted
+    pub async fn segment_tickets(
         &self,
         index: DataSegmentIndex,
         at: Option<H256>,
     ) -> anyhow::Result<u32> {
         Ok(self
-            .storage(&twox64_map_key(SUBSPACE_PALLET, "SegmentHits", &index), at)
+            .storage(&twox64_map_key(SUBSPACE_PALLET, "SegmentTickets", &index), at)
             .await?
             .unwrap_or_default())
     }
 
-    /// Hits of a blob
-    pub async fn blob_hits(&self, blob_id: &BlobId, at: Option<H256>) -> anyhow::Result<u32> {
+    /// Storage tickets counted for a blob, consensus solutions on its segments included
+    pub async fn blob_tickets(&self, blob_id: &BlobId, at: Option<H256>) -> anyhow::Result<u32> {
+        // Leading fields of `pallet_subspace::tickets::BlobTicketState`: live_at, live_slot,
+        // rate_at_live, live_version, tickets
+        type Prefix = (u32, u64, u128, Option<u32>, u32);
         Ok(self
-            .storage(&blake2_map_key(SUBSPACE_PALLET, "BlobHits", blob_id), at)
+            .storage::<Prefix>(&blake2_map_key(SUBSPACE_PALLET, "BlobTickets", blob_id), at)
             .await?
+            .map(|prefix| prefix.4)
             .unwrap_or_default())
     }
 

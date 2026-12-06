@@ -548,13 +548,13 @@ async fn print_status(node: &Node, blob_id: Option<&BlobId>) -> anyhow::Result<(
             .await?
             .ok_or_else(|| anyhow!("unknown blob"))?;
         println!(
-            "blob 0x{}: {:?}, {} segment(s), released {}, opened #{}, hits {}",
+            "blob 0x{}: {:?}, {} segment(s), released {}, opened #{}, tickets {}",
             hex::encode(blob_id),
             blob.status,
             blob.segments,
             blob.released,
             blob.opened_at,
-            node.blob_hits(blob_id, Some(best)).await?
+            node.blob_tickets(blob_id, Some(best)).await?
         );
         for index in &blob.data_segments {
             let info = node
@@ -562,12 +562,12 @@ async fn print_status(node: &Node, blob_id: Option<&BlobId>) -> anyhow::Result<(
                 .await?
                 .ok_or_else(|| anyhow!("data segment {} missing", index.0))?;
             println!(
-                "  data segment {}: {:?} since #{}, first listed in {:?}, hits {}",
+                "  data segment {}: {:?} since #{}, first listed in {:?}, tickets {}",
                 index.0,
                 info.status,
                 info.status_changed_at,
                 info.first_live_version,
-                node.segment_hits(*index, Some(best)).await?
+                node.segment_tickets(*index, Some(best)).await?
             );
         }
     }
@@ -826,17 +826,17 @@ impl Monitor {
             ));
         }
 
-        // Hits are counted at finalization of the block that carries the solution
+        // Consensus solutions count as tickets at finalization of the block that carries them
         if !data_hits.is_empty() {
             let mut changed = Vec::new();
             for index in &self.segments {
-                let hits = node.segment_hits(*index, Some(hash)).await?;
+                let hits = node.segment_tickets(*index, Some(hash)).await?;
                 if self.hits.insert(*index, hits) != Some(hits) {
                     changed.push(format!("{}={hits}", index.0));
                 }
             }
             let blob_hits = match &self.blob {
-                Some(blob_id) => node.blob_hits(blob_id, Some(hash)).await?,
+                Some(blob_id) => node.blob_tickets(blob_id, Some(hash)).await?,
                 None => 0,
             };
             lines.push(format!(

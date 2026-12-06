@@ -1,17 +1,19 @@
 //! Node client implementation that connects to node via RPC (WebSockets)
 
 use crate::node_client::{NodeClient, NodeClientExt};
+use crate::tickets::block_slot_from_digest_logs;
 use async_lock::Semaphore;
 use async_trait::async_trait;
 use futures::{Stream, StreamExt};
 use jsonrpsee::core::client::{ClientT, Error as JsonError, SubscriptionClientT};
 use jsonrpsee::rpc_params;
 use jsonrpsee::ws_client::{WsClient, WsClientBuilder};
+use serde::Deserialize;
 use std::pin::Pin;
 use std::sync::Arc;
-use subspace_core_primitives::BlockHash;
 use subspace_core_primitives::pieces::{Piece, PieceIndex};
 use subspace_core_primitives::segments::{DataSegmentIndex, SegmentHeader, SegmentIndex};
+use subspace_core_primitives::{BlockHash, SlotNumber};
 use subspace_rpc_primitives::{
     DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership, LiveSetVersionInfo,
     RewardSignatureResponse, RewardSigningInfo, SlotInfo, SolutionResponse,
@@ -230,6 +232,49 @@ impl NodeClient for RpcNodeClient {
             .request("subspace_dataSegment", rpc_params![&index, &at])
             .await?)
     }
+
+    // PoC-2: `subspace_submitTicket` is an unsafe RPC (allowed on localhost by default,
+    // `--rpc-methods unsafe` otherwise); its parameter is `sp_core::Bytes`, hex with `0x`
+    async fn submit_ticket(&self, signed_ticket: Vec<u8>) -> anyhow::Result<()> {
+        Ok(self
+            .client
+            .request(
+                "subspace_submitTicket",
+                rpc_params![format!("0x{}", hex::encode(signed_ticket))],
+            )
+            .await?)
+    }
+
+    // PoC-2: the standard `chain_subscribeNewHeads` (new best blocks); the slot is read from the
+    // Subspace pre-runtime digest of each header (see `tickets::block_slot_from_digest_logs`)
+    async fn subscribe_block_slots(
+        &self,
+    ) -> anyhow::Result<Pin<Box<dyn Stream<Item = SlotNumber> + Send + 'static>>> {
+        let subscription = self
+            .client
+            .subscribe::<HeaderDigestOnly, _>(
+                "chain_subscribeNewHeads",
+                rpc_params![],
+                "chain_unsubscribeNewHeads",
+            )
+            .await?;
+
+        Ok(Box::pin(subscription.filter_map(|header| async move {
+            block_slot_from_digest_logs(&header.ok()?.digest.logs)
+        })))
+    }
+}
+
+/// PoC-2: the digest of a header as `chain_subscribeNewHeads` returns it (other fields ignored)
+#[derive(Debug, Deserialize)]
+struct HeaderDigestOnly {
+    digest: HeaderDigestLogs,
+}
+
+#[derive(Debug, Deserialize)]
+struct HeaderDigestLogs {
+    /// Hex-encoded SCALE `DigestItem`s
+    logs: Vec<String>,
 }
 
 #[async_trait]

@@ -12,9 +12,9 @@
 //! [`Pallet::data_slot_piece_check_params`], so every verifier uses one source.
 
 use crate::pallet::{
-    BlobHits, Blobs, Config, CountingDataSegments, CurrentLiveSetVersion, DataSegments,
-    DataSlotSolutionsPerVersion, Error, Event, HardExpiryQueue, HistorySlots, LiveSetChanges, LiveSetVersions, LiveTreeKeptFrom, LiveWorkingTree, NextDataSegmentIndex, Pallet, SegmentHits,
-    SoftExpiryAt,
+    Blobs, Config, CountingDataSegments, CurrentLiveSetVersion, DataSegments, Error, Event,
+    HardExpiryQueue, HistorySlots, LiveSetChanges, LiveSetVersions, LiveTreeKeptFrom,
+    LiveWorkingTree, NextDataSegmentIndex, Pallet, SoftExpiryAt,
 };
 #[cfg(not(feature = "std"))]
 use alloc::{vec, vec::Vec};
@@ -82,7 +82,9 @@ pub fn is_valid_status_transition(from: DataSegmentStatus, to: DataSegmentStatus
             | (Live, Plotted)
             | (Live, SoftExpired)
             | (Live, Demoted)
+            | (Plotted, Recoverable)
             | (Plotted, SoftExpired)
+            | (Recoverable, SoftExpired)
             | (SoftExpired, HardExpired)
     )
 }
@@ -269,20 +271,25 @@ impl<T: Config> Pallet<T> {
             .into_iter()
             .filter_map(|(segment, live)| live.then_some(segment))
         {
-            DataSegments::<T>::mutate(segment, |maybe_info| {
-                if let Some(info) = maybe_info
-                    && info.status.counts_for_solutions()
-                {
-                    info.first_live_version.get_or_insert(version);
+            let listed_blob = DataSegments::<T>::mutate(segment, |maybe_info| {
+                let info = maybe_info.as_mut()?;
+                if !info.status.counts_for_solutions() {
+                    return None;
                 }
+                info.first_live_version.get_or_insert(version);
+                info.blob
             });
+            // PoC-2 storage tickets: `v_b` of the blob (AIP-6 Section 5.4.2)
+            if let Some(blob_id) = listed_blob {
+                Self::note_blob_listed(blob_id, version);
+            }
             added += 1;
         }
         LiveSetChanges::<T>::put(BoundedVec::truncate_from(rest));
         stats.weight::<T>().saturating_add(
             // The queue, `CurrentLiveSetVersion` (twice) and the working tree; each added segment
             db.reads_writes(4, 2)
-                .saturating_add(db.reads_writes(1, 1).saturating_mul(added)),
+                .saturating_add(db.reads_writes(2, 2).saturating_mul(added)),
         )
     }
 
@@ -292,26 +299,16 @@ impl<T: Config> Pallet<T> {
         UpdateStats::apply_bound(max_leaves)
             .weight::<T>()
             .saturating_add(db.reads_writes(4, 2))
-            .saturating_add(db.reads_writes(1, 1).saturating_mul(u64::from(max_entries)))
+            .saturating_add(db.reads_writes(2, 2).saturating_mul(u64::from(max_entries)))
     }
 
-    /// Root and length of a version's live list, without reading the list.
-    /// PoC-2 interface for storage tickets (AIP-6 Section 5.4.4): submit a ticket as an unsigned
-    /// extrinsic. Stub until the ticket call lands; the ticket is dropped.
-    pub fn submit_ticket(
-        _signed_ticket: sp_consensus_subspace::SignedTicket<T::AccountId>,
-    ) {
-        log::debug!("PoC-2: storage tickets are not implemented yet; ticket dropped");
-    }
+    // PoC-2 storage tickets: `submit_ticket` and `ticket_range` are in `crate::tickets`
 
-    /// PoC-2 interface: the ticket range `r_t` of the current era (AIP-6 Section 5.4.1). Stub.
-    pub fn ticket_range() -> Option<subspace_core_primitives::solutions::SolutionRange> {
-        None
-    }
-
-    /// PoC-2 interface: the measured plotting rate `R̂` in sectors per day (AIP-6 Section 6). Stub.
+    /// PoC-2 interface: the measured plotting rate `R̂` in sectors per day of 14,400 blocks (AIP-6
+    /// Section 6), over the last `K_R` complete eras; `None` before the first complete era. See
+    /// `crate::plotting_rate`.
     pub fn plotting_rate_estimate() -> Option<u64> {
-        None
+        Self::do_plotting_rate_estimate()
     }
 
     /// Number of data segments ever registered: every data segment index is below it, so it
@@ -320,6 +317,7 @@ impl<T: Config> Pallet<T> {
         NextDataSegmentIndex::<T>::get().0
     }
 
+    /// Root and length of a version's live list, without reading the list.
     pub fn live_set_version_info(version: u32) -> Option<(Blake3Hash, u64)> {
         LiveSetVersions::<T>::get(version).map(|info| (info.root, info.len))
     }
@@ -679,6 +677,10 @@ impl<T: Config> Pallet<T> {
                 Self::soft_expire_data_segment(*index);
             }
         }
+        // PoC-2 storage tickets: count tickets from now on (AIP-6 Section 5.4)
+        if !blob.released {
+            Self::start_blob_tickets(blob_id, blob.segments);
+        }
         Ok(())
     }
 
@@ -697,174 +699,7 @@ impl<T: Config> Pallet<T> {
     }
 }
 
-/// PoC-2: `ρ_P`, relative replication for `Plotted`, as a fraction (AIP-6 Section 8)
-pub const PLOTTED_RELATIVE_REPLICATION: (u64, u64) = (1, 2);
-/// PoC-2: `ln(1 / ε_P)` with `ε_P = 10^-3` (AIP-6 Section 8), in Q64.64
-pub const PLOTTED_LN_INV_EPSILON: i128 = 127_427_404_401_418_765_786; // 6.907755278982137 * 2^64
-/// PoC-2: `h_seg`, hits every segment of a blob needs for `Plotted` (AIP-6 Section 8)
-pub const PLOTTED_MIN_SEGMENT_HITS: u32 = 1;
-
-const Q64: i128 = 1 << 64;
-/// `ln 2` in Q64.64
-const LN_2: i128 = 12_786_308_645_202_655_660;
-
-/// `log2(x / 2^64)` in Q64.64 for `x > 0`, by the binary digit-by-digit method (integers only).
-fn log2_q64(x: u128) -> i128 {
-    debug_assert!(x > 0);
-    let msb = 127 - i128::from(x.leading_zeros());
-    let integer = msb - 64;
-    // Normalize to y in [1, 2), scaled by 2^62 so that y^2 fits in u128
-    let mut y = if msb >= 62 {
-        x >> (msb - 62)
-    } else {
-        x << (62 - msb)
-    };
-    let mut result = integer * Q64;
-    let mut bit = Q64 >> 1;
-    for _ in 0..62 {
-        y = (y * y) >> 62;
-        if y >= 2 << 62 {
-            y >>= 1;
-            result += bit;
-        }
-        bit >>= 1;
-    }
-    result
-}
-
-/// `ln(x / 2^64)` in Q64.64 for `x > 0`.
-fn ln_q64(x: u128) -> i128 {
-    // log2 is below 2^71 in magnitude; split ln 2 to keep the product within i128
-    (log2_q64(x) * (LN_2 >> 32)) >> 32
-}
-
-/// The `Plotted` test of AIP-6 Section 5.4 for a blob with `hits` observed hits against `mu`
-/// expected hits (Q64.64): the lower `1 − ε_P` confidence bound of `ρ = hits / mu` is at least
-/// `ρ_P`, i.e. `P(Poisson(ρ_P · mu) ≥ hits) ≤ ε_P`.
-///
-/// PoC: the tail is bounded with the Chernoff bound `P(X ≥ k) ≤ e^{−λ} (e λ / k)^k` for `k > λ`,
-/// which is conservative (it never declares `Plotted` where the exact bound would not), in
-/// integer fixed-point arithmetic, instead of the exact Poisson-binomial bound the AIP specifies.
-pub fn is_plotted(hits: u32, mu: u128) -> bool {
-    let lambda = mu * u128::from(PLOTTED_RELATIVE_REPLICATION.0)
-        / u128::from(PLOTTED_RELATIVE_REPLICATION.1);
-    let k = u128::from(hits) << 64;
-    if lambda == 0 || k <= lambda {
-        return false;
-    }
-    // k ln(k / λ) − k + λ ≥ ln(1 / ε_P)
-    let k_ln_ratio = i128::from(hits) * (ln_q64(k) - ln_q64(lambda));
-    k_ln_ratio - k as i128 + lambda as i128 >= PLOTTED_LN_INV_EPSILON
-}
-
 impl<T: Config> Pallet<T> {
-    /// Expected hits `μ(b) = n_b · Σ_{v ≥ v_b} count_v / |live_v|` (AIP-6 Section 5.4), Q64.64.
-    pub fn expected_blob_hits(segments: u32, live_version: u32) -> u128 {
-        let Some(current) = CurrentLiveSetVersion::<T>::get() else {
-            return 0;
-        };
-        (live_version..=current)
-            .filter_map(|version| {
-                let len = LiveSetVersions::<T>::get(version)?.len;
-                let count = DataSlotSolutionsPerVersion::<T>::get(version);
-                (len > 0).then(|| (u128::from(count) << 64) / u128::from(len))
-            })
-            .fold(0u128, u128::saturating_add)
-            .saturating_mul(u128::from(segments))
-    }
-
-    /// Count a verified data-slot solution, from a block or a vote (AIP-6 Section 5.4): every
-    /// such solution adds to the expected hits of blobs listed at or before its version; it is a
-    /// hit for its segment's blob if its version is at or after the version that first listed
-    /// the blob. A blob whose segments are all `Live` becomes `Plotted` once the test passes.
-    pub(crate) fn note_data_slot_solution(witness: &DataSlotWitness) {
-        DataSlotSolutionsPerVersion::<T>::mutate(witness.version, |count| {
-            *count = count.saturating_add(1)
-        });
-        let Some(info) = DataSegments::<T>::get(witness.data_segment) else {
-            return;
-        };
-        let (Some(blob_id), Some(live_version)) = (info.blob, info.first_live_version) else {
-            return;
-        };
-        if witness.version < live_version {
-            return;
-        }
-        SegmentHits::<T>::mutate(witness.data_segment, |hits| *hits = hits.saturating_add(1));
-        let hits = BlobHits::<T>::mutate(blob_id, |hits| {
-            *hits = hits.saturating_add(1);
-            *hits
-        });
-        let Some(blob) = Blobs::<T>::get(blob_id) else {
-            return;
-        };
-        // Cheapest first: once `Plotted`, the first segment ends the check
-        let all_live = || {
-            blob.data_segments.iter().all(|index| {
-                DataSegments::<T>::get(index)
-                    .is_some_and(|info| info.status == DataSegmentStatus::Live)
-            })
-        };
-        let every_segment_seen = || {
-            blob.data_segments
-                .iter()
-                .all(|index| SegmentHits::<T>::get(index) >= PLOTTED_MIN_SEGMENT_HITS)
-        };
-        if all_live()
-            && every_segment_seen()
-            && is_plotted(hits, Self::expected_blob_hits(blob.segments, live_version))
-        {
-            for index in &blob.data_segments {
-                // Cannot fail: all are `Live`
-                let _ = Self::do_set_data_segment_status(*index, DataSegmentStatus::Plotted);
-            }
-            Self::deposit_event(Event::BlobPlotted { blob_id, hits });
-        }
-    }
-
-    /// Upper bound on the weight of [`Self::note_data_slot_solution`] for `witness` in the current
-    /// state, plus the reads made here to find it. Charged when the hit is queued: in
-    /// `on_initialize` for the block's own solution, at dispatch for a vote's.
-    ///
-    /// While every segment of the blob is `Live` a hit reads each segment's status and hits, the
-    /// counts of every version since the blob was listed, and may move every segment to
-    /// `Plotted`. Otherwise the first segment's status ends the check.
-    pub(crate) fn data_slot_hit_weight(witness: &DataSlotWitness) -> Weight {
-        let db = T::DbWeight::get();
-        // `DataSlotSolutionsPerVersion` read and written, the segment read here and there
-        let (mut reads, mut writes) = (3u64, 1u64);
-        let listed = DataSegments::<T>::get(witness.data_segment)
-            .and_then(|info| Some((info.blob?, info.first_live_version?)))
-            .filter(|(_, live_version)| witness.version >= *live_version);
-        let Some((blob_id, live_version)) = listed else {
-            return db.reads_writes(reads, writes);
-        };
-        // `SegmentHits` and `BlobHits` read and written, the blob read here and there, and its
-        // first segment's status read here and there
-        reads += 6;
-        writes += 2;
-        let Some(blob) = Blobs::<T>::get(blob_id) else {
-            return db.reads_writes(reads, writes);
-        };
-        let first_live = blob.data_segments.first().is_some_and(|index| {
-            DataSegments::<T>::get(index).is_some_and(|info| info.status == DataSegmentStatus::Live)
-        });
-        if first_live {
-            let segments = blob.data_segments.len() as u64;
-            let versions = CurrentLiveSetVersion::<T>::get().map_or(0, |current| {
-                u64::from(current.saturating_sub(live_version)).saturating_add(1)
-            });
-            // Status and hits of each segment, `CurrentLiveSetVersion` and two per version, and
-            // the move to `Plotted` (read and write) of each segment
-            reads = reads
-                .saturating_add(segments.saturating_mul(3))
-                .saturating_add(versions.saturating_mul(2))
-                .saturating_add(1);
-            writes = writes.saturating_add(segments);
-        }
-        db.reads_writes(reads, writes)
-    }
-
     /// Soft expiry of a blob whose predicate fired (AIP-3 Section 4): its counting segments
     /// become `SoftExpired` and queue for hard expiry after the grace period. Monotone: a blob
     /// released while `Pending` soft-expires as soon as it becomes `Live`.
@@ -884,18 +719,23 @@ impl<T: Config> Pallet<T> {
         for index in &blob.data_segments {
             Self::soft_expire_data_segment(*index);
         }
+        // PoC-2 storage tickets: a released blob takes no more tickets; delete its counters
+        let tickets_weight = Self::clear_blob_tickets(blob_id, &blob.data_segments);
         Blobs::<T>::insert(blob_id, blob);
         Self::deposit_event(Event::BlobReleased { blob_id });
         let (r, w) = STATUS_CHANGE_READS_WRITES;
         db.reads_writes(1, 1)
             .saturating_add(db.reads_writes(1 + r, 1 + w).saturating_mul(segments))
+            .saturating_add(tickets_weight)
     }
 
     fn soft_expire_data_segment(index: DataSegmentIndex) {
         let counts = DataSegments::<T>::get(index).is_some_and(|info| {
             matches!(
                 info.status,
-                DataSegmentStatus::Live | DataSegmentStatus::Plotted
+                DataSegmentStatus::Live
+                    | DataSegmentStatus::Plotted
+                    | DataSegmentStatus::Recoverable
             )
         });
         if counts && Self::do_set_data_segment_status(index, DataSegmentStatus::SoftExpired).is_ok()

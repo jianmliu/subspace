@@ -16,9 +16,9 @@ use async_trait::async_trait;
 use futures::Stream;
 use std::fmt;
 use std::pin::Pin;
-use subspace_core_primitives::BlockHash;
 use subspace_core_primitives::pieces::{Piece, PieceIndex};
 use subspace_core_primitives::segments::{DataSegmentIndex, SegmentHeader, SegmentIndex};
+use subspace_core_primitives::{BlockHash, SlotNumber};
 use subspace_rpc_primitives::{
     DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership, LiveSetVersionInfo,
     RewardSignatureResponse, RewardSigningInfo, SlotInfo, SolutionResponse,
@@ -117,6 +117,27 @@ pub trait NodeClient: fmt::Debug + Send + Sync + 'static {
     ) -> anyhow::Result<Option<Vec<Option<LiveSetMembership>>>> {
         Err(anyhow!(
             "Data slots are not supported by this node client (PoC-2)"
+        ))
+    }
+
+    /// PoC-2: `subspace_submitTicket`, submit a storage ticket (AIP-6 Section 5.4.4, stage E1):
+    /// `signed_ticket` is the SCALE encoding of `sp_consensus_subspace::SignedTicket<PublicKey>`
+    /// (see [`crate::tickets`]). The node puts it in its transaction pool as an unsigned
+    /// extrinsic; an error means the node or the pool rejected it. Unsafe RPC.
+    async fn submit_ticket(&self, _signed_ticket: Vec<u8>) -> anyhow::Result<()> {
+        Err(anyhow!(
+            "Storage tickets are not supported by this node client (PoC-2)"
+        ))
+    }
+
+    /// PoC-2: slots of the blocks the node imports as its new best block, in order of arrival
+    /// (a slot may repeat after a reorg). Storage tickets are accepted only for slots that have a
+    /// block (AIP-6 Section 5.4.4, stage E1: the runtime knows the proof of time of those only).
+    async fn subscribe_block_slots(
+        &self,
+    ) -> anyhow::Result<Pin<Box<dyn Stream<Item = SlotNumber> + Send + 'static>>> {
+        Err(anyhow!(
+            "Block slots are not supported by this node client (PoC-2)"
         ))
     }
 

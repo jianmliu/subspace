@@ -56,17 +56,19 @@ use parking_lot::RwLock;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use std::{fmt, fs, io};
 use subspace_core_primitives::BlockHash;
-use subspace_core_primitives::data_slots::{DataSlotTarget, LiveSetTree, derive_data_slot};
+use subspace_core_primitives::data_slots::{
+    DataSegmentStatus, DataSlotTarget, LiveSetTree, derive_data_slot,
+};
 use subspace_core_primitives::hashes::Blake3Hash;
 use subspace_core_primitives::pieces::{Piece, PieceOffset};
 use subspace_core_primitives::sectors::SectorId;
 use subspace_core_primitives::segments::DataSegmentIndex;
-use subspace_core_primitives::solutions::DataSlotWitness;
+use subspace_core_primitives::solutions::{DataSlotWitness, SolutionRange};
 use subspace_farmer_components::data_slots::{
     DataPiece, DataPieceSource, DataSlotWitnessProvider, DataSlotsOptions, EMPTY_DATA_SLOT_VERSION,
     is_fill_version,
@@ -79,6 +81,11 @@ use tracing::{debug, info, warn};
 /// How often [`DataSlots`] re-reads the active version and the status of the data segments
 /// witnesses were asked for
 pub const DATA_SLOTS_REFRESH_INTERVAL: Duration = Duration::from_secs(6);
+
+/// PoC-2 storage tickets: default of [`DataSlots::max_tickets_per_slot`]. A ticket costs about as
+/// much to prove as a solution (one proof-of-space table), and the runtime takes at most 16 per
+/// block from all farmers.
+pub const DEFAULT_MAX_TICKETS_PER_SLOT: usize = 4;
 
 /// Path of the piece at `position` of data segment `segment` under `dir`:
 /// `<dir>/data-segment-<index>/piece-<position>.bin`
@@ -469,8 +476,11 @@ struct State {
     unchecked_kept: HashSet<u32>,
     /// Versions slots were filled at that are neither kept nor served by the node, logged once
     missing_versions: HashSet<u32>,
-    /// Whether data segments count for solutions, as of the last refresh
-    segment_counts: HashMap<DataSegmentIndex, bool>,
+    /// Status of data segments witnesses were asked for, as of the last refresh (`None`: not on
+    /// chain)
+    segment_statuses: HashMap<DataSegmentIndex, Option<DataSegmentStatus>>,
+    /// PoC-2 storage tickets: the ticket range `r_t` as of the last `subspace_dataSlotsInfo`
+    ticket_range: Option<SolutionRange>,
     /// Versions witnesses were asked for that are not known yet
     wanted_versions: HashSet<u32>,
     /// Data segments witnesses were asked for whose status is not known yet
@@ -486,6 +496,8 @@ pub struct DataSlots {
     refill_interval: Duration,
     state: RwLock<State>,
     active_version: watch::Sender<Option<u32>>,
+    /// Storage tickets each farm proves and submits per block slot at most, 0 for none
+    max_tickets_per_slot: AtomicUsize,
 }
 
 impl fmt::Debug for DataSlots {
@@ -531,6 +543,7 @@ impl DataSlots {
             refill_interval,
             state: RwLock::default(),
             active_version,
+            max_tickets_per_slot: AtomicUsize::new(DEFAULT_MAX_TICKETS_PER_SLOT),
         });
         let data_segment_count = data_slots.accept_data_segment_count(&info)?;
         data_slots.update_active(&info, data_segment_count).await?;
@@ -584,6 +597,39 @@ impl DataSlots {
         self.active_version.subscribe()
     }
 
+    /// PoC-2 storage tickets (AIP-6 Section 5.4.1): the current era's ticket range `r_t` as of the
+    /// last `subspace_dataSlotsInfo` (refreshed every [`DATA_SLOTS_REFRESH_INTERVAL`]), `None`
+    /// while the chain has none: no tickets then.
+    pub fn ticket_range(&self) -> Option<SolutionRange> {
+        self.state.read().ticket_range
+    }
+
+    /// PoC-2 storage tickets: whether data segment `segment` takes tickets (its blob is `Live` or
+    /// `Plotted`, not yet `Recoverable`) as of the last refresh. A segment whose status is not
+    /// known yet does not, and the next refresh asks for it.
+    pub fn segment_takes_tickets(&self, segment: DataSegmentIndex) -> bool {
+        let state = self.state.read();
+        match state.segment_statuses.get(&segment) {
+            Some(status) => status.is_some_and(DataSegmentStatus::takes_tickets),
+            None => {
+                drop(state);
+                self.state.write().wanted_segments.insert(segment);
+                false
+            }
+        }
+    }
+
+    /// PoC-2 storage tickets each farm proves and submits per block slot at most, 0 for none
+    pub fn max_tickets_per_slot(&self) -> usize {
+        self.max_tickets_per_slot.load(Ordering::Relaxed)
+    }
+
+    /// Set [`Self::max_tickets_per_slot`] (default [`DEFAULT_MAX_TICKETS_PER_SLOT`])
+    pub fn set_max_tickets_per_slot(&self, max_tickets_per_slot: usize) {
+        self.max_tickets_per_slot
+            .store(max_tickets_per_slot, Ordering::Relaxed);
+    }
+
     /// Active version's list, if any
     pub fn active_live_set(&self) -> Option<Arc<LiveSet>> {
         self.state.read().active.clone()
@@ -634,12 +680,12 @@ impl DataSlots {
         let Some((_target, segment)) = live_set.target(sector_id, piece_offset) else {
             return Ok(true);
         };
-        let counts = context
+        let status = context
             .try_data_segment(segment)
             .await?
-            .is_some_and(|state| state.status.counts_for_solutions());
-        self.state.write().segment_counts.insert(segment, counts);
-        Ok(!counts)
+            .map(|state| state.status);
+        self.state.write().segment_statuses.insert(segment, status);
+        Ok(!status.is_some_and(DataSegmentStatus::counts_for_solutions))
     }
 
     async fn info(&self) -> anyhow::Result<DataSlotsInfo> {
@@ -749,6 +795,7 @@ impl DataSlots {
             }
             let previous = state.active.as_ref().map(|live_set| live_set.version);
             state.active.clone_from(&active);
+            state.ticket_range = info.ticket_range;
             (previous, to_keep)
         };
 
@@ -971,22 +1018,22 @@ impl DataSlots {
             let mut state = self.state.write();
             let wanted_segments = std::mem::take(&mut state.wanted_segments);
             state
-                .segment_counts
+                .segment_statuses
                 .keys()
                 .copied()
                 .chain(wanted_segments)
                 .collect::<HashSet<_>>()
         };
-        let mut segment_counts = HashMap::with_capacity(segments.len());
+        let mut segment_statuses = HashMap::with_capacity(segments.len());
         for segment in segments {
-            let counts = self
+            let status = self
                 .node_client
                 .data_segment(segment, at)
                 .await?
-                .is_some_and(|state| state.status.counts_for_solutions());
-            segment_counts.insert(segment, counts);
+                .map(|state| state.status);
+            segment_statuses.insert(segment, status);
         }
-        self.state.write().segment_counts.extend(segment_counts);
+        self.state.write().segment_statuses.extend(segment_statuses);
 
         Ok(())
     }
@@ -1299,8 +1346,8 @@ impl DataSlotWitnessProvider for DataSlots {
             return None;
         };
         let witness = live_set.witness(sector_id, piece_offset)?;
-        let counts = match state.segment_counts.get(&witness.data_segment) {
-            Some(&counts) => counts,
+        let counts = match state.segment_statuses.get(&witness.data_segment) {
+            Some(&status) => status.is_some_and(DataSegmentStatus::counts_for_solutions),
             None => {
                 // Not checked yet: a segment in the active list counted when that version was
                 // formed. Ask the next refresh for its status.

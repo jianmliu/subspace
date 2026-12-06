@@ -33,9 +33,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Poll;
-use subspace_core_primitives::BlockHash;
 use subspace_core_primitives::pieces::{Piece, PieceIndex};
 use subspace_core_primitives::segments::{DataSegmentIndex, SegmentHeader, SegmentIndex};
+use subspace_core_primitives::{BlockHash, SlotNumber};
 use subspace_data_retrieval::piece_getter::PieceGetter;
 use subspace_rpc_primitives::{
     DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership, LiveSetVersionInfo,
@@ -92,6 +92,17 @@ struct ClusterControllerRewardSigningBroadcast {
 
 impl GenericBroadcast for ClusterControllerRewardSigningBroadcast {
     const SUBJECT: &'static str = "subspace.controller.reward-signing-info";
+}
+
+/// PoC-2: broadcast with the slot of every new best block, by controllers (storage tickets are
+/// accepted only for slots that have a block)
+#[derive(Debug, Clone, Encode, Decode)]
+struct ClusterControllerBlockSlotBroadcast {
+    slot: SlotNumber,
+}
+
+impl GenericBroadcast for ClusterControllerBlockSlotBroadcast {
+    const SUBJECT: &'static str = "subspace.controller.poc2-block-slot";
 }
 
 /// Broadcast with archived segment headers by controllers
@@ -180,6 +191,10 @@ enum ClusterControllerDataSlotsRequest {
         index: DataSegmentIndex,
         at: Option<BlockHash>,
     },
+    /// A SCALE-encoded signed storage ticket for the node (`NodeClient::submit_ticket`)
+    SubmitTicket {
+        signed_ticket: Vec<u8>,
+    },
 }
 
 /// PoC-2: response to [`ClusterControllerDataSlotsRequest`], same variant as the request
@@ -192,6 +207,7 @@ enum ClusterControllerDataSlotsResponse {
     LiveSetVersionInfo(Option<LiveSetVersionInfo>),
     LiveSetMemberships(Option<Vec<Option<LiveSetMembership>>>),
     DataSegment(Option<DataSegmentState>),
+    TicketSubmitted,
 }
 
 impl GenericRequest for ClusterControllerDataSlotsRequest {
@@ -743,6 +759,28 @@ impl NodeClient for ClusterNodeClient {
             response => Err(anyhow!("Unexpected data slots response {response:?}")),
         }
     }
+
+    async fn submit_ticket(&self, signed_ticket: Vec<u8>) -> anyhow::Result<()> {
+        match self
+            .data_slots_request(ClusterControllerDataSlotsRequest::SubmitTicket { signed_ticket })
+            .await?
+        {
+            ClusterControllerDataSlotsResponse::TicketSubmitted => Ok(()),
+            response => Err(anyhow!("Unexpected data slots response {response:?}")),
+        }
+    }
+
+    async fn subscribe_block_slots(
+        &self,
+    ) -> anyhow::Result<Pin<Box<dyn Stream<Item = SlotNumber> + Send + 'static>>> {
+        let subscription = self
+            .nats_client
+            .subscribe_to_broadcasts::<ClusterControllerBlockSlotBroadcast>(None, None)
+            .await?
+            .map(|broadcast| broadcast.slot);
+
+        Ok(Box::pin(subscription))
+    }
 }
 
 impl ClusterNodeClient {
@@ -784,6 +822,9 @@ where
                 result
             },
             result = archived_segment_headers_broadcaster(nats_client, node_client, instance).fuse() => {
+                result
+            },
+            result = block_slots_broadcaster(nats_client, node_client, instance).fuse() => {
                 result
             },
             result = solution_response_forwarder(nats_client, node_client, instance).fuse() => {
@@ -870,6 +911,38 @@ where
             .await
         {
             warn!(%slot, %error, "Failed to broadcast slot info");
+        }
+    }
+
+    Ok(())
+}
+
+/// PoC-2: broadcast the slot of every new best block. Storage tickets are optional: if the node
+/// does not support block slots, this logs once and does nothing, rather than stop the controller.
+async fn block_slots_broadcaster<NC>(
+    nats_client: &NatsClient,
+    node_client: &NC,
+    instance: &str,
+) -> anyhow::Result<()>
+where
+    NC: NodeClient,
+{
+    let mut block_slots = match node_client.subscribe_block_slots().await {
+        Ok(block_slots) => block_slots,
+        Err(error) => {
+            warn!(%error, "PoC-2: no block slots from the node, farmers submit no storage tickets");
+            return futures::future::pending().await;
+        }
+    };
+
+    while let Some(slot) = block_slots.next().await {
+        trace!(%slot, "New block slot");
+
+        if let Err(error) = nats_client
+            .broadcast(&ClusterControllerBlockSlotBroadcast { slot }, instance)
+            .await
+        {
+            warn!(%slot, %error, "Failed to broadcast block slot");
         }
     }
 
@@ -1183,6 +1256,12 @@ where
                         .data_segment(index, at)
                         .await
                         .map(ClusterControllerDataSlotsResponse::DataSegment),
+                    ClusterControllerDataSlotsRequest::SubmitTicket { signed_ticket } => {
+                        node_client
+                            .submit_ticket(signed_ticket)
+                            .await
+                            .map(|()| ClusterControllerDataSlotsResponse::TicketSubmitted)
+                    }
                 };
                 Some(response.map_err(|error| error.to_string()))
             },

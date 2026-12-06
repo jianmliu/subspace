@@ -44,6 +44,7 @@ pub mod node_client;
 pub mod plotter;
 pub mod single_disk_farm;
 pub mod thread_pool_manager;
+pub mod tickets;
 pub mod utils;
 
 /// Size of the LRU cache for peers.

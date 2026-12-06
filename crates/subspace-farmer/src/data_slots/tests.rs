@@ -20,6 +20,8 @@ const M: u16 = 20;
 const VERSION: u32 = 1;
 /// Data segments on chain in the mock: every list of the tests is below it
 pub(crate) const SEGMENT_COUNT: u64 = 400;
+/// Storage-ticket range the mock reports
+const TICKET_RANGE: SolutionRange = 1 << 50;
 
 fn sector_id() -> SectorId {
     SectorId::new(Blake3Hash::from([7; 32]), 3, HistorySize::ONE)
@@ -140,6 +142,8 @@ impl NodeClient for MockNode {
             active_live_set_len: Some(committed.len() as u64),
             active_live_set_root: Some(live_set_root(&committed)),
             data_segment_count: self.segment_count.load(Ordering::Relaxed),
+            ticket_range: Some(TICKET_RANGE),
+            plotting_rate_estimate: None,
             at: [9; 32],
         })
     }
@@ -1210,4 +1214,93 @@ async fn huge_data_segment_count_does_not_disable_bounds() {
     node.activate(2);
     let error = data_slots.refresh().await.unwrap_err();
     assert!(error.to_string().contains("names data segment"), "{error}");
+}
+
+/// PoC-2 storage tickets: `r_t` comes from `subspace_dataSlotsInfo`, and only segments known to
+/// take tickets (`Live` or `Plotted`) get ticket witnesses; `Recoverable` still counts for
+/// solutions but takes no tickets
+#[tokio::test]
+async fn ticket_witnesses_only_for_segments_that_take_tickets() {
+    use crate::tickets::TicketWitnesses;
+
+    let node = Arc::new(MockNode::new(live_list()));
+    let data_slots = DataSlots::new(
+        Arc::clone(&node) as Arc<dyn NodeClient>,
+        None,
+        Duration::from_secs(60),
+    )
+    .await
+    .unwrap();
+    assert_eq!(data_slots.ticket_range(), Some(TICKET_RANGE));
+    assert_eq!(
+        data_slots.max_tickets_per_slot(),
+        DEFAULT_MAX_TICKETS_PER_SLOT
+    );
+    data_slots.set_max_tickets_per_slot(0);
+    assert_eq!(data_slots.max_tickets_per_slot(), 0);
+
+    let sector_id = sector_id();
+    let offset = PieceOffset::from(H);
+    let tickets = TicketWitnesses {
+        witnesses: &*data_slots,
+        takes_tickets: |segment| data_slots.segment_takes_tickets(segment),
+    };
+    let segment = data_slots
+        .data_slot_witness(&sector_id, offset, VERSION)
+        .unwrap()
+        .data_segment;
+
+    // Status not known yet: a solution witness (the segment is in the active list), no ticket
+    assert!(
+        tickets
+            .data_slot_witness(&sector_id, offset, VERSION)
+            .is_none()
+    );
+    data_slots.refresh().await.unwrap();
+    // `Live`: takes tickets
+    assert_eq!(
+        tickets.data_slot_witness(&sector_id, offset, VERSION),
+        data_slots.data_slot_witness(&sector_id, offset, VERSION)
+    );
+    assert!(
+        tickets
+            .data_slot_witness(&sector_id, offset, VERSION)
+            .is_some()
+    );
+
+    for (status, takes_tickets) in [
+        (DataSegmentStatus::Plotted, true),
+        (DataSegmentStatus::Recoverable, false),
+        (DataSegmentStatus::SoftExpired, false),
+        (DataSegmentStatus::HardExpired, false),
+        (DataSegmentStatus::Live, true),
+    ] {
+        node.statuses.lock().insert(segment, status);
+        data_slots.refresh().await.unwrap();
+        assert_eq!(
+            data_slots.segment_takes_tickets(segment),
+            takes_tickets,
+            "{status:?}"
+        );
+        assert_eq!(
+            tickets
+                .data_slot_witness(&sector_id, offset, VERSION)
+                .is_some(),
+            takes_tickets,
+            "{status:?}"
+        );
+        // Solutions are unaffected by tickets
+        assert_eq!(
+            data_slots
+                .data_slot_witness(&sector_id, offset, VERSION)
+                .is_some(),
+            status.counts_for_solutions(),
+            "{status:?}"
+        );
+    }
+
+    // A segment not on chain takes no tickets
+    node.statuses.lock().remove(&segment);
+    data_slots.refresh().await.unwrap();
+    assert!(!data_slots.segment_takes_tickets(segment));
 }

@@ -7,12 +7,12 @@ use std::num::{NonZeroU64, NonZeroUsize};
 use std::slice;
 use std::sync::Mutex;
 use subspace_archiving::archiver::{Archiver, NewArchivedSegment};
-use subspace_core_primitives::{PublicKey, ScalarBytes};
 use subspace_core_primitives::hashes::Blake3Hash;
 use subspace_core_primitives::pieces::{Piece, PieceIndex, PieceOffset, Record};
 use subspace_core_primitives::sectors::SectorId;
 use subspace_core_primitives::segments::{HistorySize, RecordedHistorySegment, SegmentCommitment};
 use subspace_core_primitives::solutions::DataSlotWitness;
+use subspace_core_primitives::{PublicKey, ScalarBytes};
 use subspace_data_segments::builder::{DataSegment, SEGMENT_SOURCE_BYTES, build_from_bytes};
 use subspace_data_segments::header::{DataSegmentIndex, DataSegmentMeta, RetentionPredicate};
 use subspace_data_segments::live_set::LiveSet;
@@ -62,7 +62,11 @@ pub fn history_segment_with_seed(kzg: &Kzg, ec: &ErasureCoding, seed: u64) -> Ne
         .copy_from_slice(&random_bytes(RecordedHistorySegment::SIZE, seed));
     let mut archiver = Archiver::new(kzg.clone(), ec.clone());
     archiver
-        .add_block(AsRef::<[u8]>::as_ref(input.as_ref()).to_vec(), Default::default(), true)
+        .add_block(
+            AsRef::<[u8]>::as_ref(input.as_ref()).to_vec(),
+            Default::default(),
+            true,
+        )
         .archived_segments
         .into_iter()
         .next()
@@ -90,7 +94,9 @@ pub fn plot(
     pieces_in_sector: u16,
     generators: usize,
 ) -> (PlottedSector, Vec<u8>) {
-    let mut table_generators = (0..generators).map(|_| PosTable::generator()).collect::<Vec<_>>();
+    let mut table_generators = (0..generators)
+        .map(|_| PosTable::generator())
+        .collect::<Vec<_>>();
     let mut sector = Vec::new();
     let plotted = block_on(plot_sector(PlotSectorOptions {
         public_key,
@@ -169,7 +175,10 @@ pub fn history_pieces_for(
     let mut pieces = Vec::<(PieceIndex, Piece)>::new();
     for index in indices {
         if !pieces.iter().any(|(i, _)| *i == index) {
-            pieces.push((index, Piece::from(&history.pieces[index.position() as usize])));
+            pieces.push((
+                index,
+                Piece::from(&history.pieces[index.position() as usize]),
+            ));
         }
     }
     pieces
@@ -228,8 +237,13 @@ pub fn data_segment(kzg: &Kzg, ec: &ErasureCoding, index: u64) -> (DataSegment, 
         object: [0; 32],
         owner_refund: [0; 32],
     };
-    let (segment, pieces) =
-        build_from_bytes(kzg, ec, &random_bytes(SEGMENT_SOURCE_BYTES, 9 + index), meta).unwrap();
+    let (segment, pieces) = build_from_bytes(
+        kzg,
+        ec,
+        &random_bytes(SEGMENT_SOURCE_BYTES, 9 + index),
+        meta,
+    )
+    .unwrap();
     let pieces = pieces.iter().map(Piece::from).collect();
     (segment, pieces)
 }
@@ -301,13 +315,20 @@ impl TestDataNetwork {
     ) -> Option<(DataSegmentIndex, u64, u16)> {
         let live = self.live_sets.get(&version)?;
         let t = derive_data_slot(sector_id, offset, version, live.len())?;
-        Some((live.segments[t.live_index as usize], t.live_index, t.position))
+        Some((
+            live.segments[t.live_index as usize],
+            t.live_index,
+            t.position,
+        ))
     }
 
     /// Piece data slot `offset` holds at `version`.
     pub fn piece(&self, sector_id: &SectorId, offset: PieceOffset, version: u32) -> Option<Piece> {
         let (segment, _, position) = self.target(sector_id, offset, version)?;
-        self.pieces.get(&segment)?.get(usize::from(position)).cloned()
+        self.pieces
+            .get(&segment)?
+            .get(usize::from(position))
+            .cloned()
     }
 
     /// Witness of data slot `offset` filled at `version`, if its segment still counts.

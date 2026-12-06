@@ -1,0 +1,1225 @@
+//! PoC-2: storage tickets, stage E1 (AIP-6 Sections 5.4 and 5.7).
+//!
+//! A ticket is a data-slot audit result within the era's ticket range `r_t` for a piece of a
+//! segment whose blob is `Live` or `Plotted` (a candidate, [`DataSegmentStatus::takes_tickets`]).
+//! Tickets are unsigned extrinsics, verified like votes, at most `T_blk` per block. With consensus
+//! data-slot solutions on candidate segments, which also count as tickets, they promote blobs to
+//! `Plotted` and `Recoverable` by exact Poisson bounds ([`crate::poisson`]).
+//!
+//! # Ticket slots: tickets only at slots that have a block
+//!
+//! A ticket's audit challenge comes from the proof of time (PoT) output of its slot, and the
+//! ticket may be included up to `W_t` eras after that slot. The runtime cannot recompute PoT, and
+//! checking an old slot through the PoT host function would make block import re-prove PoT
+//! (seconds per slot) and read historical state for the PoT parameters. The only PoT outputs the
+//! runtime has evidence for are those in block pre-digests, which block import verifies. So each
+//! block records `slot → (PoT output, block number)` ([`crate::pallet::TicketSlots`]), kept for
+//! `W_t` eras of blocks, and a ticket must name a recorded slot and carry its PoT output.
+//!
+//! - This deviates from AIP-6 Section 5.4.1 ("at each slot"): only slots with a block qualify,
+//!   about 1 in 6 on mainnet timing. The ticket range compensates: `q_t` is set per *ticket
+//!   slot* (per block, 14,400 a day), so `r_t` is about 6 times wider than if every slot counted,
+//!   and the expected ticket count per stored replica-piece a day is the one AIP-6 sets.
+//! - Fork safety: the record lives in runtime state, so each fork sees only its own blocks' slots.
+//! - A ticket for slot `s` can be included from the block after the block at `s` on (the pool
+//!   validates on the parent's state).
+//! - Bias: a block author can choose not to author at a slot whose tickets it dislikes; that only
+//!   removes ticket slots, bounded by its share of blocks.
+//!
+//! # Counting (AIP-6 Section 5.4.2)
+//!
+//! - `μ_tickets(b) = n_b × Σ_{s: v_s ≥ v_b} w_s / |live_{v_s}|` over consensus data-slot solutions,
+//!   kept in a Fenwick tree over live-set versions ([`crate::pallet::TicketWeightTree`]). A
+//!   solution's weight `w_s = β · r_t / r_v + [s is not at a ticket slot]`: tickets come at a
+//!   fraction `β` of slots (measured per era) with range `r_t`, consensus solutions at every slot
+//!   with the voting range `r_v`; and a solution at a ticket slot is also within `r_t ≥ r_v`, so it
+//!   is the same ticket (same identifier), while one at another slot adds one.
+//! - `R̄_b = tickets on b at ticket slots / (256 n_b Σ_{blocks since Live} q_t)`: the cumulative
+//!   `Σ q_t` is one number ([`crate::pallet::CumulativeTicketRate`]), snapshotted when the blob
+//!   became `Live`. It runs over blocks, so its numerator counts only tickets (and consensus
+//!   solutions) at ticket slots; consensus solutions at other slots count for `ρ_b` only.
+//! - Per segment: counts until `Recoverable` ([`crate::pallet::SegmentTickets`]); per blob a
+//!   histogram of segment counts, giving the segment with the fewest tickets in `O(1)` per ticket
+//!   ([`BlobTicketState`]). Deviation: AIP-6 Section 5.7 caps the histogram at `2 E_P` = 96, but
+//!   an honest blob of more than about 8 segments needs its weakest segment above that count
+//!   (64 segments: about 117 at the median passing test; 4,096: about 171), so with that cap it
+//!   could never become `Recoverable`. The cap is [`TicketParams::segment_count_cap`] = 256.
+//!
+//! # Rules (AIP-6 Section 5.4.3) and runtime work (Section 5.7)
+//!
+//! At each era boundary, blobs that received tickets during the era are released for a test, at
+//! most `B_test` per block and within [`BLOB_TEST_WEIGHT_BUDGET`] (plus one test, at most
+//! [`max_blob_test_weight`]); the rest wait for the next block. The Poisson bounds are charged per
+//! tail term summed, at most [`poisson::MAX_TAIL_TERMS`] per bound (not settling counts as
+//! failing). A blob that passes is queued, and its segments change status at most
+//! [`PROMOTION_SEGMENTS_PER_BLOCK`] per block, through a cursor. The minimum segment count comes
+//! from the histogram, or, once that is at its cap, from every segment's counter (one read per
+//! segment). Once a blob is `Recoverable`, or released, its ticket records are deleted. PoC
+//! simplification: a test uses the counts at the time it runs (at or after the boundary), not a
+//! snapshot at the boundary.
+//!
+//! # Tickets proved after the fact
+//!
+//! A ticket is checked against the chain state at its inclusion, up to `W_t` eras after its
+//! slot, so a farmer could plot now and prove tickets for past slots. Partial guard: each ticket
+//! slot records the history size and the active live-set version at its block, and a ticket's
+//! sector may not be newer and its witness may not name a later version
+//! ([`TicketError::PlottedAfterSlot`]). A sector plotted later at an old history size and version
+//! still passes; the real lever is a short `W_t` (AIP-6 question).
+
+use crate::pallet::{
+    BlobTickets, Blobs, Config, CumulativeTicketRate, DataSegments, DataSlotSolutionsPerVersion,
+    Event, LiveSetVersions, Pallet, SegmentTickets, SolutionRanges, TicketEras, TicketIds,
+    TicketIdsPrunedTo, TicketPromotionBounds, TicketPromotions, TicketSlotOfBlock, TicketSlots,
+    TicketTestQueue, TicketTestQueueBounds, TicketWeightTotal, TicketWeightTree, TicketsInBlock,
+};
+use crate::poisson::{self, ONE, fraction_q64};
+#[cfg(not(feature = "std"))]
+use alloc::{vec, vec::Vec};
+use frame_support::traits::Get;
+use frame_support::weights::Weight;
+use frame_system::pallet_prelude::BlockNumberFor;
+use parity_scale_codec::{Decode, Encode};
+use scale_info::TypeInfo;
+use sp_consensus_slots::Slot;
+use sp_consensus_subspace::SignedTicket;
+use sp_runtime::helpers_128bit::multiply_by_rational_with_rounding;
+use sp_runtime::traits::{CheckedSub, One};
+use sp_runtime::transaction_validity::{
+    InvalidTransaction, TransactionPriority, TransactionValidityError, ValidTransaction,
+};
+use sp_runtime::{Rounding, SaturatedConversion, Saturating};
+use subspace_core_primitives::data_slots::DataSegmentStatus;
+use subspace_core_primitives::pieces::{PieceOffset, Record};
+use subspace_core_primitives::pot::PotOutput;
+use subspace_core_primitives::sectors::{SectorId, SectorIndex};
+use subspace_core_primitives::segments::{ArchivedHistorySegment, DataSegmentIndex, HistorySize};
+use subspace_core_primitives::solutions::{DataSlotWitness, Solution, SolutionRange};
+use subspace_core_primitives::{PublicKey, REWARD_SIGNING_CONTEXT};
+use subspace_verification::{PieceCheckParams, VerifySolutionParams, check_reward_signature};
+
+use crate::data_segments::BlobId;
+
+/// Pieces in a segment (`2 × 128` records)
+const PIECES_PER_SEGMENT: u64 = ArchivedHistorySegment::NUM_PIECES as u64;
+/// One day in blocks, the unit of `R̂` and of the ticket rate (AIP-6 Section 6)
+pub const BLOCKS_PER_DAY: u64 = 14_400;
+/// Versions the Fenwick tree of `μ_tickets` covers (`1..FENWICK_SIZE`). Versions advance at most
+/// once an era: 2^24 eras is thousands of years. Solutions at later versions are not counted.
+pub const FENWICK_SIZE: u32 = 1 << 24;
+/// Ticket identifiers deleted per block from eras past the inclusion window
+pub const TICKET_ID_DELETIONS_PER_BLOCK: u32 = 256;
+/// Segment status changes (promotions to `Plotted` / `Recoverable`) applied per block; a blob's
+/// promotion spreads over blocks through a cursor
+pub const PROMOTION_SEGMENTS_PER_BLOCK: u32 = 256;
+/// Weight budget of blob tests per block (ref time, ps): tests stop once it is used, so a block
+/// does at most this plus one test ([`max_blob_test_weight`]); the rest wait for the next block
+pub const BLOB_TEST_WEIGHT_BUDGET: u64 = 200_000_000_000;
+/// Compute weight of a Poisson bound per tail term, ps: two 256-bit multiply-divides (PoC
+/// estimate, not benchmarked)
+pub const POISSON_TERM_WEIGHT: u64 = 2_000_000;
+/// Compute weight of a Poisson bound's first term (logarithms and exponential), ps
+pub const POISSON_BASE_WEIGHT: u64 = 50_000_000;
+
+/// Parameters of storage tickets and of the `Plotted` and `Recoverable` rules (AIP-6 Section 8).
+/// Fractions are `(numerator, denominator)`.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Encode, Decode, TypeInfo)]
+pub struct TicketParams {
+    /// `E_P`: tickets per segment the per-segment bound needs; sets `r_t`
+    pub expected_tickets_per_segment: u32,
+    /// `R_min`: copies per piece; `R̄_P = R_min / 2`
+    pub min_replication: (u64, u64),
+    /// `T_blk`: most tickets per block
+    pub max_tickets_per_block: u32,
+    /// `W_t`: eras within which a ticket must be included after its slot
+    pub window_eras: u32,
+    /// `h_seg`: tickets every segment needs for `Plotted`
+    pub min_segment_tickets: u32,
+    /// `ρ_P`
+    pub plotted_ratio: (u64, u64),
+    /// `ε_P`
+    pub plotted_epsilon: (u64, u64),
+    /// `ρ_seg`
+    pub segment_ratio: (u64, u64),
+    /// `ε_seg`
+    pub segment_epsilon: (u64, u64),
+    /// `B_test`: most blob tests per block
+    pub max_tests_per_block: u32,
+    /// Floor of `r_t` as a multiple of the voting solution range. AIP-6: 1. Dev chains raise it
+    /// so that a single farmer's tickets arrive quickly.
+    pub min_range_multiplier: u64,
+    /// Cap of the per-blob histogram of segment ticket counts. AIP-6 Section 5.7 says `2 E_P`;
+    /// see the module documentation for why 256.
+    pub segment_count_cap: u32,
+}
+
+impl TicketParams {
+    /// AIP-6 Section 8
+    pub const AIP6: Self = Self {
+        expected_tickets_per_segment: 48,
+        min_replication: (2, 1),
+        max_tickets_per_block: 16,
+        window_eras: 4,
+        min_segment_tickets: 4,
+        plotted_ratio: (1, 2),
+        plotted_epsilon: (1, 1000),
+        segment_ratio: (3, 5),
+        segment_epsilon: (1, 1000),
+        max_tests_per_block: 1024,
+        min_range_multiplier: 1,
+        segment_count_cap: 256,
+    };
+
+    /// Cap of the per-blob histogram of segment counts
+    pub fn histogram_cap(&self) -> u32 {
+        self.segment_count_cap.max(1)
+    }
+}
+
+impl Default for TicketParams {
+    fn default() -> Self {
+        Self::AIP6
+    }
+}
+
+/// Ticket parameters of an era, fixed at its first block.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Encode, Decode, TypeInfo)]
+pub struct TicketEraInfo<BlockNumber> {
+    /// Ticket range `r_t`
+    pub range: SolutionRange,
+    /// `q_t`: tickets per stored replica-piece per ticket slot (block), Q64.64
+    pub rate: u128,
+    /// `β`: ticket slots (blocks) per slot, measured over the previous era, Q64.64
+    pub ticket_slot_share: u128,
+    /// First block of the era
+    pub start_block: BlockNumber,
+    /// Slot of its first block
+    pub start_slot: Slot,
+}
+
+/// A ticket slot: the slot of a block on this chain and what tickets from it are checked against.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Encode, Decode, TypeInfo)]
+pub struct TicketSlotInfo<BlockNumber> {
+    /// PoT output of the slot, from the block's pre-digest (verified by block import)
+    pub proof_of_time: PotOutput,
+    /// The block
+    pub block: BlockNumber,
+    /// History size at the block: a ticket's sector may not be newer
+    pub history_size: HistorySize,
+    /// Live-set version active at the block: a ticket's witness may not name a later one
+    pub active_version: Option<u32>,
+}
+
+/// Ticket identifier (AIP-6 Section 5.4.1): `(public_key, sector_index, piece_offset, slot)`.
+pub type TicketId = (PublicKey, SectorIndex, PieceOffset, Slot);
+
+/// What the chain keeps about a blob's tickets from the time it becomes `Live`.
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode, TypeInfo)]
+pub struct BlobTicketState<BlockNumber> {
+    /// Block at which the blob became `Live`
+    pub live_at: BlockNumber,
+    /// Slot of that block: only tickets from later slots count
+    pub live_slot: Slot,
+    /// `CumulativeTicketRate` when it became `Live`
+    pub rate_at_live: u128,
+    /// `v_b`: first live-set version listing one of its segments
+    pub live_version: Option<u32>,
+    /// Tickets counted, consensus solutions on its segments included (the `ρ_b` numerator)
+    pub tickets: u32,
+    /// Of those, the ones at ticket slots (slots with a block): the `R̄_b` numerator, matching
+    /// `Σ q_t`, which runs over blocks. Consensus solutions at other slots are left out of it.
+    pub slot_tickets: u32,
+    /// Number of its segments with each ticket count `0..=cap` (the last bucket holds `≥ cap`);
+    /// emptied once `Recoverable`
+    pub histogram: Vec<u32>,
+    /// Fewest tickets of any segment, capped at the histogram cap
+    pub min_segment_tickets: u32,
+    /// Era for which it was last queued for a test
+    pub queued_era: Option<u32>,
+    /// Whether it passed `Recoverable`; then no more tickets count. The record is deleted once
+    /// its segments are `Recoverable`.
+    pub recoverable: bool,
+    /// Status its segments are being moved to, a few per block
+    pub promotion: Option<DataSegmentStatus>,
+}
+
+/// Why a ticket is invalid.
+#[derive(Debug, Eq, PartialEq)]
+pub enum TicketError {
+    /// Not from a data slot (`Solution::data_slot` is `None`)
+    NotDataSlot,
+    /// `T_blk` tickets are already in the block
+    BlockFull,
+    /// The slot has no block on this chain, or the PoT output does not match its block
+    UnknownTicketSlot,
+    /// More than `W_t` eras after its slot
+    OutsideWindow,
+    /// Counted before
+    Duplicate,
+    /// The segment's blob is not `Live` or `Plotted`, or the segment belongs to no blob
+    NotCandidate,
+    /// The slot is not after the blob became `Live`
+    SlotBeforeLive,
+    /// Bad reward signature
+    BadSignature,
+    /// The solution does not verify at the ticket range (version, witness, proofs, range)
+    InvalidSolution,
+    /// The sector's history size or the witness's live-set version is newer than the ticket
+    /// slot's block: the data was plotted after the slot
+    PlottedAfterSlot,
+}
+
+impl From<TicketError> for TransactionValidityError {
+    fn from(error: TicketError) -> Self {
+        TransactionValidityError::Invalid(match error {
+            TicketError::NotDataSlot => InvalidTransaction::Call,
+            TicketError::BlockFull => InvalidTransaction::ExhaustsResources,
+            TicketError::UnknownTicketSlot => InvalidTransaction::Future,
+            TicketError::OutsideWindow => InvalidTransaction::Stale,
+            TicketError::Duplicate => InvalidTransaction::Stale,
+            TicketError::NotCandidate => InvalidTransaction::Stale,
+            TicketError::SlotBeforeLive => InvalidTransaction::Call,
+            TicketError::BadSignature => InvalidTransaction::BadProof,
+            TicketError::InvalidSolution => InvalidTransaction::BadProof,
+            TicketError::PlottedAfterSlot => InvalidTransaction::BadProof,
+        })
+    }
+}
+
+/// A verified ticket, ready to count.
+pub(crate) struct CheckedTicket<BlockNumber> {
+    pub(crate) era: u32,
+    pub(crate) id: TicketId,
+    pub(crate) data_segment: DataSegmentIndex,
+    pub(crate) blob_id: BlobId,
+    pub(crate) valid_until: BlockNumber,
+}
+
+fn mul_div(a: u128, b: u128, c: u128) -> u128 {
+    if c == 0 {
+        return u128::MAX;
+    }
+    multiply_by_rational_with_rounding(a, b, c, Rounding::Down).unwrap_or(u128::MAX)
+}
+
+/// `q`: tickets per stored piece per audit at range `r`, Q64.64: `r · chunks / (s_buckets · MAX)`,
+/// the per-piece probability `pieces_to_solution_range` uses.
+pub fn range_to_rate(range: SolutionRange) -> u128 {
+    mul_div(
+        u128::from(range),
+        ONE * Record::NUM_CHUNKS as u128,
+        Record::NUM_S_BUCKETS as u128 * u128::from(SolutionRange::MAX),
+    )
+}
+
+/// The ticket range of AIP-6 Section 5.4.1, before clamping, per ticket slot (one a block):
+///
+/// ```text
+/// F = (M − H) · R̂               data-slot fills a day
+/// λ = 2 E_P · F / N / (256 R_min)²   tickets per stored replica-piece a day
+/// q = λ / 14,400                 per ticket slot
+/// r_t = q · MAX · s_buckets / chunks
+/// ```
+///
+/// `None` when it cannot be computed (no estimate, no data slots, an empty live set).
+pub fn unclamped_ticket_range(
+    params: &TicketParams,
+    plotting_rate: Option<u64>,
+    data_slots_per_sector: u64,
+    live_set_len: u64,
+) -> Option<SolutionRange> {
+    let plotting_rate = plotting_rate?;
+    if data_slots_per_sector == 0 || live_set_len == 0 || params.min_replication.0 == 0 {
+        return None;
+    }
+    let (r_num, r_den) = (
+        u128::from(params.min_replication.0),
+        u128::from(params.min_replication.1),
+    );
+    // MAX · s_buckets/chunks · 2 E_P (M − H) R̂ r_den² / (N (256 r_num)² 14,400)
+    let numerator = 2u128
+        .saturating_mul(u128::from(params.expected_tickets_per_segment))
+        .saturating_mul(u128::from(data_slots_per_sector))
+        .saturating_mul(u128::from(plotting_rate))
+        .saturating_mul(r_den * r_den)
+        .saturating_mul(Record::NUM_S_BUCKETS as u128);
+    let denominator = u128::from(live_set_len)
+        .saturating_mul(u128::from(PIECES_PER_SEGMENT) * u128::from(PIECES_PER_SEGMENT))
+        .saturating_mul(r_num * r_num)
+        .saturating_mul(u128::from(BLOCKS_PER_DAY))
+        .saturating_mul(Record::NUM_CHUNKS as u128);
+    let range = mul_div(u128::from(SolutionRange::MAX), numerator, denominator);
+    Some(range.min(u128::from(SolutionRange::MAX)) as SolutionRange)
+}
+
+/// `r_t` clamped to `[floor, MAX]`, the floor being the voting range times the multiplier. Without
+/// an estimate `R̂` (or data slots, or live segments), the floor.
+pub fn ticket_range_for(
+    params: &TicketParams,
+    plotting_rate: Option<u64>,
+    data_slots_per_sector: u64,
+    live_set_len: u64,
+    voting_range: SolutionRange,
+) -> SolutionRange {
+    let floor = voting_range.saturating_mul(params.min_range_multiplier.max(1));
+    unclamped_ticket_range(params, plotting_rate, data_slots_per_sector, live_set_len)
+        .map_or(floor, |range| range.max(floor))
+}
+
+/// Fenwick tree over live-set versions (`1..FENWICK_SIZE`) in storage.
+fn fenwick_add<T: Config>(version: u32, value: u128) -> u64 {
+    let mut i = version;
+    let mut writes = 0;
+    while i > 0 && i < FENWICK_SIZE {
+        TicketWeightTree::<T>::mutate(i, |node| *node = node.saturating_add(value));
+        writes += 1;
+        i += i.isolate_lowest_one();
+    }
+    TicketWeightTotal::<T>::mutate(|total| *total = total.saturating_add(value));
+    writes
+}
+
+/// Sum over versions `1..=version`.
+fn fenwick_prefix<T: Config>(version: u32) -> u128 {
+    let mut i = version.min(FENWICK_SIZE - 1);
+    let mut sum = 0u128;
+    while i > 0 {
+        sum = sum.saturating_add(TicketWeightTree::<T>::get(i));
+        i &= i - 1;
+    }
+    sum
+}
+
+/// Bits of `FENWICK_SIZE`: the most nodes a Fenwick update or query touches.
+const FENWICK_DEPTH: u64 = 24;
+
+impl<T: Config> Pallet<T> {
+    /// Ticket era of a block: blocks `e·D + 1 ..= (e+1)·D` form era `e`, so an era starts the block
+    /// after the pallet's era change (at which the plotting-rate estimator closes its era).
+    pub fn ticket_era_of(block_number: BlockNumberFor<T>) -> u32 {
+        let block: u64 = block_number.saturated_into();
+        let era: u64 = T::EraDuration::get().saturated_into();
+        (block.saturating_sub(1) / era.max(1)).saturated_into()
+    }
+
+    fn window_blocks() -> BlockNumberFor<T> {
+        T::EraDuration::get().saturating_mul(T::TicketParams::get().window_eras.into())
+    }
+
+    /// PoC-2 interface: the ticket range `r_t` that tickets in the next block are verified at, for
+    /// farmers (AIP-6 Section 5.4.1). At an era boundary the new era's range is known only once its
+    /// first block is built; until then this is the current era's.
+    pub fn ticket_range() -> Option<SolutionRange> {
+        let now = frame_system::Pallet::<T>::block_number();
+        TicketEras::<T>::get(Self::ticket_era_of(now.saturating_add(One::one())))
+            .or_else(|| TicketEras::<T>::get(Self::ticket_era_of(now)))
+            .map(|info| info.range)
+    }
+
+    /// Compute the era's ticket parameters at its first block (AIP-6 Section 5.4.1), after the
+    /// estimator closed the previous era and the solution ranges moved to the new era's.
+    fn start_ticket_era(era: u32, block_number: BlockNumberFor<T>, slot: Slot) -> Weight {
+        let params = T::TicketParams::get();
+        let voting_range = SolutionRanges::<T>::get().voting_current;
+        let data_slots =
+            u64::from(T::MaxPiecesInSector::get().saturating_sub(Self::history_slots()));
+        let live_set_len = crate::pallet::CurrentLiveSetVersion::<T>::get()
+            .and_then(LiveSetVersions::<T>::get)
+            .map_or(0, |info| info.len);
+        let range = ticket_range_for(
+            &params,
+            Self::plotting_rate_estimate(),
+            data_slots,
+            live_set_len,
+            voting_range,
+        );
+        // β of the previous era: its blocks over its slots
+        let ticket_slot_share = era
+            .checked_sub(1)
+            .and_then(TicketEras::<T>::get)
+            .and_then(|previous| {
+                let blocks: u64 = block_number
+                    .saturating_sub(previous.start_block)
+                    .saturated_into();
+                let slots = u64::from(slot).checked_sub(u64::from(previous.start_slot))?;
+                (slots > 0).then(|| fraction_q64(blocks.min(slots), slots))
+            })
+            .unwrap_or_else(|| {
+                let (num, den) = T::SlotProbability::get();
+                fraction_q64(num, den)
+            });
+        TicketEras::<T>::insert(
+            era,
+            TicketEraInfo {
+                range,
+                rate: range_to_rate(range),
+                ticket_slot_share,
+                start_block: block_number,
+                start_slot: slot,
+            },
+        );
+        // Release blobs that received tickets so far for a test (AIP-6 Section 5.7)
+        TicketTestQueueBounds::<T>::mutate(|(_head, released, tail)| *released = *tail);
+        // Eras whose tickets can no longer be included
+        if let Some(old) = era.checked_sub(params.window_eras.saturating_add(2)) {
+            TicketEras::<T>::remove(old);
+        }
+        // Versions, ranges, the estimate's window, eras read and written, the queue bounds
+        T::DbWeight::get().reads_writes(8, 4)
+    }
+
+    /// Per block, from `on_initialize` (after the solution ranges and the era change): record the
+    /// block's slot as a ticket slot, start the ticket era at its first block, add its rate, prune,
+    /// and run queued blob tests. Returns the weight.
+    pub(crate) fn tickets_on_initialize(
+        block_number: BlockNumberFor<T>,
+        slot: Slot,
+        proof_of_time: PotOutput,
+    ) -> Weight {
+        let db = T::DbWeight::get();
+        let params = T::TicketParams::get();
+        let mut weight = Weight::zero();
+        TicketsInBlock::<T>::kill();
+
+        // The block's slot and PoT output, verified by block import, with what a sector audited
+        // at it could at most name
+        TicketSlots::<T>::insert(
+            slot,
+            TicketSlotInfo {
+                proof_of_time,
+                block: block_number,
+                history_size: Self::history_size(),
+                active_version: Self::active_live_set_version_at(block_number),
+            },
+        );
+        TicketSlotOfBlock::<T>::insert(block_number, slot);
+        let window = Self::window_blocks();
+        if let Some(expired) = block_number.checked_sub(&window.saturating_add(One::one()))
+            && let Some(expired_slot) = TicketSlotOfBlock::<T>::take(expired)
+        {
+            TicketSlots::<T>::remove(expired_slot);
+        }
+        // History size and active version reads
+        weight.saturating_accrue(db.reads_writes(6, 5));
+
+        let era = Self::ticket_era_of(block_number);
+        if !TicketEras::<T>::contains_key(era) {
+            weight.saturating_accrue(Self::start_ticket_era(era, block_number, slot));
+        }
+        let rate = TicketEras::<T>::get(era).map_or(0, |info| info.rate);
+        CumulativeTicketRate::<T>::mutate(|cumulative| {
+            *cumulative = cumulative.saturating_add(rate)
+        });
+        weight.saturating_accrue(db.reads_writes(2, 1));
+
+        weight.saturating_accrue(Self::prune_ticket_ids(era, params.window_eras));
+        weight.saturating_accrue(Self::process_promotions(PROMOTION_SEGMENTS_PER_BLOCK));
+        weight.saturating_accrue(Self::run_blob_tests(params.max_tests_per_block));
+        weight
+    }
+
+    /// Delete identifiers of eras whose tickets can no longer be included: era `p` once the current
+    /// era is past `p + W_t`. At most [`TICKET_ID_DELETIONS_PER_BLOCK`] a block.
+    fn prune_ticket_ids(era: u32, window_eras: u32) -> Weight {
+        let db = T::DbWeight::get();
+        let pruned_to = TicketIdsPrunedTo::<T>::get();
+        if pruned_to.saturating_add(window_eras) >= era {
+            return db.reads(1);
+        }
+        let result = TicketIds::<T>::clear_prefix(pruned_to, TICKET_ID_DELETIONS_PER_BLOCK, None);
+        if result.maybe_cursor.is_none() {
+            TicketIdsPrunedTo::<T>::put(pruned_to + 1);
+        }
+        db.reads_writes(1 + u64::from(result.loops), 1 + u64::from(result.backend))
+    }
+
+    /// Verify a ticket for inclusion in block `at` (AIP-6 Section 5.4.1). Cheapest checks first;
+    /// the solution's proofs last.
+    pub(crate) fn check_ticket(
+        signed_ticket: &SignedTicket<T::AccountId>,
+        at: BlockNumberFor<T>,
+        in_block: bool,
+    ) -> Result<CheckedTicket<BlockNumberFor<T>>, TicketError> {
+        let params = T::TicketParams::get();
+        let solution = signed_ticket.ticket.solution();
+        let slot = *signed_ticket.ticket.slot();
+        let sp_consensus_subspace::Ticket::V0 { proof_of_time, .. } = &signed_ticket.ticket;
+        let witness = solution
+            .data_slot
+            .as_ref()
+            .ok_or(TicketError::NotDataSlot)?;
+
+        if in_block && TicketsInBlock::<T>::get() >= params.max_tickets_per_block {
+            return Err(TicketError::BlockFull);
+        }
+
+        // A slot with a block on this chain, and that block's PoT output
+        let ticket_slot = TicketSlots::<T>::get(slot).ok_or(TicketError::UnknownTicketSlot)?;
+        if ticket_slot.proof_of_time != *proof_of_time {
+            return Err(TicketError::UnknownTicketSlot);
+        }
+        let block = ticket_slot.block;
+        // Data plotted after the slot cannot have been audited at it (partial guard: a sector
+        // plotted later at an old history size and version still passes)
+        if solution.history_size > ticket_slot.history_size
+            || ticket_slot
+                .active_version
+                .is_none_or(|active| witness.version > active)
+        {
+            return Err(TicketError::PlottedAfterSlot);
+        }
+        let valid_until = block.saturating_add(Self::window_blocks());
+        if at > valid_until {
+            return Err(TicketError::OutsideWindow);
+        }
+        let era = Self::ticket_era_of(block);
+        let era_info = TicketEras::<T>::get(era).ok_or(TicketError::OutsideWindow)?;
+
+        let id = (
+            solution.public_key,
+            solution.sector_index,
+            solution.piece_offset,
+            slot,
+        );
+        if TicketIds::<T>::contains_key(era, id) {
+            return Err(TicketError::Duplicate);
+        }
+
+        let (data_segment, blob_id) = Self::candidate_blob(witness, slot)?;
+
+        check_reward_signature(
+            signed_ticket.ticket.hash().as_bytes(),
+            &signed_ticket.signature,
+            &solution.public_key,
+            &schnorrkel::signing_context(REWARD_SIGNING_CONTEXT),
+        )
+        .map_err(|_| TicketError::BadSignature)?;
+
+        Self::verify_ticket_solution(solution, slot, *proof_of_time, era_info.range, at)?;
+
+        Ok(CheckedTicket {
+            era,
+            id,
+            data_segment,
+            blob_id,
+            valid_until,
+        })
+    }
+
+    /// The data segment a witness names and its blob, if the segment takes tickets and `slot` is
+    /// after the blob became `Live`.
+    fn candidate_blob(
+        witness: &DataSlotWitness,
+        slot: Slot,
+    ) -> Result<(DataSegmentIndex, BlobId), TicketError> {
+        let info = DataSegments::<T>::get(witness.data_segment).ok_or(TicketError::NotCandidate)?;
+        if !info.status.takes_tickets() {
+            return Err(TicketError::NotCandidate);
+        }
+        let blob_id = info.blob.ok_or(TicketError::NotCandidate)?;
+        let state = BlobTickets::<T>::get(blob_id).ok_or(TicketError::NotCandidate)?;
+        if state.recoverable {
+            return Err(TicketError::NotCandidate);
+        }
+        if slot <= state.live_slot {
+            return Err(TicketError::SlotBeforeLive);
+        }
+        Ok((witness.data_segment, blob_id))
+    }
+
+    /// `verify_solution` as for votes, at the ticket range, with the chain state the data-slot
+    /// witness names at block `at`.
+    fn verify_ticket_solution(
+        solution: &Solution<T::AccountId>,
+        slot: Slot,
+        proof_of_time: PotOutput,
+        range: SolutionRange,
+        at: BlockNumberFor<T>,
+    ) -> Result<(), TicketError> {
+        let sector_id = SectorId::new(
+            solution.public_key.hash(),
+            solution.sector_index,
+            solution.history_size,
+        );
+        let recent_segments = T::RecentSegments::get();
+        let recent_history_fraction = T::RecentHistoryFraction::get();
+        let history_slots = Self::history_slots();
+        // Tickets come from data slots only: an offset below `H` names a history piece
+        if subspace_verification::history_piece_index(
+            &sector_id,
+            solution.piece_offset,
+            solution.history_size,
+            history_slots,
+            recent_segments,
+            recent_history_fraction,
+        )
+        .is_some()
+        {
+            return Err(TicketError::InvalidSolution);
+        }
+        let sector_expiration_check_segment_commitment = Self::segment_commitment(
+            solution
+                .history_size
+                .sector_expiration_check(T::MinSectorLifetime::get())
+                .ok_or(TicketError::InvalidSolution)?
+                .segment_index(),
+        );
+        let data_slot = solution
+            .data_slot
+            .as_ref()
+            .map(|witness| Self::data_slot_piece_check_params_at(witness, at));
+        sp_consensus_subspace::consensus::verify_solution(
+            solution.into(),
+            slot.into(),
+            (&VerifySolutionParams {
+                proof_of_time,
+                solution_range: range,
+                piece_check_params: Some(PieceCheckParams {
+                    max_pieces_in_sector: T::MaxPiecesInSector::get(),
+                    history_slots,
+                    // Data slot: its piece is checked against its data segment
+                    segment_commitment: Default::default(),
+                    recent_segments,
+                    recent_history_fraction,
+                    min_sector_lifetime: T::MinSectorLifetime::get(),
+                    current_history_size: Self::history_size(),
+                    sector_expiration_check_segment_commitment,
+                    data_slot,
+                }),
+            })
+                .into(),
+        )
+        .map(|_distance| ())
+        .map_err(|error| {
+            log::debug!("Ticket verification error: {error:?}");
+            TicketError::InvalidSolution
+        })
+    }
+
+    /// Pool validity of a ticket (on the parent's state, for the next block).
+    pub(crate) fn validate_ticket(
+        signed_ticket: &SignedTicket<T::AccountId>,
+    ) -> Result<(ValidTransaction, Weight), TransactionValidityError> {
+        let now = frame_system::Pallet::<T>::block_number();
+        let at = now.saturating_add(One::one());
+        let checked = Self::check_ticket(signed_ticket, at, false)?;
+        let longevity: u64 = checked
+            .valid_until
+            .saturating_sub(now)
+            .saturated_into::<u64>()
+            .max(1);
+        ValidTransaction::with_tag_prefix("SubspaceTicket")
+            // Below votes, which must land within two blocks
+            .priority(TransactionPriority::MAX / 2)
+            .longevity(longevity)
+            .and_provides(checked.id)
+            .build()
+            .map(|validity| (validity, ticket_verification_weight::<T>()))
+    }
+
+    /// Validity of a ticket in a block being built or imported.
+    pub(crate) fn pre_dispatch_ticket(
+        signed_ticket: &SignedTicket<T::AccountId>,
+    ) -> Result<Weight, TransactionValidityError> {
+        Self::check_ticket(
+            signed_ticket,
+            frame_system::Pallet::<T>::block_number(),
+            true,
+        )?;
+        Ok(ticket_verification_weight::<T>())
+    }
+
+    /// Count a ticket the extension verified in this block.
+    pub(crate) fn do_submit_ticket(
+        signed_ticket: SignedTicket<T::AccountId>,
+    ) -> frame_support::dispatch::DispatchResult {
+        // Verified by the extension in this block's state; re-derive what counting needs
+        let checked = Self::check_ticket_for_count(&signed_ticket)
+            .ok_or(crate::pallet::Error::<T>::InvalidTicket)?;
+        TicketsInBlock::<T>::mutate(|count| *count = count.saturating_add(1));
+        Self::count_ticket(
+            checked.era,
+            checked.id,
+            checked.data_segment,
+            checked.blob_id,
+            true,
+        );
+        Ok(())
+    }
+
+    /// The counting part of [`Self::check_ticket`] without the proofs, which the extension checked
+    /// in this block: era, identifier, segment and blob.
+    fn check_ticket_for_count(
+        signed_ticket: &SignedTicket<T::AccountId>,
+    ) -> Option<CheckedTicket<BlockNumberFor<T>>> {
+        let solution = signed_ticket.ticket.solution();
+        let slot = *signed_ticket.ticket.slot();
+        let witness = solution.data_slot.as_ref()?;
+        let block = TicketSlots::<T>::get(slot)?.block;
+        let era = Self::ticket_era_of(block);
+        let id = (
+            solution.public_key,
+            solution.sector_index,
+            solution.piece_offset,
+            slot,
+        );
+        if TicketIds::<T>::contains_key(era, id) {
+            return None;
+        }
+        let (data_segment, blob_id) = Self::candidate_blob(witness, slot).ok()?;
+        Some(CheckedTicket {
+            era,
+            id,
+            data_segment,
+            blob_id,
+            valid_until: block,
+        })
+    }
+
+    /// Count a ticket on `data_segment` of `blob_id`: its identifier, the segment's count, the
+    /// blob's total and histogram, and queue the blob for a test at the next era boundary.
+    pub(crate) fn count_ticket(
+        era: u32,
+        id: TicketId,
+        data_segment: DataSegmentIndex,
+        blob_id: BlobId,
+        at_ticket_slot: bool,
+    ) {
+        TicketIds::<T>::insert(era, id, ());
+        let Some(mut state) = BlobTickets::<T>::get(blob_id) else {
+            return;
+        };
+        let cap = T::TicketParams::get().histogram_cap();
+        let count = SegmentTickets::<T>::mutate(data_segment, |count| {
+            *count = count.saturating_add(1);
+            *count
+        });
+        let (old, new) = ((count - 1).min(cap), count.min(cap));
+        if old != new {
+            if let Some(from) = state.histogram.get_mut(old as usize) {
+                *from = from.saturating_sub(1);
+            }
+            if let Some(to) = state.histogram.get_mut(new as usize) {
+                *to = to.saturating_add(1);
+            }
+            while state.min_segment_tickets < cap
+                && state
+                    .histogram
+                    .get(state.min_segment_tickets as usize)
+                    .is_some_and(|n| *n == 0)
+            {
+                state.min_segment_tickets += 1;
+            }
+        }
+        state.tickets = state.tickets.saturating_add(1);
+        if at_ticket_slot {
+            state.slot_tickets = state.slot_tickets.saturating_add(1);
+        }
+        let current_era = Self::ticket_era_of(frame_system::Pallet::<T>::block_number());
+        if state.queued_era != Some(current_era) {
+            state.queued_era = Some(current_era);
+            TicketTestQueueBounds::<T>::mutate(|(_head, _released, tail)| {
+                TicketTestQueue::<T>::insert(*tail, blob_id);
+                *tail += 1;
+            });
+        }
+        BlobTickets::<T>::insert(blob_id, state);
+        Self::deposit_event(Event::TicketCounted {
+            blob_id,
+            data_segment,
+        });
+    }
+
+    /// Start counting tickets for a blob that became `Live` (AIP-6 Section 5.4).
+    pub(crate) fn start_blob_tickets(blob_id: BlobId, segments: u32) {
+        if BlobTickets::<T>::contains_key(blob_id) {
+            return;
+        }
+        let cap = T::TicketParams::get().histogram_cap() as usize;
+        let mut histogram = vec![0u32; cap + 1];
+        histogram[0] = segments;
+        BlobTickets::<T>::insert(
+            blob_id,
+            BlobTicketState {
+                live_at: frame_system::Pallet::<T>::block_number(),
+                live_slot: Self::current_slot(),
+                rate_at_live: CumulativeTicketRate::<T>::get(),
+                live_version: None,
+                tickets: 0,
+                slot_tickets: 0,
+                histogram,
+                min_segment_tickets: 0,
+                queued_era: None,
+                recoverable: false,
+                promotion: None,
+            },
+        );
+    }
+
+    /// A segment of `blob_id` was first listed at `version`: `v_b` is the first such version.
+    pub(crate) fn note_blob_listed(blob_id: BlobId, version: u32) {
+        BlobTickets::<T>::mutate(blob_id, |state| {
+            if let Some(state) = state {
+                state.live_version.get_or_insert(version);
+            }
+        });
+    }
+
+    /// Count a verified consensus data-slot solution, from a block or a vote, once (AIP-6
+    /// Section 5.4.2): it adds `w / |live_v|` to the expected tickets at its version, and counts as
+    /// a ticket if its segment is a candidate.
+    pub(crate) fn note_data_slot_solution(
+        public_key: PublicKey,
+        sector_index: SectorIndex,
+        piece_offset: PieceOffset,
+        slot: Slot,
+        witness: &DataSlotWitness,
+    ) {
+        DataSlotSolutionsPerVersion::<T>::mutate(witness.version, |count| {
+            *count = count.saturating_add(1)
+        });
+        let now = frame_system::Pallet::<T>::block_number();
+        let current_era = Self::ticket_era_of(now);
+        let ticket_slot = TicketSlots::<T>::get(slot);
+        if let (Some(era_info), Some(live)) = (
+            TicketEras::<T>::get(current_era),
+            LiveSetVersions::<T>::get(witness.version),
+        ) && live.len > 0
+        {
+            let voting_range = SolutionRanges::<T>::get().voting_current.max(1);
+            let mut weight = mul_div(
+                era_info.ticket_slot_share,
+                u128::from(era_info.range),
+                u128::from(voting_range),
+            );
+            if ticket_slot.is_none() {
+                weight = weight.saturating_add(ONE);
+            }
+            fenwick_add::<T>(witness.version, weight / u128::from(live.len));
+        }
+        // Counts as a ticket, once per identifier
+        let era = ticket_slot.map_or(current_era, |info| Self::ticket_era_of(info.block));
+        let id = (public_key, sector_index, piece_offset, slot);
+        if TicketIds::<T>::contains_key(era, id) {
+            return;
+        }
+        if let Ok((data_segment, blob_id)) = Self::candidate_blob(witness, slot) {
+            Self::count_ticket(era, id, data_segment, blob_id, ticket_slot.is_some());
+        }
+    }
+
+    /// Upper bound on the weight of [`Self::note_data_slot_solution`]: the Fenwick update and a
+    /// ticket count. Charged when the solution is queued.
+    pub(crate) fn data_slot_hit_weight(_witness: &DataSlotWitness) -> Weight {
+        // Count per version, slot, era, version, ranges; Fenwick nodes and total; identifier,
+        // segment, blob state, blob segment, queue
+        T::DbWeight::get().reads_writes(10 + FENWICK_DEPTH, 6 + FENWICK_DEPTH)
+    }
+
+    /// `μ_tickets(b) = n_b · Σ_{v ≥ v_b}` of the Fenwick tree, Q64.64.
+    pub fn expected_blob_tickets(segments: u32, live_version: u32) -> u128 {
+        let total = TicketWeightTotal::<T>::get();
+        let before = fenwick_prefix::<T>(live_version.saturating_sub(1));
+        total
+            .saturating_sub(before)
+            .saturating_mul(u128::from(segments))
+    }
+
+    /// Run up to `max` released blob tests. Returns the weight.
+    fn run_blob_tests(max: u32) -> Weight {
+        let db = T::DbWeight::get();
+        let (mut head, released, tail) = TicketTestQueueBounds::<T>::get();
+        let mut weight = db.reads(1);
+        let mut done = 0;
+        while head < released && done < max && weight.ref_time() < BLOB_TEST_WEIGHT_BUDGET {
+            if let Some(blob_id) = TicketTestQueue::<T>::take(head) {
+                weight.saturating_accrue(Self::test_blob(blob_id));
+            }
+            head += 1;
+            done += 1;
+        }
+        if done > 0 {
+            TicketTestQueueBounds::<T>::put((head, released, tail));
+            weight.saturating_accrue(db.reads_writes(u64::from(done), u64::from(done) + 1));
+        }
+        weight
+    }
+
+    /// The rules of AIP-6 Section 5.4.3 for one blob. A blob that passes is queued for promotion,
+    /// applied a few segments per block ([`Self::process_promotions`]). Returns the weight, at most
+    /// [`max_blob_test_weight`] for the blob's segment count.
+    pub fn test_blob(blob_id: BlobId) -> Weight {
+        let db = T::DbWeight::get();
+        let params = T::TicketParams::get();
+        // Blob state, blob, the first segment, the Fenwick query, the cumulative rate
+        let mut weight = db
+            .reads(4 + FENWICK_DEPTH)
+            .saturating_add(Weight::from_parts(3 * POISSON_BASE_WEIGHT, 0));
+        let Some(mut state) = BlobTickets::<T>::get(blob_id) else {
+            return weight;
+        };
+        let Some(blob) = Blobs::<T>::get(blob_id) else {
+            return weight;
+        };
+        let (Some(live_version), false, None) =
+            (state.live_version, state.recoverable, state.promotion)
+        else {
+            return weight;
+        };
+        let Some(status) = blob
+            .data_segments
+            .first()
+            .and_then(DataSegments::<T>::get)
+            .map(|info| info.status)
+        else {
+            return weight;
+        };
+        let segments = blob.segments;
+        let mu = Self::expected_blob_tickets(segments, live_version);
+        let rate_since_live = CumulativeTicketRate::<T>::get().saturating_sub(state.rate_at_live);
+        let mut terms = 0;
+
+        let plotted = match status {
+            DataSegmentStatus::Live => {
+                let (passed, used) = is_plotted(
+                    &params,
+                    state.tickets,
+                    state.slot_tickets,
+                    state.min_segment_tickets,
+                    mu,
+                    segments,
+                    rate_since_live,
+                );
+                terms += used;
+                passed
+            }
+            DataSegmentStatus::Plotted => true,
+            _ => return weight,
+        };
+        let recoverable = plotted && {
+            // The histogram is capped: at the cap, the true minimum decides (one read per
+            // segment), so a slow blob whose expectation outgrew the cap can still pass
+            let min = if state.min_segment_tickets >= params.histogram_cap() {
+                weight.saturating_accrue(db.reads(u64::from(segments)));
+                blob.data_segments
+                    .iter()
+                    .map(SegmentTickets::<T>::get)
+                    .min()
+                    .unwrap_or_default()
+            } else {
+                state.min_segment_tickets
+            };
+            let (passed, used) = is_recoverable(&params, min, mu, segments);
+            terms += used;
+            passed
+        };
+        weight.saturating_accrue(Weight::from_parts(POISSON_TERM_WEIGHT * terms, 0));
+
+        let target = if recoverable {
+            DataSegmentStatus::Recoverable
+        } else if plotted && status == DataSegmentStatus::Live {
+            DataSegmentStatus::Plotted
+        } else {
+            return weight;
+        };
+        state.recoverable = recoverable;
+        state.promotion = Some(target);
+        BlobTickets::<T>::insert(blob_id, state);
+        TicketPromotionBounds::<T>::mutate(|(_head, tail, _next)| {
+            TicketPromotions::<T>::insert(
+                *tail,
+                (blob_id, target, status == DataSegmentStatus::Live),
+            );
+            *tail += 1;
+        });
+        weight.saturating_add(db.reads_writes(1, 3))
+    }
+
+    /// Apply queued promotions, up to `max_segments` segments. Each segment moves to the target
+    /// status (`Live → Plotted`, and on to `Recoverable` with its counter deleted). When a blob's
+    /// last segment is done its events are deposited, and a `Recoverable` blob's ticket record is
+    /// deleted. Returns the weight.
+    pub(crate) fn process_promotions(max_segments: u32) -> Weight {
+        let db = T::DbWeight::get();
+        let (mut head, tail, mut next) = TicketPromotionBounds::<T>::get();
+        let mut weight = db.reads(1);
+        if head == tail {
+            return weight;
+        }
+        let (r, w) = crate::data_segments::STATUS_CHANGE_READS_WRITES;
+        let mut budget = max_segments;
+        while head < tail && budget > 0 {
+            let entry = TicketPromotions::<T>::get(head);
+            let blob = entry.and_then(|(blob_id, ..)| Blobs::<T>::get(blob_id));
+            weight.saturating_accrue(db.reads(2));
+            let (Some((blob_id, target, from_live)), Some(blob)) = (entry, blob) else {
+                TicketPromotions::<T>::remove(head);
+                head += 1;
+                next = 0;
+                continue;
+            };
+            while (next as usize) < blob.data_segments.len() && budget > 0 {
+                let index = blob.data_segments[next as usize];
+                // A segment that left `Live` / `Plotted` meanwhile (released) stays as it is
+                if DataSegments::<T>::get(index).map(|info| info.status)
+                    == Some(DataSegmentStatus::Live)
+                {
+                    let _ = Self::do_set_data_segment_status(index, DataSegmentStatus::Plotted);
+                }
+                if target == DataSegmentStatus::Recoverable {
+                    let _ = Self::do_set_data_segment_status(index, DataSegmentStatus::Recoverable);
+                    // Per-segment counters only until `Recoverable` (AIP-6 Section 5.7)
+                    SegmentTickets::<T>::remove(index);
+                }
+                // Status read, two changes, the counter
+                weight.saturating_accrue(db.reads_writes(1 + 2 * r, 1 + 2 * w));
+                next += 1;
+                budget -= 1;
+            }
+            if (next as usize) < blob.data_segments.len() {
+                break;
+            }
+            // The blob is done
+            let state = BlobTickets::<T>::get(blob_id);
+            if from_live {
+                let tickets = state.as_ref().map_or(0, |state| state.tickets);
+                Self::deposit_event(Event::BlobPlotted {
+                    blob_id,
+                    hits: tickets,
+                });
+            }
+            if target == DataSegmentStatus::Recoverable {
+                // Nothing more counts for it (AIP-6 Section 5.7: counters only until `Recoverable`)
+                BlobTickets::<T>::remove(blob_id);
+                Self::deposit_event(Event::BlobRecoverable { blob_id });
+            } else if let Some(mut state) = state {
+                state.promotion = None;
+                BlobTickets::<T>::insert(blob_id, state);
+            }
+            TicketPromotions::<T>::remove(head);
+            weight.saturating_accrue(db.reads_writes(1, 2));
+            head += 1;
+            next = 0;
+        }
+        TicketPromotionBounds::<T>::put((head, tail, next));
+        weight.saturating_add(db.writes(1))
+    }
+
+    /// Delete a blob's ticket counting when its predicate fires (soft expiry): it takes no more
+    /// tickets. Returns the weight.
+    pub(crate) fn clear_blob_tickets(blob_id: BlobId, segments: &[DataSegmentIndex]) -> Weight {
+        BlobTickets::<T>::remove(blob_id);
+        for index in segments {
+            SegmentTickets::<T>::remove(index);
+        }
+        T::DbWeight::get().writes(1 + segments.len() as u64)
+    }
+}
+
+/// Most weight of one [`Pallet::test_blob`] (ref time) on a blob of `segments`: its reads, the
+/// true minimum read from every segment, three bounds of [`poisson::MAX_TAIL_TERMS`] terms each,
+/// and queueing the promotion. A block's tests use at most [`BLOB_TEST_WEIGHT_BUDGET`] plus one
+/// such test.
+pub fn max_blob_test_weight<T: Config>(segments: u32) -> Weight {
+    T::DbWeight::get()
+        .reads_writes(5 + FENWICK_DEPTH + u64::from(segments), 3)
+        .saturating_add(Weight::from_parts(
+            3 * (POISSON_BASE_WEIGHT + POISSON_TERM_WEIGHT * poisson::MAX_TAIL_TERMS),
+            0,
+        ))
+}
+
+/// Weight of verifying a ticket: a vote's (the solution and signature checks dominate) plus the
+/// ticket's own lookups.
+pub fn ticket_verification_weight<T: Config>() -> Weight {
+    use crate::extensions::weights::WeightInfo as _;
+    T::ExtensionWeightInfo::vote().saturating_add(T::DbWeight::get().reads(6))
+}
+
+/// Weight of counting a ticket at dispatch.
+pub fn submit_ticket_weight<T: Config>() -> Weight {
+    // Slot, identifier, segment, blob state, queue bounds read; identifier, segment, blob state,
+    // queue entry and bounds, tickets in block written; status of the segment and blob
+    T::DbWeight::get().reads_writes(8, 6)
+}
+
+/// `Plotted` (AIP-6 Section 5.4.3): the lower `1 − ε_P` bounds of `ρ_b` and of `R̄_b` clear `ρ_P`
+/// and `R_min / 2`, and every segment has `h_seg` tickets.
+///
+/// `tickets` (every counted ticket) is the `ρ_b` numerator, against `μ_tickets`, which includes
+/// consensus solutions at slots without a block; `slot_tickets` (those at ticket slots) is the
+/// `R̄_b` numerator, against `256 n_b Σ q_t`, which runs over blocks. Returns the result and the
+/// Poisson tail terms summed.
+pub fn is_plotted(
+    params: &TicketParams,
+    tickets: u32,
+    slot_tickets: u32,
+    min_segment_tickets: u32,
+    expected_tickets: u128,
+    segments: u32,
+    rate_since_live: u128,
+) -> (bool, u64) {
+    let epsilon = fraction_q64(params.plotted_epsilon.0, params.plotted_epsilon.1);
+    if min_segment_tickets < params.min_segment_tickets {
+        return (false, 0);
+    }
+    let (relative, terms) = poisson::lower_bound_at_least_counted(
+        tickets,
+        expected_tickets,
+        params.plotted_ratio,
+        epsilon,
+    );
+    if !relative {
+        return (false, terms);
+    }
+    // Expected tickets at one replica per piece: 256 n_b Σ q_t
+    let per_replica = rate_since_live
+        .saturating_mul(u128::from(PIECES_PER_SEGMENT))
+        .saturating_mul(u128::from(segments));
+    let (absolute, more) = poisson::lower_bound_at_least_counted(
+        slot_tickets,
+        per_replica,
+        (
+            params.min_replication.0,
+            params.min_replication.1.saturating_mul(2),
+        ),
+        epsilon,
+    );
+    (absolute, terms + more)
+}
+
+/// `Recoverable` (AIP-6 Section 5.4.3): the segment with the fewest tickets has a lower `1 − ε_seg`
+/// bound of `ρ_j` of at least `ρ_seg`; the bound is monotone in the count, so that segment decides.
+pub fn is_recoverable(
+    params: &TicketParams,
+    min_segment_tickets: u32,
+    expected_tickets: u128,
+    segments: u32,
+) -> (bool, u64) {
+    let epsilon = fraction_q64(params.segment_epsilon.0, params.segment_epsilon.1);
+    poisson::lower_bound_at_least_counted(
+        min_segment_tickets,
+        expected_tickets / u128::from(segments.max(1)),
+        params.segment_ratio,
+        epsilon,
+    )
+}
+
+/// Ticket submission through the offchain pool, as votes are submitted.
+impl<T> Pallet<T>
+where
+    T: Config + subspace_runtime_primitives::CreateUnsigned<crate::pallet::Call<T>>,
+{
+    /// PoC-2: submit a storage ticket as an unsigned extrinsic (AIP-6 Section 5.4.4, stage E1).
+    pub fn submit_ticket(signed_ticket: SignedTicket<T::AccountId>) {
+        let call = crate::pallet::Call::ticket {
+            signed_ticket: sp_std::boxed::Box::new(signed_ticket),
+        };
+        let ext = T::create_unsigned(call.into());
+        match frame_system::offchain::SubmitTransaction::<T, crate::pallet::Call<T>>::submit_transaction(ext)
+        {
+            Ok(()) => log::debug!("Submitted storage ticket"),
+            Err(()) => log::error!("Error submitting storage ticket"),
+        }
+    }
+}

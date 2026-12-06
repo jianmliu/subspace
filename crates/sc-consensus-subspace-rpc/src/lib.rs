@@ -622,6 +622,7 @@ where
                 global_challenge,
                 solution_range: new_slot_info.solution_range,
                 voting_solution_range: new_slot_info.voting_solution_range,
+                proof_of_time: new_slot_info.proof_of_time,
             }
         };
         let stream = self

@@ -23,7 +23,7 @@ use subspace_core_primitives::PublicKey;
 use subspace_core_primitives::pieces::Record;
 use subspace_data_retrieval::piece_getter::PieceGetter;
 use subspace_erasure_coding::ErasureCoding;
-use subspace_farmer::data_slots::DataSlots;
+use subspace_farmer::data_slots::{DEFAULT_MAX_TICKETS_PER_SLOT, DataSlots};
 use subspace_farmer::farm::plotted_pieces::PlottedPieces;
 use subspace_farmer::farm::{PlottedSectors, SectorPlottingDetails, SectorUpdate};
 use subspace_farmer::farmer_cache::{FarmerCache, FarmerCaches};
@@ -251,6 +251,10 @@ pub(crate) struct FarmingArgs {
     /// and every time the active live-set version changes.
     #[arg(long, default_value_t = 300)]
     poc2_refill_interval_secs: u64,
+    /// PoC-2: storage tickets each farm proves and submits per block slot at most (AIP-6 Section
+    /// 5.4.1), 0 for none. Tickets need the node's unsafe RPC `subspace_submitTicket`.
+    #[arg(long, default_value_t = DEFAULT_MAX_TICKETS_PER_SLOT)]
+    poc2_max_tickets_per_slot: usize,
 }
 
 fn cache_percentage_parser(s: &str) -> anyhow::Result<NonZeroU8> {
@@ -292,6 +296,7 @@ where
         exit_on_farm_error,
         poc2_data_pieces_dir,
         poc2_refill_interval_secs,
+        poc2_max_tickets_per_slot,
     } = farming_args;
 
     let plot_cache = plot_cache.unwrap_or_else(|| {
@@ -405,6 +410,7 @@ where
     )
     .await
     .map_err(|error| anyhow!("Failed to initialize data slots (PoC-2): {error}"))?;
+    data_slots.set_max_tickets_per_slot(poc2_max_tickets_per_slot);
     if data_slots.max_pieces_in_sector() != farmer_app_info.protocol_info.max_pieces_in_sector {
         return Err(anyhow!(
             "Max pieces in sector from data slots info ({}) differs from farmer app info ({})",

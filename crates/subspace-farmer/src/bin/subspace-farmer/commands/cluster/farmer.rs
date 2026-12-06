@@ -23,7 +23,7 @@ use subspace_farmer::cluster::controller::ClusterNodeClient;
 use subspace_farmer::cluster::farmer::farmer_service;
 use subspace_farmer::cluster::nats_client::NatsClient;
 use subspace_farmer::cluster::plotter::ClusterPlotter;
-use subspace_farmer::data_slots::DataSlots;
+use subspace_farmer::data_slots::{DEFAULT_MAX_TICKETS_PER_SLOT, DataSlots};
 use subspace_farmer::farm::Farm;
 use subspace_farmer::node_client::NodeClient;
 use subspace_farmer::node_client::caching_proxy_node_client::CachingProxyNodeClient;
@@ -125,6 +125,10 @@ pub(super) struct FarmerArgs {
     /// beyond number of CPU cores doesn't make sense and will likely hurt performance instead.
     #[arg(long, default_value = "32")]
     service_instances: NonZeroUsize,
+    /// PoC-2: storage tickets each farm proves and submits per block slot at most (AIP-6 Section
+    /// 5.4.1), 0 for none. Submitted through the controller's node (unsafe RPC).
+    #[arg(long, default_value_t = DEFAULT_MAX_TICKETS_PER_SLOT)]
+    poc2_max_tickets_per_slot: usize,
     /// Additional cluster components
     #[clap(raw = true)]
     pub(super) additional_components: Vec<String>,
@@ -152,6 +156,7 @@ where
         create,
         exit_on_farm_error,
         service_instances,
+        poc2_max_tickets_per_slot,
         additional_components: _,
     } = farmer_args;
 
@@ -217,6 +222,7 @@ where
     let data_slots = DataSlots::new(Arc::new(node_client.clone()), None, Duration::MAX)
         .await
         .map_err(|error| anyhow!("Failed to initialize data slots (PoC-2): {error}"))?;
+    data_slots.set_max_tickets_per_slot(poc2_max_tickets_per_slot);
 
     let kzg = Kzg::new();
     let erasure_coding = ErasureCoding::new(

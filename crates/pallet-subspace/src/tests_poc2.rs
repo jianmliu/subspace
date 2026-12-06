@@ -734,44 +734,6 @@ fn open_blob_expires() {
     });
 }
 
-/// Reference for [`crate::data_segments::is_plotted`] in floating point (tests only).
-fn is_plotted_reference(hits: u32, mu: f64) -> Option<bool> {
-    let lambda = mu / 2.0;
-    let k = f64::from(hits);
-    if lambda <= 0.0 || k <= lambda {
-        return Some(false);
-    }
-    let lhs = k * (k / lambda).ln() - k + lambda;
-    let rhs = 1000f64.ln();
-    // Too close to call in floating point
-    ((lhs - rhs).abs() > 1e-6).then_some(lhs >= rhs)
-}
-
-#[test]
-fn plotted_test_fixed_point_matches_reference() {
-    use crate::data_segments::is_plotted;
-    let q = |mu: f64| (mu * (1u128 << 64) as f64) as u128;
-    // μ = 1 (λ = 0.5): 4 hits are not enough, 5 are
-    assert!(!is_plotted(4, q(1.0)));
-    assert!(is_plotted(5, q(1.0)));
-    // ρ below ρ_P never passes, nor do zero hits or zero expectation
-    assert!(!is_plotted(100, q(400.0)));
-    assert!(!is_plotted(0, q(1.0)));
-    assert!(!is_plotted(5, 0));
-    let mut checked = 0;
-    for mu in [
-        0.01, 0.3, 1.0, 2.5, 7.0, 20.0, 64.0, 333.3, 5_000.0, 120_000.0,
-    ] {
-        for hits in (0..200u32).chain([1_000, 10_000, 100_000, 1_000_000]) {
-            if let Some(expected) = is_plotted_reference(hits, mu) {
-                assert_eq!(is_plotted(hits, q(mu)), expected, "hits {hits}, mu {mu}");
-                checked += 1;
-            }
-        }
-    }
-    assert!(checked > 1_500);
-}
-
 /// Opens, fills, closes and makes `Live` a blob of `segments` segments; returns its data segments.
 fn live_blob(
     owner: u64,
@@ -893,61 +855,8 @@ fn at_height_predicate_fires_from_live_onward() {
     });
 }
 
-#[test]
-fn plotted_counting_from_data_slot_solutions() {
-    new_test_ext(allow_all_pot_extension()).execute_with(|| {
-        let keypair = Keypair::generate();
-        progress_to_block(&keypair, 2, 1);
-        // Root-registered segment 0 and a one-segment blob (segment 1), both listed at version 1
-        assert_ok!(Subspace::register_data_segment(
-            RuntimeOrigin::root(),
-            commitment(1)
-        ));
-        assert_ok!(Subspace::set_data_segment_live(
-            RuntimeOrigin::root(),
-            DataSegmentIndex(0)
-        ));
-        let blob = live_blob(1, [5; 32], RetentionPredicate::Never, 1);
-        assert_eq!(blob, vec![DataSegmentIndex(1)]);
-        // A solution at a version before the blob was listed is no hit
-        assert_ok!(Subspace::advance_live_set_version(RuntimeOrigin::root()));
-        assert_eq!(Subspace::live_set(1).unwrap().len(), 2);
-
-        let witness = |version, index| DataSlotWitness {
-            version,
-            live_set_len: 2,
-            live_set_proof: LiveSetProof::default(),
-            data_segment: DataSegmentIndex(index),
-        };
-        // No hits: segment 0 belongs to no blob
-        Subspace::note_data_slot_solution(&witness(1, 0));
-        assert_eq!(pallet::DataSlotSolutionsPerVersion::<Test>::get(1), 1);
-        assert_eq!(pallet::BlobHits::<Test>::get([5; 32]), 0);
-        // Version 0 is before the blob's first version
-        Subspace::note_data_slot_solution(&witness(0, 1));
-        assert_eq!(pallet::BlobHits::<Test>::get([5; 32]), 0);
-
-        // Hits: with h hits out of h + 1 solutions at version 1 (|live_1| = 2), μ = (h + 1) / 2
-        // and λ = μ / 2. The Chernoff test passes from h = 12: 12 ln(48 / 13) − 12 + 13/4 ≥ ln 1000
-        for h in 1..=11 {
-            Subspace::note_data_slot_solution(&witness(1, 1));
-            assert_eq!(pallet::BlobHits::<Test>::get([5; 32]), h);
-            assert_eq!(status(1), DataSegmentStatus::Live, "after {h} hits");
-        }
-        Subspace::note_data_slot_solution(&witness(1, 1));
-        assert_eq!(status(1), DataSegmentStatus::Plotted);
-        System::assert_has_event(RuntimeEvent::Subspace(Event::BlobPlotted {
-            blob_id: [5; 32],
-            hits: 12,
-        }));
-        assert_eq!(status(0), DataSegmentStatus::Live);
-        // Plotted still counts, and soft-expires on release like Live
-        assert_eq!(pallet::CountingDataSegments::<Test>::get(), 2);
-    });
-}
-
 /// PoC-2 work is weighed from what it did: `on_initialize` charges the queued live-set changes it
-/// applies, a data-slot hit is charged by the blob it may move to `Plotted`, and
+/// applies, a data-slot solution is charged its counting bound, and
 /// `advance_live_set_version` refunds down to its work.
 #[test]
 fn poc2_work_is_weighed() {
@@ -970,26 +879,14 @@ fn poc2_work_is_weighed() {
         assert!(actual.ref_time() > 0 && actual.all_lte(declared), "{actual:?} {declared:?}");
         assert_eq!(DataSegments::<Test>::get(blob[0]).unwrap().first_live_version, Some(1));
 
-        // A hit on a listed blob that may still become `Plotted` costs a pass over its segments;
-        // a witness that is no hit costs only the lookups
-        let witness = |version, data_segment| DataSlotWitness {
-            version,
+        // Counting a data-slot solution (Fenwick update and ticket count) is charged a bound
+        let witness = DataSlotWitness {
+            version: 1,
             live_set_len: 4,
             live_set_proof: LiveSetProof::default(),
-            data_segment,
+            data_segment: blob[0],
         };
-        let hit = Subspace::data_slot_hit_weight(&witness(1, blob[0]));
-        let miss = Subspace::data_slot_hit_weight(&witness(0, blob[0]));
-        assert!(hit.ref_time() > miss.ref_time() && miss.ref_time() > 0);
-        for segment in &blob {
-            assert_ok!(Subspace::force_data_segment_status(
-                RuntimeOrigin::root(),
-                *segment,
-                DataSegmentStatus::Plotted
-            ));
-        }
-        let plotted = Subspace::data_slot_hit_weight(&witness(1, blob[0]));
-        assert!(plotted.ref_time() < hit.ref_time());
+        assert!(Subspace::data_slot_hit_weight(&witness).ref_time() > 0);
     });
 }
 
@@ -1058,7 +955,7 @@ fn equivocating_data_slot_votes_add_no_hits() {
 
         <Subspace as Hooks<u64>>::on_finalize(5);
         assert_eq!(pallet::DataSlotSolutionsPerVersion::<Test>::get(1), 0);
-        assert_eq!(pallet::SegmentHits::<Test>::get(DataSegmentIndex(0)), 0);
+        assert_eq!(pallet::SegmentTickets::<Test>::get(DataSegmentIndex(0)), 0);
     });
 
     // The block's own data-slot solution repeated as a vote: the block author's reward is

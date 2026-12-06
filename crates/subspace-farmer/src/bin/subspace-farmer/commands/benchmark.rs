@@ -195,6 +195,7 @@ where
                                 solution_range: SolutionRange::MIN,
                                 // No solution will be found, pure audit
                                 voting_solution_range: SolutionRange::MIN,
+                                proof_of_time: Default::default(),
                             },
                             sectors_metadata: &sectors_metadata,
                             kzg: &kzg,
@@ -235,6 +236,7 @@ where
                                 solution_range: SolutionRange::MIN,
                                 // No solution will be found, pure audit
                                 voting_solution_range: SolutionRange::MIN,
+                                proof_of_time: Default::default(),
                             },
                             sectors_metadata: &sectors_metadata,
                             kzg: &kzg,
@@ -273,6 +275,7 @@ where
                                 solution_range: SolutionRange::MIN,
                                 // No solution will be found, pure audit
                                 voting_solution_range: SolutionRange::MIN,
+                                proof_of_time: Default::default(),
                             },
                             sectors_metadata: &sectors_metadata,
                             kzg: &kzg,
@@ -377,6 +380,7 @@ where
                     solution_range: SolutionRange::MAX,
                     // Solution is guaranteed to be found
                     voting_solution_range: SolutionRange::MAX,
+                    proof_of_time: Default::default(),
                 },
                 sectors_metadata: &sectors_metadata,
                 kzg: &kzg,
@@ -454,6 +458,7 @@ where
                     solution_range: SolutionRange::MAX,
                     // Solution is guaranteed to be found
                     voting_solution_range: SolutionRange::MAX,
+                    proof_of_time: Default::default(),
                 },
                 sectors_metadata: &sectors_metadata,
                 kzg: &kzg,
@@ -529,6 +534,7 @@ where
                     solution_range: SolutionRange::MAX,
                     // Solution is guaranteed to be found
                     voting_solution_range: SolutionRange::MAX,
+                    proof_of_time: Default::default(),
                 },
                 sectors_metadata: &sectors_metadata,
                 kzg: &kzg,

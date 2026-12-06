@@ -21,9 +21,7 @@ use subspace_core_primitives::pieces::{PieceOffset, Record};
 use subspace_core_primitives::pos::PosSeed;
 use subspace_core_primitives::sectors::{SBucket, SectorId};
 use subspace_core_primitives::segments::HistorySize;
-use subspace_core_primitives::solutions::{
-    ChunkWitness, DataSlotWitness, Solution, SolutionRange,
-};
+use subspace_core_primitives::solutions::{ChunkWitness, DataSlotWitness, Solution, SolutionRange};
 use subspace_core_primitives::{PublicKey, ScalarBytes};
 use subspace_erasure_coding::ErasureCoding;
 use subspace_kzg::Kzg;
@@ -172,6 +170,17 @@ where
         self.sector_metadata.history_size
     }
 
+    /// PoC-2 (AIP-6 Section 5.4.1): drop the candidates whose distance is within
+    /// `solution_range`, keeping those only a wider range (the storage-ticket range) admits.
+    ///
+    /// Used to keep storage tickets apart from consensus: a chunk within the voting range is a
+    /// consensus solution (block or vote), which counts as a ticket on chain by itself.
+    pub fn excluding_solution_range(mut self, solution_range: SolutionRange) -> Self {
+        self.chunk_candidates
+            .retain(|chunk_candidate| chunk_candidate.solution_distance > solution_range / 2);
+        self
+    }
+
     /// Turn solution candidates into actual solutions
     pub fn into_solutions<RewardAddress, PosTable, TableGenerator>(
         self,
@@ -236,6 +245,46 @@ where
             table_generator,
             history_slots,
             witness_provider,
+            false,
+        )
+    }
+
+    /// PoC-2 (AIP-6 Section 5.4.1): [`Self::into_solutions_with_data_slots`] for data slots only:
+    /// history-slot candidates are dropped before anything is proven. Storage tickets come from
+    /// data slots only, and `witness_provider` decides which segments take them (a candidate
+    /// without a witness is dropped, also before proving).
+    #[allow(clippy::too_many_arguments)]
+    pub fn into_data_slot_solutions<RewardAddress, PosTable, TableGenerator, WP>(
+        self,
+        reward_address: &'a RewardAddress,
+        kzg: &'a Kzg,
+        erasure_coding: &'a ErasureCoding,
+        mode: ReadSectorRecordChunksMode,
+        table_generator: TableGenerator,
+        history_slots: u16,
+        witness_provider: &WP,
+    ) -> Result<impl ProvableSolutions<Item = MaybeSolution<RewardAddress>> + 'a, ProvingError>
+    where
+        RewardAddress: Copy,
+        PosTable: Table,
+        TableGenerator: (FnMut(&PosSeed) -> PosTable) + 'a,
+        WP: DataSlotWitnessProvider + ?Sized,
+    {
+        SolutionsIterator::<'a, _, PosTable, _, _>::new(
+            self.public_key,
+            reward_address,
+            self.sector_id,
+            self.s_bucket,
+            self.sector,
+            self.sector_metadata,
+            kzg,
+            erasure_coding,
+            self.chunk_candidates,
+            mode,
+            table_generator,
+            history_slots,
+            witness_provider,
+            true,
         )
     }
 }
@@ -428,6 +477,7 @@ where
         table_generator: TableGenerator,
         history_slots: u16,
         witness_provider: &WP,
+        data_slots_only: bool,
     ) -> Result<Self, ProvingError>
     where
         WP: DataSlotWitnessProvider + ?Sized,
@@ -485,6 +535,8 @@ where
                     &record_metadata.commitment,
                 );
                 Some((pos_seed, witness))
+            } else if data_slots_only {
+                continue;
             } else {
                 None
             };
@@ -522,5 +574,67 @@ where
             mode,
             table_generator,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sector::SectorMetadata;
+    use subspace_core_primitives::segments::SegmentIndex;
+
+    fn candidates<'a>(
+        public_key: &'a PublicKey,
+        sector_metadata: &'a SectorMetadataChecksummed,
+        distances: &[SolutionRange],
+    ) -> SolutionCandidates<'a, &'a [u8]> {
+        SolutionCandidates::new(
+            public_key,
+            SectorId::new(public_key.hash(), 0, sector_metadata.history_size),
+            SBucket::ZERO,
+            &[],
+            sector_metadata,
+            distances
+                .iter()
+                .enumerate()
+                .map(|(chunk_offset, &solution_distance)| ChunkCandidate {
+                    chunk_offset: chunk_offset as u32,
+                    solution_distance,
+                })
+                .collect(),
+        )
+    }
+
+    /// PoC-2: storage tickets keep only what the ticket range admits beyond the voting range
+    #[test]
+    fn excluding_solution_range_keeps_only_wider_hits() {
+        let public_key = PublicKey::default();
+        let sector_metadata = SectorMetadataChecksummed::from(SectorMetadata {
+            sector_index: 0,
+            pieces_in_sector: 1,
+            s_bucket_sizes: Box::new([0; Record::NUM_S_BUCKETS]),
+            history_size: HistorySize::from(SegmentIndex::ZERO),
+        });
+        let voting_range = 100;
+        let all = candidates(&public_key, &sector_metadata, &[0, 49, 50, 51, 1000]);
+        assert_eq!(all.len(), 5);
+        let tickets = all.excluding_solution_range(voting_range);
+        // Distances up to `voting_range / 2` are consensus solutions (`is_within_solution_range`)
+        assert_eq!(
+            tickets
+                .chunk_candidates
+                .iter()
+                .map(|candidate| candidate.solution_distance)
+                .collect::<Vec<_>>(),
+            vec![51, 1000]
+        );
+        // A zero range excludes only exact hits
+        let tickets =
+            candidates(&public_key, &sector_metadata, &[0, 1]).excluding_solution_range(0);
+        assert_eq!(tickets.len(), 1);
+        // The full range excludes everything
+        let tickets = candidates(&public_key, &sector_metadata, &[0, SolutionRange::MAX / 2])
+            .excluding_solution_range(SolutionRange::MAX);
+        assert!(tickets.is_empty());
     }
 }

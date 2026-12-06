@@ -158,6 +158,12 @@ impl Config for Test {
     // PoC-2: G and x (AIP-3 Section 9: one era, 10% per era)
     type HardExpiryGracePeriod = ConstU64<4>;
     type HardExpiryRatePermille = ConstU32<100>;
+    // PoC-2: storage tickets (AIP-6 Section 8)
+    type TicketParams = MockTicketParams;
+}
+
+parameter_types! {
+    pub MockTicketParams: crate::tickets::TicketParams = crate::tickets::TicketParams::AIP6;
 }
 
 pub fn go_to_block(

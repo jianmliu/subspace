@@ -314,6 +314,11 @@ parameter_types! {
     pub TransactionWeightFee: Balance = 100_000 * SHANNON;
 }
 
+parameter_types! {
+    pub const StorageTicketParams: pallet_subspace::tickets::TicketParams =
+        pallet_subspace::tickets::TicketParams::AIP6;
+}
+
 impl pallet_subspace::Config for Runtime {
     type SubspaceOrigin = pallet_subspace::EnsureSubspaceOrigin;
     type BlockAuthoringDelay = BlockAuthoringDelay;
@@ -342,6 +347,8 @@ impl pallet_subspace::Config for Runtime {
     // PoC-2: G and x (AIP-3 Section 9: one era, 10% per era)
     type HardExpiryGracePeriod = ConstU32<10>;
     type HardExpiryRatePermille = ConstU32<100>;
+    // PoC-2: storage tickets (AIP-6 Sections 5.4 and 8)
+    type TicketParams = StorageTicketParams;
 }
 
 impl pallet_timestamp::Config for Runtime {
@@ -1616,6 +1623,33 @@ impl_runtime_apis! {
 
         fn data_segment_count() -> u64 {
             Subspace::data_segment_count()
+        }
+
+        fn submit_ticket_extrinsic(
+            signed_ticket: sp_consensus_subspace::SignedTicket<PublicKey>,
+        ) {
+            let sp_consensus_subspace::SignedTicket { ticket, signature } = signed_ticket;
+            let sp_consensus_subspace::Ticket::V0 {
+                slot,
+                solution,
+                proof_of_time,
+            } = ticket;
+            Subspace::submit_ticket(sp_consensus_subspace::SignedTicket {
+                ticket: sp_consensus_subspace::Ticket::V0 {
+                    slot,
+                    solution: solution.into_reward_address_format::<RewardAddress, AccountId32>(),
+                    proof_of_time,
+                },
+                signature,
+            });
+        }
+
+        fn ticket_range() -> Option<subspace_core_primitives::solutions::SolutionRange> {
+            Subspace::ticket_range()
+        }
+
+        fn plotting_rate_estimate() -> Option<u64> {
+            Subspace::plotting_rate_estimate()
         }
 
         fn live_set_version_info(
