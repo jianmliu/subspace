@@ -898,7 +898,7 @@ mod benchmarks {
     }
 
     /// PoC-2: firing `AtHeight` predicates in `on_initialize` on its largest release: one blob of
-    /// `s` segments (the first blob of a block fires whatever its size), over the most heights.
+    /// `s` segments released whole (no budget), over the most heights.
     #[benchmark]
     fn process_soft_expiry(s: Linear<1, { T::MaxBlobSegments::get() }>) {
         frame_system::Pallet::<T>::set_block_number(bench_block::<T>());
@@ -917,18 +917,14 @@ mod benchmarks {
         );
     }
 
-    /// PoC-2: firing `AtHeight` predicates on the most blobs: `b` blobs that together have the
-    /// block's segment budget.
+    /// PoC-2: firing `AtHeight` predicates on the most blobs: `b` blobs of 16 segments each
+    /// (1,024 segments at the most blobs).
     #[benchmark]
     fn process_soft_expiry_blobs(
         b: Linear<1, { crate::data_segments::SOFT_EXPIRY_BLOBS_PER_BLOCK }>,
     ) {
         frame_system::Pallet::<T>::set_block_number(bench_block::<T>());
-        queue_soft_expiry::<T>(
-            b,
-            crate::data_segments::SOFT_EXPIRY_SEGMENTS_PER_BLOCK
-                / crate::data_segments::SOFT_EXPIRY_BLOBS_PER_BLOCK,
-        );
+        queue_soft_expiry::<T>(b, 16);
 
         #[block]
         {

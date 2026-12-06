@@ -786,6 +786,14 @@ pub mod pallet {
     #[pallet::storage]
     pub(super) type SoftExpiryCursor<T> = StorageValue<_, (u64, u64), ValueQuery>;
 
+    /// PoC-2: the blob whose `AtHeight` release `on_initialize` is part way through, as
+    /// `(blob, next, end)`: its data segments `next..end` are still to soft-expire. A release
+    /// spans blocks under the per-block budget; the blob is `released` from its first block and
+    /// `BlobReleased` is deposited with its last segment.
+    #[pallet::storage]
+    pub(super) type SoftReleaseInProgress<T> =
+        StorageValue<_, (BlobId, DataSegmentIndex, DataSegmentIndex), OptionQuery>;
+
     /// PoC-2: soft-expired data segments with the block from which they may hard-expire, first
     /// in, first out (AIP-3 Section 4), by position in the queue; see `HardExpiryQueueBounds`.
     #[pallet::storage]
@@ -946,16 +954,23 @@ pub mod pallet {
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
         fn on_initialize(block_number: BlockNumberFor<T>) -> Weight {
             // PoC-2: the weight of PoC-2's work, counted from what it did; the rest of the
-            // pallet's per-block work is charged nothing, as before PoC-2
-            let mut weight = Self::do_initialize(block_number);
-            // PoC-2: apply queued live-set changes under B_live (AIP-3 Section 4a)
-            weight.saturating_accrue(Self::process_live_set_changes(
+            // pallet's per-block work is charged nothing, as before PoC-2. PoC-2's mandatory work
+            // shares one per-block budget, spent in priority order: ticket work and expiry (in
+            // `do_initialize`), then live-set changes and pruning; each part resumes from its
+            // queue or cursor in the next block (see `OnInitializeBudget`)
+            let mut budget = crate::data_segments::OnInitializeBudget::for_block::<T>();
+            let mut weight = Self::do_initialize(block_number, &mut budget);
+            // PoC-2: apply queued live-set changes, up to B_live leaves within what remains of
+            // the budget (AIP-3 Section 4a)
+            weight.saturating_accrue(Self::process_live_set_changes_within(
                 crate::live_sum_tree::LIVE_SET_LEAF_UPDATES_PER_BLOCK,
                 crate::live_sum_tree::LIVE_SET_CHANGES_PER_BLOCK,
+                &mut budget,
             ));
             // PoC-2: delete tree items of versions no longer kept
-            weight.saturating_accrue(Self::prune_live_set_trees_weighed(
+            weight.saturating_accrue(Self::prune_live_set_trees_within(
                 crate::live_sum_tree::LIVE_SET_ITEM_DELETIONS_PER_BLOCK,
+                &mut budget,
             ));
             // PoC-2: this block's own data-slot hit, counted in `on_finalize`
             if let Some(witness) = PendingBlockDataSlotHit::<T>::get() {
@@ -1399,8 +1414,12 @@ impl<T: Config> Pallet<T> {
         EraStartSlot::<T>::put(current_slot);
     }
 
-    /// Returns the weight of PoC-2's work in it (expiry); the rest is charged nothing, as before.
-    fn do_initialize(block_number: BlockNumberFor<T>) -> Weight {
+    /// Returns the weight of PoC-2's work in it (ticket work, then expiry, within `budget`); the
+    /// rest is charged nothing, as before.
+    fn do_initialize(
+        block_number: BlockNumberFor<T>,
+        budget: &mut crate::data_segments::OnInitializeBudget,
+    ) -> Weight {
         let pre_digest = frame_system::Pallet::<T>::digest()
             .logs
             .iter()
@@ -1467,18 +1486,18 @@ impl<T: Config> Pallet<T> {
 
         // PoC-2: the block's data-slot solution (verified in block import) is counted for
         // `Plotted` in `on_finalize`, once votes of this block had their chance to reveal an
-        // equivocation; then predicate expiry and, at era boundaries, hard expiry (AIP-3
-        // Section 4, AIP-6 Section 5.4)
+        // equivocation (AIP-6 Section 5.4)
         PendingDataSlotHits::<T>::kill();
         match &pre_digest.solution().data_slot {
             Some(witness) => PendingBlockDataSlotHit::<T>::put(witness.clone()),
             None => PendingBlockDataSlotHit::<T>::kill(),
         }
-        let poc2_weight =
-            Self::process_data_segment_expiry(block_number, Self::should_era_change(block_number))
-                // `PendingDataSlotHits` and `PendingBlockDataSlotHit` here, and both taken in
-                // `on_finalize`
-                .saturating_add(T::DbWeight::get().reads_writes(2, 4));
+        // `PendingDataSlotHits` and `PendingBlockDataSlotHit` here, and both taken in
+        // `on_finalize`
+        let poc2_weight = T::DbWeight::get().reads_writes(2, 4);
+        // PoC-2: whether this block starts an era, for hard expiry below (a function of the
+        // block number only)
+        let era_change = Self::should_era_change(block_number);
 
         // If solution range was updated in previous block, set it as current.
         if let sp_consensus_subspace::SolutionRanges {
@@ -1627,12 +1646,21 @@ impl<T: Config> Pallet<T> {
 
         // PoC-2 storage tickets (AIP-6 §5.4): record this block's slot as a ticket slot, start
         // the ticket era at its first block (after the solution ranges moved and the estimator
-        // closed the previous era), run queued blob tests
-        poc2_weight.saturating_add(Self::tickets_on_initialize(
-            block_number,
-            current_slot,
-            pre_digest.pot_info().proof_of_time(),
-        ))
+        // closed the previous era), run queued blob tests. First call on the block's budget.
+        poc2_weight
+            .saturating_add(Self::tickets_on_initialize(
+                block_number,
+                current_slot,
+                pre_digest.pot_info().proof_of_time(),
+                budget,
+            ))
+            // PoC-2: predicate expiry and, at era boundaries, hard expiry (AIP-3 Section 4),
+            // within what the ticket work left of the budget
+            .saturating_add(Self::process_data_segment_expiry(
+                block_number,
+                era_change,
+                budget,
+            ))
     }
 
     fn do_finalize(_block_number: BlockNumberFor<T>) {

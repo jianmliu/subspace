@@ -41,14 +41,22 @@ use subspace_core_primitives::data_slots::{
 use subspace_core_primitives::segments::DataSegmentIndex;
 use subspace_core_primitives::solutions::LiveSetProof;
 
-/// `B_live`: leaf updates applied per block (AIP-3 Section 4a). PoC-2 measured 4% of normal
-/// dispatch at 100 times today's live set (implementation plan, Section 5.1).
+/// `B_live`: most leaf updates applied per block (AIP-3 Section 4a), within what remains of the
+/// block's PoC-2 budget after ticket work and expiry (`OnInitializeBudget`); at least
+/// [`LIVE_SET_MIN_CHANGES_PER_BLOCK`] changes are applied whatever the budget. PoC-2 measured 4%
+/// of normal dispatch at 100 times today's live set (implementation plan, Section 5.1).
 pub const LIVE_SET_LEAF_UPDATES_PER_BLOCK: u32 = 512;
 
-/// Queued changes (entries, not leaves) applied per block. Each applied addition also writes its
-/// segment's `first_live_version`, so this bounds that work; it covers a whole blob of 4,096
-/// segments, which spans only 16 leaves.
-pub const LIVE_SET_CHANGES_PER_BLOCK: u32 = 4_096;
+/// Most queued changes (entries, not leaves) applied per block, within the budget. Each applied
+/// addition also writes its segment's `first_live_version`, so this bounds that work; a quarter
+/// of a blob of 4,096 segments (4 of its 16 leaves). It also bounds the changes the seal applies.
+pub const LIVE_SET_CHANGES_PER_BLOCK: u32 = 1_024;
+
+/// Queued changes applied in every block even when the PoC-2 budget is spent, so that the live
+/// set always progresses: 64 changes, at most 64 leaf updates (about 147 ms on the deepest tree).
+/// With only one, a backlog of large `AtHeight` releases could hold the live set at one change a
+/// block for hundreds of blocks and fill `LiveSetChanges`, after which `set_blob_live` fails.
+pub const LIVE_SET_MIN_CHANGES_PER_BLOCK: u32 = 64;
 
 /// Leaf updates `advance_live_set_version` applies itself before sealing, on top of what
 /// `on_initialize` applied. Small, so that its declared worst case (every leaf touching an item
@@ -64,6 +72,10 @@ pub const MAX_QUEUED_LIVE_SET_CHANGES: u32 = 16_384;
 /// Retired items deleted per block. At 100 times today's live set the whole tree is about 22,500
 /// items, so even a version that replaced all of them is pruned in 44 blocks.
 pub const LIVE_SET_ITEM_DELETIONS_PER_BLOCK: u32 = 512;
+
+/// Units of pruning work (an item deleted, or a version found drained) done in every block even
+/// when the PoC-2 budget is spent.
+pub const LIVE_SET_MIN_ITEM_DELETIONS_PER_BLOCK: u32 = 1;
 
 /// Versions before the active one whose items are kept, so that farmers switching from the
 /// previous version can still fetch its proofs.

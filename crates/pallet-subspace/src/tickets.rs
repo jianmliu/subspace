@@ -106,7 +106,7 @@ use subspace_core_primitives::solutions::{DataSlotWitness, Solution, SolutionRan
 use subspace_core_primitives::{PublicKey, REWARD_SIGNING_CONTEXT};
 use subspace_verification::{PieceCheckParams, VerifySolutionParams, check_reward_signature};
 
-use crate::data_segments::BlobId;
+use crate::data_segments::{BlobId, OnInitializeBudget};
 
 /// Pieces in a segment (`2 × 128` records)
 const PIECES_PER_SEGMENT: u64 = ArchivedHistorySegment::NUM_PIECES as u64;
@@ -497,10 +497,14 @@ impl<T: Config> Pallet<T> {
     /// Per block, from `on_initialize` (after the solution ranges and the era change): record the
     /// block's slot as a ticket slot, start the ticket era at its first block, add its rate, prune,
     /// and run queued blob tests. Returns the weight.
+    ///
+    /// The first call on the block's PoC-2 budget: its fixed work is spent unconditionally,
+    /// identifier pruning, promotions and blob tests within what remains, in that order.
     pub(crate) fn tickets_on_initialize(
         block_number: BlockNumberFor<T>,
         slot: Slot,
         proof_of_time: PotOutput,
+        budget: &mut OnInitializeBudget,
     ) -> Weight {
         let db = T::DbWeight::get();
         let params = T::TicketParams::get();
@@ -548,26 +552,58 @@ impl<T: Config> Pallet<T> {
         });
         weight.saturating_accrue(db.reads_writes(2, 1));
 
-        weight.saturating_accrue(Self::prune_ticket_ids(era, params.window_eras));
-        weight.saturating_accrue(Self::process_promotions(PROMOTION_SEGMENTS_PER_BLOCK));
-        weight.saturating_accrue(Self::run_blob_tests(params.max_tests_per_block));
+        budget.consume(weight);
+
+        weight.saturating_accrue(Self::prune_ticket_ids_within(
+            era,
+            params.window_eras,
+            budget,
+        ));
+        weight.saturating_accrue(Self::process_promotions_within(
+            PROMOTION_SEGMENTS_PER_BLOCK,
+            budget,
+        ));
+        weight.saturating_accrue(Self::run_blob_tests_within(
+            params.max_tests_per_block,
+            budget,
+        ));
         weight
     }
 
     /// Delete identifiers of eras whose tickets can no longer be included: era `p` once the current
     /// era is past `p + W_t`. At most [`TICKET_ID_DELETIONS_PER_BLOCK`] a block.
+    #[cfg(feature = "runtime-benchmarks")]
     pub(crate) fn prune_ticket_ids(era: u32, window_eras: u32) -> Weight {
+        Self::prune_ticket_ids_within(era, window_eras, &mut OnInitializeBudget::unlimited())
+    }
+
+    /// [`Self::prune_ticket_ids`] within what remains of `budget` (none if no deletion fits).
+    pub(crate) fn prune_ticket_ids_within(
+        era: u32,
+        window_eras: u32,
+        budget: &mut OnInitializeBudget,
+    ) -> Weight {
         let db = T::DbWeight::get();
         let pruned_to = TicketIdsPrunedTo::<T>::get();
-        if pruned_to.saturating_add(window_eras) >= era {
+        let base = T::WeightInfo::prune_ticket_ids(0);
+        let limit = budget.affordable(
+            base,
+            T::WeightInfo::prune_ticket_ids(1).saturating_sub(base),
+            0,
+            TICKET_ID_DELETIONS_PER_BLOCK,
+        );
+        if pruned_to.saturating_add(window_eras) >= era || limit == 0 {
+            budget.consume(db.reads(1));
             return db.reads(1);
         }
-        let result = TicketIds::<T>::clear_prefix(pruned_to, TICKET_ID_DELETIONS_PER_BLOCK, None);
+        let result = TicketIds::<T>::clear_prefix(pruned_to, limit, None);
         if result.maybe_cursor.is_none() {
             TicketIdsPrunedTo::<T>::put(pruned_to + 1);
         }
         // Benchmark `prune_ticket_ids`: `loops` identifiers deleted
-        T::WeightInfo::prune_ticket_ids(result.loops.max(result.backend))
+        let weight = T::WeightInfo::prune_ticket_ids(result.loops.max(result.backend));
+        budget.consume(weight);
+        weight
     }
 
     /// Verify a ticket for inclusion in block `at` (AIP-6 Section 5.4.1). Cheapest checks first;
@@ -992,12 +1028,27 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Run up to `max` released blob tests. Returns the weight.
+    #[cfg(feature = "runtime-benchmarks")]
     pub(crate) fn run_blob_tests(max: u32) -> Weight {
+        Self::run_blob_tests_within(max, &mut OnInitializeBudget::unlimited())
+    }
+
+    /// Run up to `max` released blob tests, until [`BLOB_TEST_WEIGHT_BUDGET`] is used, each
+    /// only if a test of the largest blob ([`max_blob_test_weight`] of `B_max`) still fits what
+    /// remains of `budget`. Returns the weight, all spent from `budget`.
+    pub(crate) fn run_blob_tests_within(max: u32, budget: &mut OnInitializeBudget) -> Weight {
         let db = T::DbWeight::get();
         let (mut head, released, _tail) = TicketTestQueueBounds::<T>::get();
         let mut weight = db.reads(1);
         let mut done = 0;
-        while head < released && done < max && weight.ref_time() < BLOB_TEST_WEIGHT_BUDGET {
+        // A test of the largest blob, its queue entry taken and the bounds written
+        let largest = max_blob_test_weight::<T>(T::MaxBlobSegments::get())
+            .saturating_add(db.reads_writes(1, 2));
+        while head < released
+            && done < max
+            && weight.ref_time() < BLOB_TEST_WEIGHT_BUDGET
+            && budget.admits(weight.saturating_add(largest))
+        {
             if let Some(blob_id) = TicketTestQueue::<T>::take(head) {
                 weight.saturating_accrue(Self::test_blob(blob_id));
             }
@@ -1009,6 +1060,7 @@ impl<T: Config> Pallet<T> {
             TicketTestQueueBounds::<T>::mutate(|bounds| bounds.0 = head);
             weight.saturating_accrue(db.reads_writes(u64::from(done), u64::from(done) + 1));
         }
+        budget.consume(weight);
         weight
     }
 
@@ -1137,18 +1189,36 @@ impl<T: Config> Pallet<T> {
     /// status (`Live → Plotted`, and on to `Recoverable` with its counter deleted). When a blob's
     /// last segment is done its events are deposited, and a `Recoverable` blob's ticket record is
     /// deleted. Returns the weight.
+    #[cfg(any(test, feature = "runtime-benchmarks"))]
     pub(crate) fn process_promotions(max_segments: u32) -> Weight {
+        Self::process_promotions_within(max_segments, &mut OnInitializeBudget::unlimited())
+    }
+
+    /// [`Self::process_promotions`] within what remains of `weight_budget`: an entry is visited,
+    /// and a segment promoted, only if the weight with it fits. Returns the weight, all spent from
+    /// `weight_budget`.
+    pub(crate) fn process_promotions_within(
+        max_segments: u32,
+        weight_budget: &mut OnInitializeBudget,
+    ) -> Weight {
         let db = T::DbWeight::get();
         let (mut head, tail, mut next) = TicketPromotionBounds::<T>::get();
         if head == tail {
+            weight_budget.consume(db.reads(1));
             return db.reads(1);
         }
         // Benchmark `process_promotions`: one blob's segments promoted and the blob finished; each
         // further entry visited adds its reads and writes
+        let weight_of = |promoted: u32, entries: u64| {
+            T::WeightInfo::process_promotions(promoted).saturating_add(
+                db.reads_writes(3, 2)
+                    .saturating_mul(entries.saturating_sub(1)),
+            )
+        };
         let mut entries = 0u64;
         let mut promoted = 0u32;
         let mut budget = max_segments;
-        while head < tail && budget > 0 {
+        while head < tail && budget > 0 && weight_budget.admits(weight_of(promoted, entries + 1)) {
             let entry = TicketPromotions::<T>::get(head);
             let blob = entry.and_then(|(blob_id, ..)| Blobs::<T>::get(blob_id));
             entries += 1;
@@ -1158,7 +1228,10 @@ impl<T: Config> Pallet<T> {
                 next = 0;
                 continue;
             };
-            while (next as usize) < blob.data_segments.len() && budget > 0 {
+            while (next as usize) < blob.data_segments.len()
+                && budget > 0
+                && weight_budget.admits(weight_of(promoted + 1, entries))
+            {
                 let index = blob.data_segments[next as usize];
                 // A segment that left `Live` / `Plotted` meanwhile (released) stays as it is
                 if DataSegments::<T>::get(index).map(|info| info.status)
@@ -1201,10 +1274,9 @@ impl<T: Config> Pallet<T> {
         }
         TicketPromotionBounds::<T>::put((head, tail, next));
         // The entry, its blob and blob state read, the entry and blob state written
-        T::WeightInfo::process_promotions(promoted).saturating_add(
-            db.reads_writes(3, 2)
-                .saturating_mul(entries.saturating_sub(1)),
-        )
+        let weight = weight_of(promoted, entries);
+        weight_budget.consume(weight);
+        weight
     }
 
     /// Delete a blob's ticket counting when its predicate fires (soft expiry): it takes no more

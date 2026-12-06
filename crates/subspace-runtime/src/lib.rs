@@ -2099,12 +2099,11 @@ mod poc2_weight_bounds {
     use frame_support::weights::constants::WEIGHT_REF_TIME_PER_MILLIS;
     use pallet_subspace::WeightInfo as _;
     use pallet_subspace::data_segments::{
-        HARD_EXPIRIES_PER_BLOCK, SOFT_EXPIRY_BLOBS_PER_BLOCK, data_segment_expiry_weight_bound,
+        ACTIVE_VERSION_LOOKUP_MAX_READS, OnInitializeBudget, hard_expiry_overhead,
+        live_set_changes_weight, on_initialize_budget, on_initialize_weight_bound,
+        soft_expiry_overhead,
     };
-    use pallet_subspace::live_sum_tree::{
-        LIVE_SET_CHANGES_PER_BLOCK, LIVE_SET_ITEM_DELETIONS_PER_BLOCK,
-        LIVE_SET_LEAF_UPDATES_PER_BLOCK,
-    };
+    use pallet_subspace::live_sum_tree::LIVE_SET_LEAF_UPDATES_PER_BLOCK;
     use pallet_subspace::tickets::{
         BLOB_TEST_WEIGHT_BUDGET, PROMOTION_SEGMENTS_PER_BLOCK, TICKET_ID_DELETIONS_PER_BLOCK,
         max_blob_test_weight,
@@ -2174,42 +2173,27 @@ mod poc2_weight_bounds {
     }
 
     /// PoC-2's mandatory work in one block's `on_initialize` (and the estimator's `on_finalize`,
-    /// charged there) at its worst, all at once: expiry, live-set changes under `B_live` and
-    /// pruning, and at an era boundary the ticket era, blob tests at their budget, promotions and
-    /// ticket-identifier pruning. Each part is the larger of what the code declares and what was
-    /// measured. It must fit a block (`max_block`).
-    ///
-    /// It does not: about 3.1 s against 2 s (benchmarks of December 2026, Mac mini M4, wasm),
-    /// mostly expiry (1.6 s declared, 0.84 s measured) and live-set changes under `B_live` with
-    /// 4,096 additions on the deepest tree (1.2 s measured). Ignored until the budgets are
-    /// lowered; run with `--ignored` to see the breakdown.
+    /// charged there) at its worst: the shared PoC-2 budget, which the ticket work, expiry,
+    /// live-set changes and pruning share in that order, plus each lower-priority part's fixed
+    /// cost and guaranteed minimum once the budget is spent, plus the fixed per-block work outside
+    /// the budget. Each per-item weight is the larger of the benchmarked and the counted one. It
+    /// must fit a block (`max_block`).
     #[test]
-    #[ignore = "PoC-2's on_initialize worst case exceeds a block; see the doc comment"]
     fn poc2_on_initialize_worst_case_fits_the_block() {
         let max_block = SubspaceBlockWeights::get().max_block;
-        let measured_expiry = W::process_soft_expiry(MAX_BLOB_SEGMENTS)
-            .max(W::process_soft_expiry_blobs(SOFT_EXPIRY_BLOBS_PER_BLOCK))
-            .saturating_add(W::process_hard_expiry_queue(HARD_EXPIRIES_PER_BLOCK));
-        let declared_expiry = data_segment_expiry_weight_bound::<Runtime>();
-        assert!(
-            declared_expiry.all_lte(max_block),
-            "expiry declares {declared_expiry:?}, more than {max_block:?}"
-        );
-        let parts = [
-            ("expiry", declared_expiry.max(measured_expiry)),
+        let db = <Runtime as frame_system::Config>::DbWeight::get();
+        let budget = on_initialize_budget::<Runtime>();
+
+        // The ticket work comes first, so its worst case must fit the budget whole: the slot
+        // bookkeeping (with the measured active-version lookup), the era start, blob tests at
+        // their own budget plus one test of the largest blob, promotions and identifier pruning
+        let tickets = [
             (
-                "live-set changes",
-                W::process_live_set_changes(
-                    LIVE_SET_LEAF_UPDATES_PER_BLOCK,
-                    LIVE_SET_CHANGES_PER_BLOCK,
-                ),
+                "slot bookkeeping",
+                W::active_live_set_version_lookup()
+                    .max(db.reads(ACTIVE_VERSION_LOOKUP_MAX_READS))
+                    .saturating_add(db.reads_writes(10, 7)),
             ),
-            (
-                "live-set pruning",
-                W::prune_live_set_trees(LIVE_SET_ITEM_DELETIONS_PER_BLOCK),
-            ),
-            // The ticket slot's and the version lookups
-            ("active versions", W::active_live_set_version_lookup().saturating_mul(2)),
             ("ticket era", W::start_ticket_era()),
             (
                 "blob tests",
@@ -2221,28 +2205,83 @@ mod poc2_weight_bounds {
                 "ticket identifiers",
                 W::prune_ticket_ids(TICKET_ID_DELETIONS_PER_BLOCK),
             ),
+        ];
+        let ticket_total = tickets.iter().fold(Weight::zero(), |total, (_, weight)| {
+            total.saturating_add(*weight)
+        });
+        println!(
+            "PoC-2 ticket work at its worst: {} ms of the {} ms budget ({})",
+            millis(ticket_total),
+            millis(budget),
+            breakdown(&tickets)
+        );
+        assert!(
+            ticket_total.all_lte(budget),
+            "the ticket work's worst case {} ms exceeds the budget {} ms",
+            millis(ticket_total),
+            millis(budget)
+        );
+
+        let mut parts = on_initialize_weight_bound::<Runtime>().to_vec();
+        parts.extend([
+            // `PendingDataSlotHits` and `PendingBlockDataSlotHit`
+            ("pending data-slot hits", db.reads_writes(2, 4)),
             ("block's data-slot hit", W::note_data_slot_solution()),
             ("plotting rate", W::plotting_rate_on_finalize(0)),
-        ];
-        let total = parts
-            .iter()
-            .fold(Weight::zero(), |total, (_, weight)| total.saturating_add(*weight));
-        let breakdown = parts
-            .iter()
-            .map(|(part, weight)| format!("{part} {} ms", millis(*weight)))
-            .collect::<Vec<_>>()
-            .join(", ");
+        ]);
+        let total = parts.iter().fold(Weight::zero(), |total, (_, weight)| {
+            total.saturating_add(*weight)
+        });
         println!(
-            "PoC-2 on_initialize worst case: {} ms of {} ms ({breakdown})",
+            "PoC-2 on_initialize worst case: {} ms of {} ms ({})",
             millis(total),
-            millis(max_block)
+            millis(max_block),
+            breakdown(&parts)
         );
         assert!(
             total.all_lte(max_block),
-            "PoC-2 on_initialize worst case {} ms exceeds the block's {} ms: {breakdown}",
+            "PoC-2 on_initialize worst case {} ms exceeds the block's {} ms: {}",
             millis(total),
-            millis(max_block)
+            millis(max_block),
+            breakdown(&parts)
         );
+
+        // Effective `B_live` (AIP-3 Section 4a): leaf updates (one change each, on the deepest
+        // tree) that fit what remains of the budget for live-set changes
+        let b_live = |remaining: Weight| {
+            let budget = OnInitializeBudget::with_limit(remaining);
+            (1..=LIVE_SET_LEAF_UPDATES_PER_BLOCK)
+                .take_while(|leaves| {
+                    budget.admits(live_set_changes_weight::<Runtime>(*leaves, *leaves))
+                })
+                .last()
+                .unwrap_or(0)
+        };
+        // Normal load: the ticket bookkeeping of every block and idle expiry
+        let normal = budget
+            .saturating_sub(tickets[0].1)
+            .saturating_sub(soft_expiry_overhead::<Runtime>())
+            .saturating_sub(hard_expiry_overhead::<Runtime>());
+        // Tickets at their worst, expiry idle (it waits for change-queue room, or has none)
+        let tickets_worst = normal.saturating_sub(ticket_total.saturating_sub(tickets[0].1));
+        println!(
+            "Effective B_live (deepest tree, one change per leaf): {} leaves under normal load \
+             ({} ms left), {} with the ticket work at its worst ({} ms left), {} guaranteed while \
+             expiry uses all that the ticket work leaves",
+            b_live(normal),
+            millis(normal),
+            b_live(tickets_worst),
+            millis(tickets_worst),
+            pallet_subspace::live_sum_tree::LIVE_SET_MIN_CHANGES_PER_BLOCK,
+        );
+    }
+
+    fn breakdown(parts: &[(&str, Weight)]) -> String {
+        parts
+            .iter()
+            .map(|(part, weight)| format!("{part} {} ms", millis(*weight)))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
