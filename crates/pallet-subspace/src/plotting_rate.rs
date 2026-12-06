@@ -52,6 +52,8 @@
 //! slot hits for `Plotted`: the block's own solution only if the author's reward was not revoked,
 //! and each vote once per solution only if the voter's reward was not revoked.
 
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
 use crate::pallet::{
     CurrentBlockAuthorInfo, CurrentBlockVoters, PlottingRateEra, PlottingRatePendingVotes,
     PlottingRateWindow as PlottingRateWindowStorage, SolutionRanges,

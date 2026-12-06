@@ -105,8 +105,8 @@ enum Command {
         #[arg(long)]
         verbose: bool,
     },
-    /// Run the whole lifecycle: write -> Pending -> Live -> listed -> active -> hits/Plotted ->
-    /// release -> SoftExpired -> HardExpired -> next version without it
+    /// Run the whole lifecycle: write -> Pending -> Live -> listed -> active -> tickets ->
+    /// Plotted -> Recoverable -> release -> SoftExpired -> HardExpired -> next version without it
     Lifecycle {
         /// The farmer's --poc2-data-pieces-dir
         #[arg(long)]
@@ -116,7 +116,7 @@ enum Command {
         /// Set H first if it is unset (only valid before the farmer plots)
         #[arg(long)]
         set_history_slots: Option<u16>,
-        /// Blocks to wait for Plotted before releasing anyway
+        /// Blocks to wait for Recoverable (AIP-6 Section 5.4.3) before releasing anyway
         #[arg(long, default_value_t = 300)]
         plotted_timeout_blocks: u32,
         /// Blocks to wait for any other step
@@ -586,6 +586,10 @@ struct Monitor {
     active_version: Option<u32>,
     latest_version: Option<u32>,
     blob_plotted: bool,
+    blob_recoverable: bool,
+    /// Tickets counted for the tracked blob (`TicketCounted` events), consensus solutions
+    /// on its segments included
+    tickets: u32,
     /// (block, what) of the first time each milestone was seen
     milestones: Vec<(BlockNumber, f64, String)>,
     /// Totals over processed blocks: (block history, block data, vote history, vote data)
@@ -606,6 +610,8 @@ impl Monitor {
             active_version: node.active_live_set_version(Some(best)).await?,
             latest_version: node.current_live_set_version(Some(best)).await?,
             blob_plotted: false,
+            blob_recoverable: false,
+            tickets: 0,
             milestones: Vec::new(),
             solution_counts: [0; 4],
         })
@@ -685,6 +691,7 @@ impl Monitor {
             .ok_or_else(|| anyhow!("no block #{number}"))?;
         let elapsed = self.elapsed();
         let mut lines = Vec::new();
+        let mut block_tickets = 0u32;
 
         for record in node.events(hash).await? {
             let RuntimeEvent::Subspace(event) = record.event else {
@@ -767,10 +774,31 @@ impl Monitor {
                 }
                 E::BlobPlotted { blob_id, hits } if Some(blob_id) == self.blob => {
                     self.blob_plotted = true;
-                    self.milestone(number, format!("blob Plotted with {hits} hits"));
+                    self.milestone(number, format!("blob Plotted with {hits} tickets"));
+                }
+                E::BlobRecoverable { blob_id } if Some(blob_id) == self.blob => {
+                    self.blob_recoverable = true;
+                    self.milestone(
+                        number,
+                        format!("blob Recoverable with {} tickets", self.tickets),
+                    );
+                }
+                E::TicketCounted { blob_id, .. } if Some(blob_id) == self.blob => {
+                    if self.tickets == 0 {
+                        self.milestone(number, "first ticket counted".to_string());
+                    }
+                    self.tickets += 1;
+                    block_tickets += 1;
                 }
                 _ => {}
             }
+        }
+
+        if block_tickets > 0 {
+            lines.push(format!(
+                "tickets counted: {block_tickets} (blob total {})",
+                self.tickets
+            ));
         }
 
         // Active version for the next block, as block import and the farmer see it
@@ -944,9 +972,9 @@ async fn lifecycle(
         "version {version} did not become active"
     );
 
-    // active -> hits -> Plotted (needs the farmer with the pieces directory)
+    // active -> tickets -> Plotted -> Recoverable (needs the farmer with the pieces directory)
     println!(
-        "waiting up to {} blocks for data-slot hits and Plotted (the farmer must have \
+        "waiting up to {} blocks for tickets, Plotted and Recoverable (the farmer must have \
          --poc2-data-pieces-dir {})",
         options.plotted_timeout_blocks,
         options.pieces_dir.display()
@@ -954,12 +982,15 @@ async fn lifecycle(
     let plotted = monitor
         .run_until(
             node,
-            |m| m.blob_plotted,
+            |m| m.blob_recoverable,
             Some(options.plotted_timeout_blocks),
         )
         .await?;
     if !plotted {
-        println!("blob not Plotted within the timeout; releasing it anyway (Live -> SoftExpired)");
+        println!(
+            "blob not Recoverable within the timeout (Plotted: {}); releasing it anyway",
+            monitor.blob_plotted
+        );
     }
 
     // release -> SoftExpired
