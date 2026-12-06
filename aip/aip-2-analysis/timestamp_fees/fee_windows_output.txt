@@ -1,0 +1,173 @@
+tx vsize 237 vB (1 P2TR input) + 330 sats dust; 2609 commitments a year; BTC/USD now 43,601; costs in USD use the daily price of the era day (mempool.space)
+inclusion threshold: 10th-percentile fee rate of blocks with >= 50 txs (next percentile if below the relay floor of the period); rates in sat/vB; S deadline by MTP; post 10 min after era end
+
+## Dec 2017 peak (2017_12): 9201 blocks, heights 496000-505200, 56.4 days; full blocks 99%; block p10 fee rate median 190.00, p90 499.0, max 1351 sat/vB; blocks with min fee rate < 1 sat/vB: 3%; BTC/USD 8,252-16,218 (median 14,907)
+  minimum relay fee F = 1.0 sat/vB
+     S  eras strategy miss | rate med  p90  p99  max | sats med  p99  max | USD med   p99   max | per year: sats(mean)  USD(mean)  USD@now
+    1h  1566   oracle    0 |      118  370  687  970 |   28,296 163,149 230,220 |   4.22  26.46  37.34 |     99,063,403     14,671   43,193
+    1h  1566  patient    2 |      351  624 1096 miss |   83,517 257,996 285,441 |  12.20  41.84  46.29 |    220,654,966     32,840   96,208
+    1h  1566     next    0 |      418  695 1081 1410 |   99,396 256,527 334,500 |  14.89  41.60  54.25 |    262,265,319     38,917  114,350
+       optimistic threshold (block minimum): oracle rate median 1.00, p99 46, max 466
+    3h  1566   oracle    0 |      100  219  495  828 |   24,030 117,645 196,566 |   3.24  19.08  31.88 |     67,616,539      9,994   29,481
+    3h  1566  patient    0 |      223  569 1060 1206 |   53,120 251,597 286,152 |   7.98  40.80  46.41 |    181,396,455     27,147   79,091
+    3h  1566     next    0 |      418  695 1081 1410 |   99,396 256,527 334,500 |  14.89  41.60  54.25 |    262,265,319     38,917  114,350
+       optimistic threshold (block minimum): oracle rate median 1.00, p99 12, max 35
+    6h  1566   oracle    0 |       55  143  365  687 |   13,365  86,835 163,149 |   1.84  13.50  26.46 |     45,503,433      6,680   19,840
+    6h  1566  patient    0 |      164  505 1055 1182 |   39,259 250,460 280,442 |   5.59  40.62  45.48 |    143,657,234     21,497   62,636
+    6h  1566     next    0 |      418  695 1081 1410 |   99,396 256,527 334,500 |  14.89  41.60  54.25 |    262,265,319     38,917  114,350
+       optimistic threshold (block minimum): oracle rate median 1.00, p99 5.00, max 9.00
+   12h  1566   oracle    0 |       13  115  192  295 |    3,411  45,834  70,245 |   0.40   7.24  10.67 |     25,001,871      3,639   10,901
+   12h  1566  patient    0 |      107  368  806 1145 |   25,781 191,328 271,747 |   3.38  31.03  44.07 |     94,047,994     13,964   41,006
+   12h  1566     next    0 |      418  695 1081 1410 |   99,396 256,527 334,500 |  14.89  41.60  54.25 |    262,265,319     38,917  114,350
+       optimistic threshold (block minimum): oracle rate median 1.00, p99 1.00, max 2.00
+  cap  10 sat/vB, eras missed of 1566: S=1h oracle 1412, patient 1422; S=3h oracle 1271, patient 1289; S=6h oracle 1106, patient 1127; S=12h oracle 810, patient 833; longest gap between blocks with thr <= cap: 96.3 h
+  cap  50 sat/vB, eras missed of 1566: S=1h oracle 1255, patient 1298; S=3h oracle 1051, patient 1125; S=6h oracle 820, patient 911; S=12h oracle 484, patient 574; longest gap between blocks with thr <= cap: 58.4 h
+  cap 200 sat/vB, eras missed of 1566: S=1h oracle 387, patient 531; S=3h oracle 190, patient 421; S=6h oracle 74, patient 281; S=12h oracle 15, patient 117; longest gap between blocks with thr <= cap: 19.8 h
+  cap 1000 sat/vB, eras missed of 1566: S=1h oracle 0, patient 2; S=3h oracle 0, patient 0; S=6h oracle 0, patient 0; S=12h oracle 0, patient 0; longest gap between blocks with thr <= cap: 1.8 h
+  reward coverage, patient, S=3h (share of eras costing <= R sats): 2k 1.8%, 5k 6.4%, 20k 17.9%, 50k 47.6%, 100k 71.8%, 250k 98.9%, 400k 100.0%
+  reward coverage, patient, S=6h (share of eras costing <= R sats): 2k 3.4%, 5k 10.2%, 20k 26.9%, 50k 59.4%, 100k 81.6%, 250k 99.0%, 400k 100.0%
+
+## Apr-May 2021 peak (2021_04): 8601 blocks, heights 677000-685600, 61.6 days; full blocks 99%; block p10 fee rate median 44.00, p90 129.0, max 280 sat/vB; blocks with min fee rate < 1 sat/vB: 1%; BTC/USD 36,765-62,963 (median 54,886)
+  minimum relay fee F = 1.0 sat/vB
+     S  eras strategy miss | rate med  p90  p99  max | sats med  p99  max | USD med   p99   max | per year: sats(mean)  USD(mean)  USD@now
+    1h  1716   oracle    0 |       13  102  210  268 |    3,411  50,100  63,846 |   1.82  31.54  40.20 |     24,280,876     13,342   10,587
+    1h  1716  patient    0 |       65  174  298  325 |   15,735  70,861  77,260 |   7.93  44.62  48.65 |     48,057,428     26,186   20,954
+    1h  1716     next    0 |       87  190  280  323 |   20,949  66,690  76,881 |  10.95  41.84  48.41 |     62,255,841     33,692   27,144
+       optimistic threshold (block minimum): oracle rate median 1.00, p99 17, max 81
+    3h  1716   oracle    0 |     7.00   81  190  233 |    1,989  45,360  55,551 |   1.01  28.56  34.98 |     16,530,720      9,103    7,208
+    3h  1716  patient    0 |       32  151  293  325 |    7,882  69,724  77,260 |   4.13  43.90  48.65 |     37,724,613     20,699   16,448
+    3h  1716     next    0 |       87  190  280  323 |   20,949  66,690  76,881 |  10.95  41.84  48.41 |     62,255,841     33,692   27,144
+       optimistic threshold (block minimum): oracle rate median 1.00, p99 6.00, max 12
+    6h  1716   oracle    0 |     5.00   46  166  201 |    1,515  39,672  47,967 |   0.75  24.98  30.20 |     10,766,028      5,943    4,694
+    6h  1716  patient    0 |       17  120  275  325 |    4,363  65,577  77,260 |   2.26  41.29  48.65 |     28,043,007     15,484   12,227
+    6h  1716     next    0 |       87  190  280  323 |   20,949  66,690  76,881 |  10.95  41.84  48.41 |     62,255,841     33,692   27,144
+       optimistic threshold (block minimum): oracle rate median 1.00, p99 3.00, max 5.00
+   12h  1716   oracle    0 |     4.00   12   88  190 |    1,278  21,186  45,360 |   0.61  10.65  28.56 |      5,445,877      2,987    2,374
+   12h  1716  patient    0 |       10   79  255  325 |    2,796  60,846  77,260 |   1.46  37.32  48.65 |     19,110,577     10,606    8,332
+   12h  1716     next    0 |       87  190  280  323 |   20,949  66,690  76,881 |  10.95  41.84  48.41 |     62,255,841     33,692   27,144
+       optimistic threshold (block minimum): oracle rate median 1.00, p99 2.00, max 3.00
+  cap  10 sat/vB, eras missed of 1716: S=1h oracle 933, patient 1015; S=3h oracle 662, patient 776; S=6h oracle 435, patient 536; S=12h oracle 187, patient 277; longest gap between blocks with thr <= cap: 27.3 h
+  cap  50 sat/vB, eras missed of 1716: S=1h oracle 458, patient 548; S=3h oracle 287, patient 416; S=6h oracle 160, patient 264; S=12h oracle 41, patient 118; longest gap between blocks with thr <= cap: 21.2 h
+  cap 200 sat/vB, eras missed of 1716: S=1h oracle 25, patient 35; S=3h oracle 14, patient 34; S=6h oracle 3, patient 24; S=12h oracle 0, patient 14; longest gap between blocks with thr <= cap: 8.9 h
+  cap 1000 sat/vB, eras missed of 1716: S=1h oracle 0, patient 0; S=3h oracle 0, patient 0; S=6h oracle 0, patient 0; S=12h oracle 0, patient 0; longest gap between blocks with thr <= cap: 2.0 h
+  reward coverage, patient, S=3h (share of eras costing <= R sats): 2k 18.8%, 5k 40.9%, 20k 72.8%, 50k 94.6%, 100k 100.0%, 250k 100.0%, 400k 100.0%
+  reward coverage, patient, S=6h (share of eras costing <= R sats): 2k 27.0%, 5k 53.7%, 20k 82.7%, 50k 96.5%, 100k 100.0%, 250k 100.0%, 400k 100.0%
+
+## May 2023 BRC-20 (2023_05): 5601 blocks, heights 786500-792100, 38.2 days; full blocks 99%; block p10 fee rate median 34.05, p90 132.4, max 643 sat/vB; blocks with min fee rate < 1 sat/vB: 5%; BTC/USD 26,307-29,526 (median 27,589)
+  minimum relay fee F = 1.0 sat/vB
+     S  eras strategy miss | rate med  p90  p99  max | sats med  p99  max | USD med   p99   max | per year: sats(mean)  USD(mean)  USD@now
+    1h  1046   oracle    0 |       21   98  395  554 |    5,307  93,945 131,583 |   1.43  26.70  37.40 |     27,134,081      7,583   11,831
+    1h  1046  patient    5 |       44  165  636 miss |   10,640 132,860 163,123 |   2.95  37.77  46.37 |     47,435,900     13,253   20,683
+    1h  1046     next    0 |       55  189  600  683 |   13,365 142,530 162,201 |   3.70  40.56  46.11 |     58,564,141     16,333   25,535
+       optimistic threshold (block minimum): oracle rate median 2.00, p99 52, max 199
+    3h  1046   oracle    0 |       17   67  233  438 |    4,359  55,585 104,136 |   1.23  15.80  29.63 |     19,648,466      5,493    8,567
+    3h  1046  patient    3 |       35  136  531 miss |    8,619 121,594 157,235 |   2.36  34.56  44.74 |     39,360,776     10,996   17,162
+    3h  1046     next    0 |       55  189  600  683 |   13,365 142,530 162,201 |   3.70  40.56  46.11 |     58,564,141     16,333   25,535
+       optimistic threshold (block minimum): oracle rate median 1.00, p99 18, max 40
+    6h  1046   oracle    0 |       12   40  177  243 |    3,181  42,285  57,901 |   0.93  12.03  16.46 |     13,627,105      3,809    5,942
+    6h  1046  patient    0 |       26  108  417  592 |    6,529  99,228 140,539 |   1.80  28.24  39.99 |     31,351,194      8,761   13,669
+    6h  1046     next    0 |       55  189  600  683 |   13,365 142,530 162,201 |   3.70  40.56  46.11 |     58,564,141     16,333   25,535
+       optimistic threshold (block minimum): oracle rate median 1.00, p99 5.00, max 19
+   12h  1046   oracle    0 |     5.00   20  156  173 |    1,515  37,302  41,331 |   0.43  10.58  11.76 |      7,974,898      2,224    3,477
+   12h  1046  patient    0 |       20   69  337  568 |    5,052  80,225 134,934 |   1.38  22.83  38.40 |     22,662,207      6,336    9,881
+   12h  1046     next    0 |       55  189  600  683 |   13,365 142,530 162,201 |   3.70  40.56  46.11 |     58,564,141     16,333   25,535
+       optimistic threshold (block minimum): oracle rate median 1.00, p99 3.00, max 10
+  cap  10 sat/vB, eras missed of 1046: S=1h oracle 834, patient 853; S=3h oracle 704, patient 732; S=6h oracle 558, patient 597; S=12h oracle 336, patient 384; longest gap between blocks with thr <= cap: 46.6 h
+  cap  50 sat/vB, eras missed of 1046: S=1h oracle 207, patient 246; S=3h oracle 136, patient 195; S=6h oracle 78, patient 137; S=12h oracle 30, patient 63; longest gap between blocks with thr <= cap: 25.4 h
+  cap 200 sat/vB, eras missed of 1046: S=1h oracle 34, patient 49; S=3h oracle 19, patient 36; S=6h oracle 7, patient 25; S=12h oracle 0, patient 14; longest gap between blocks with thr <= cap: 10.8 h
+  cap 1000 sat/vB, eras missed of 1046: S=1h oracle 0, patient 5; S=3h oracle 0, patient 3; S=6h oracle 0, patient 0; S=12h oracle 0, patient 0; longest gap between blocks with thr <= cap: 1.7 h
+  reward coverage, patient, S=3h (share of eras costing <= R sats): 2k 7.6%, 5k 26.9%, 20k 80.0%, 50k 94.5%, 100k 97.9%, 250k 99.7%, 400k 99.7%
+  reward coverage, patient, S=6h (share of eras costing <= R sats): 2k 11.1%, 5k 36.1%, 20k 86.0%, 50k 96.2%, 100k 99.0%, 250k 100.0%, 400k 100.0%
+
+## Apr 2024 halving (2024_04): 5601 blocks, heights 838000-843600, 39.1 days; full blocks 100%; block p10 fee rate median 26.86, p90 133.2, max 2430 sat/vB; blocks with min fee rate < 1 sat/vB: 0%; BTC/USD 58,272-71,630 (median 63,834)
+  minimum relay fee F = 1.0 sat/vB
+     S  eras strategy miss | rate med  p90  p99  max | sats med  p99  max | USD med   p99   max | per year: sats(mean)  USD(mean)  USD@now
+    1h  1071   oracle    0 |       23  109  470 1286 |    5,781 111,720 305,175 |   3.67  71.33 194.84 |     32,935,219     21,349   14,360
+    1h  1071  patient    4 |       32  163 1409 miss |    7,914 254,726 455,370 |   5.05 162.63 290.74 |     50,828,251     32,959   22,162
+    1h  1071     next    0 |       35  177 1075 2244 |    8,625 255,105 532,158 |   5.53 162.87 339.76 |     54,730,074     35,484   23,863
+       optimistic threshold (block minimum): oracle rate median 12, p99 223, max 1202
+    3h  1071   oracle    0 |       21   90  360 1035 |    5,307  85,734 245,625 |   3.37  54.74 156.82 |     27,439,333     17,777   11,964
+    3h  1071  patient    0 |       28  140  836 1840 |    7,059 198,466 436,410 |   4.50 126.71 278.03 |     44,249,490     28,688   19,293
+    3h  1071     next    0 |       35  177 1075 2244 |    8,625 255,105 532,158 |   5.53 162.87 339.76 |     54,730,074     35,484   23,863
+       optimistic threshold (block minimum): oracle rate median 4.00, p99 110, max 285
+    6h  1071   oracle    0 |       20   82  296  650 |    5,070  70,464 154,380 |   3.24  44.99  98.57 |     22,998,852     14,895   10,028
+    6h  1071  patient    0 |       26  132  591 1416 |    6,569 140,515 335,811 |   4.18  89.71 214.40 |     38,593,401     25,029   16,827
+    6h  1071     next    0 |       35  177 1075 2244 |    8,625 255,105 532,158 |   5.53 162.87 339.76 |     54,730,074     35,484   23,863
+       optimistic threshold (block minimum): oracle rate median 3.00, p99 40, max 201
+   12h  1071   oracle    0 |       17   70  201  296 |    4,291  47,967  70,464 |   2.79  30.65  44.99 |     18,368,019     11,886    8,009
+   12h  1071  patient    0 |       24  120  415 1034 |    6,109  98,759 245,421 |   3.93  62.14 155.84 |     32,166,208     20,874   14,025
+   12h  1071     next    0 |       35  177 1075 2244 |    8,625 255,105 532,158 |   5.53 162.87 339.76 |     54,730,074     35,484   23,863
+       optimistic threshold (block minimum): oracle rate median 2.00, p99 23, max 40
+  cap  10 sat/vB, eras missed of 1071: S=1h oracle 1025, patient 1026; S=3h oracle 1004, patient 1006; S=6h oracle 977, patient 982; S=12h oracle 933, patient 942; longest gap between blocks with thr <= cap: 661.2 h
+  cap  50 sat/vB, eras missed of 1071: S=1h oracle 249, patient 268; S=3h oracle 211, patient 238; S=6h oracle 179, patient 219; S=12h oracle 134, patient 173; longest gap between blocks with thr <= cap: 84.1 h
+  cap 200 sat/vB, eras missed of 1071: S=1h oracle 46, patient 58; S=3h oracle 35, patient 43; S=6h oracle 26, patient 30; S=12h oracle 12, patient 16; longest gap between blocks with thr <= cap: 20.7 h
+  cap 1000 sat/vB, eras missed of 1071: S=1h oracle 4, patient 9; S=3h oracle 1, patient 3; S=6h oracle 0, patient 2; S=12h oracle 0, patient 0; longest gap between blocks with thr <= cap: 4.3 h
+  reward coverage, patient, S=3h (share of eras costing <= R sats): 2k 0.9%, 5k 32.3%, 20k 79.8%, 50k 94.2%, 100k 97.8%, 250k 99.3%, 400k 99.8%
+  reward coverage, patient, S=6h (share of eras costing <= R sats): 2k 1.4%, 5k 35.6%, 20k 81.3%, 50k 95.5%, 100k 98.2%, 250k 99.6%, 400k 100.0%
+
+## last 60 days (recent60): 8985 blocks, heights 969947-978931, 61.7 days; full blocks 97%; block p10 fee rate median 0.14, p90 2.0, max 20 sat/vB; blocks with min fee rate < 1 sat/vB: 84%; BTC/USD 45,429-86,501 (median 77,204)
+  minimum relay fee F = 1.0 sat/vB
+     S  eras strategy miss | rate med  p90  p99  max | sats med  p99  max | USD med   p99   max | per year: sats(mean)  USD(mean)  USD@now
+    1h  1719   oracle    0 |     1.00 1.00 4.00 9.54 |      567   1,278   2,592 |   0.44   0.82   1.37 |      1,545,797      1,123      674
+    1h  1719  patient    0 |     1.00 2.21 7.50   16 |      567   2,108   4,004 |   0.46   1.27   2.12 |      1,719,621      1,240      750
+    1h  1719     next    0 |     2.00 4.00   10   19 |      804   2,700   4,833 |   0.50   1.55   2.56 |      2,259,082      1,622      985
+       optimistic threshold (block minimum): oracle rate median 1.00, p99 4.00, max 9.12
+    3h  1719   oracle    0 |     1.00 1.00 2.00 5.86 |      567     804   1,719 |   0.44   0.61   1.03 |      1,500,273      1,095      654
+    3h  1719  patient    0 |     1.00 1.32 5.50   14 |      567   1,634   3,565 |   0.45   1.00   1.89 |      1,601,774      1,161      698
+    3h  1719     next    0 |     2.00 4.00   10   19 |      804   2,700   4,833 |   0.50   1.55   2.56 |      2,259,082      1,622      985
+       optimistic threshold (block minimum): oracle rate median 1.00, p99 2.00, max 5.64
+    6h  1719   oracle    0 |     1.00 1.00 1.00 2.01 |      567     567     806 |   0.43   0.49   0.65 |      1,483,676      1,085      647
+    6h  1719  patient    0 |     1.00 1.15 3.47 9.61 |      567   1,152   2,609 |   0.44   0.71   1.43 |      1,542,840      1,123      673
+    6h  1719     next    0 |     2.00 4.00   10   19 |      804   2,700   4,833 |   0.50   1.55   2.56 |      2,259,082      1,622      985
+       optimistic threshold (block minimum): oracle rate median 1.00, p99 1.00, max 2.00
+   12h  1719   oracle    0 |     1.00 1.00 1.00 2.00 |      567     567     804 |   0.43   0.49   0.49 |      1,479,622      1,082      645
+   12h  1719  patient    0 |     1.00 1.07 2.04 4.65 |      567     814   1,432 |   0.44   0.53   0.76 |      1,507,149      1,100      657
+   12h  1719     next    0 |     2.00 4.00   10   19 |      804   2,700   4,833 |   0.50   1.55   2.56 |      2,259,082      1,622      985
+       optimistic threshold (block minimum): oracle rate median 1.00, p99 1.00, max 1.00
+  cap  10 sat/vB, eras missed of 1719: S=1h oracle 0, patient 1; S=3h oracle 0, patient 0; S=6h oracle 0, patient 0; S=12h oracle 0, patient 0; longest gap between blocks with thr <= cap: 1.7 h
+  cap  50 sat/vB, eras missed of 1719: S=1h oracle 0, patient 0; S=3h oracle 0, patient 0; S=6h oracle 0, patient 0; S=12h oracle 0, patient 0; longest gap between blocks with thr <= cap: 1.6 h
+  cap 200 sat/vB, eras missed of 1719: S=1h oracle 0, patient 0; S=3h oracle 0, patient 0; S=6h oracle 0, patient 0; S=12h oracle 0, patient 0; longest gap between blocks with thr <= cap: 1.6 h
+  cap 1000 sat/vB, eras missed of 1719: S=1h oracle 0, patient 0; S=3h oracle 0, patient 0; S=6h oracle 0, patient 0; S=12h oracle 0, patient 0; longest gap between blocks with thr <= cap: 1.6 h
+  reward coverage, patient, S=3h (share of eras costing <= R sats): 2k 99.4%, 5k 100.0%, 20k 100.0%, 50k 100.0%, 100k 100.0%, 250k 100.0%, 400k 100.0%
+  reward coverage, patient, S=6h (share of eras costing <= R sats): 2k 99.9%, 5k 100.0%, 20k 100.0%, 50k 100.0%, 100k 100.0%, 250k 100.0%, 400k 100.0%
+  minimum relay fee F = 0.1 sat/vB
+     S  eras strategy miss | rate med  p90  p99  max | sats med  p99  max | USD med   p99   max | per year: sats(mean)  USD(mean)  USD@now
+    1h  1719   oracle    0 |     0.13 1.00 4.00 9.54 |      361   1,278   2,592 |   0.29   0.82   1.37 |      1,161,716        842      507
+    1h  1719  patient    1 |     1.00 3.00 7.50 miss |      567   2,108   4,004 |   0.39   1.27   2.12 |      1,632,546      1,175      712
+    1h  1719     next    0 |     2.00 4.00   10   19 |      804   2,700   4,833 |   0.50   1.55   2.56 |      2,175,237      1,559      948
+       optimistic threshold (block minimum): oracle rate median 0.12, p99 4.00, max 9.12
+    3h  1719   oracle    0 |     0.10 1.00 2.00 5.86 |      354     804   1,719 |   0.28   0.61   1.03 |      1,026,782        748      448
+    3h  1719  patient    0 |     0.30 1.89 6.50   16 |      400   1,870   4,027 |   0.31   1.22   2.13 |      1,334,252        963      582
+    3h  1719     next    0 |     2.00 4.00   10   19 |      804   2,700   4,833 |   0.50   1.55   2.56 |      2,175,237      1,559      948
+       optimistic threshold (block minimum): oracle rate median 0.10, p99 2.00, max 5.64
+    6h  1719   oracle    0 |     0.10 0.26 1.00 2.01 |      354     567     806 |   0.27   0.43   0.65 |        962,342        702      420
+    6h  1719  patient    0 |     0.19 0.99 5.09   13 |      375   1,536   3,467 |   0.29   1.01   1.83 |      1,153,168        832      503
+    6h  1719     next    0 |     2.00 4.00   10   19 |      804   2,700   4,833 |   0.50   1.55   2.56 |      2,175,237      1,559      948
+       optimistic threshold (block minimum): oracle rate median 0.10, p99 1.00, max 2.00
+   12h  1719   oracle    0 |     0.10 0.11 1.00 2.00 |      354     567     804 |   0.27   0.33   0.43 |        936,471        684      408
+   12h  1719  patient    0 |     0.15 0.41 3.02 9.56 |      365   1,046   2,597 |   0.29   0.59   1.53 |      1,038,028        753      453
+   12h  1719     next    0 |     2.00 4.00   10   19 |      804   2,700   4,833 |   0.50   1.55   2.56 |      2,175,237      1,559      948
+       optimistic threshold (block minimum): oracle rate median 0.10, p99 1.00, max 1.00
+  cap  10 sat/vB, eras missed of 1719: S=1h oracle 0, patient 2; S=3h oracle 0, patient 1; S=6h oracle 0, patient 0; S=12h oracle 0, patient 0; longest gap between blocks with thr <= cap: 1.7 h
+  cap  50 sat/vB, eras missed of 1719: S=1h oracle 0, patient 1; S=3h oracle 0, patient 0; S=6h oracle 0, patient 0; S=12h oracle 0, patient 0; longest gap between blocks with thr <= cap: 1.6 h
+  cap 200 sat/vB, eras missed of 1719: S=1h oracle 0, patient 1; S=3h oracle 0, patient 0; S=6h oracle 0, patient 0; S=12h oracle 0, patient 0; longest gap between blocks with thr <= cap: 1.6 h
+  cap 1000 sat/vB, eras missed of 1719: S=1h oracle 0, patient 1; S=3h oracle 0, patient 0; S=6h oracle 0, patient 0; S=12h oracle 0, patient 0; longest gap between blocks with thr <= cap: 1.6 h
+  reward coverage, patient, S=3h (share of eras costing <= R sats): 2k 99.1%, 5k 100.0%, 20k 100.0%, 50k 100.0%, 100k 100.0%, 250k 100.0%, 400k 100.0%
+  reward coverage, patient, S=6h (share of eras costing <= R sats): 2k 99.2%, 5k 100.0%, 20k 100.0%, 50k 100.0%, 100k 100.0%, 250k 100.0%, 400k 100.0%
+
+## Cost to an attacker of fee-starving one era (keeping every block in the window above the bid)
+  relayer bid   50 sat/vB, S = 3 h: ~24 blocks x 1 MvB x 50 = 12 BTC ($0.5 M at today's price), per era delayed
+  relayer bid   50 sat/vB, S = 6 h: ~42 blocks x 1 MvB x 50 = 21 BTC ($0.9 M at today's price), per era delayed
+  relayer bid  200 sat/vB, S = 3 h: ~24 blocks x 1 MvB x 200 = 48 BTC ($2.1 M at today's price), per era delayed
+  relayer bid  200 sat/vB, S = 6 h: ~42 blocks x 1 MvB x 200 = 84 BTC ($3.7 M at today's price), per era delayed
+  relayer bid 1000 sat/vB, S = 3 h: ~24 blocks x 1 MvB x 1000 = 240 BTC ($10.5 M at today's price), per era delayed
+  relayer bid 1000 sat/vB, S = 6 h: ~42 blocks x 1 MvB x 1000 = 420 BTC ($18.3 M at today's price), per era delayed
+  relayer bid 1500 sat/vB, S = 3 h: ~24 blocks x 1 MvB x 1500 = 360 BTC ($15.7 M at today's price), per era delayed
+  relayer bid 1500 sat/vB, S = 6 h: ~42 blocks x 1 MvB x 1500 = 630 BTC ($27.5 M at today's price), per era delayed
+
+## Long-run context: mempool.space daily aggregate since 2017 (3626 points, integer sat/vB, average of the blocks' 10th percentile)
+  points with average 10th percentile >  10 sat/vB: 1439 (39.7%), last 2024-12-07
+  points with average 10th percentile >  50 sat/vB:  606 (16.7%), last 2024-06-08
+  points with average 10th percentile > 100 sat/vB:  260 (7.2%), last 2024-06-07
+  points with average 10th percentile > 200 sat/vB:   82 (2.3%), last 2024-06-07
+  highest: 2017-12-22 781, 2024-04-20 751, 2017-12-21 710, 2017-12-20 589, 2017-12-23 524

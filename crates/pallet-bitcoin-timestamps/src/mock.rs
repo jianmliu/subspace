@@ -1,10 +1,11 @@
-use crate::{self as pallet_bitcoin_timestamps, ArchivedHistory, Checkpoint};
+use crate::{self as pallet_bitcoin_timestamps, ArchivedHistory, Checkpoint, TimestampReward};
 use core::cell::Cell;
 use core::time::Duration;
 use frame_support::derive_impl;
-use frame_support::traits::{ConstU32, ConstU64, UnixTime};
+use frame_support::traits::{ConstU32, ConstU64, Get, UnixTime};
 use sp_io::TestExternalities;
 use sp_runtime::BuildStorage;
+use std::cell::RefCell;
 
 type Block = frame_system::mocking::MockBlock<Test>;
 
@@ -23,6 +24,42 @@ impl frame_system::Config for Test {
 thread_local! {
     static NOW: Cell<u64> = const { Cell::new(0) };
     static SEGMENT_HEADER: Cell<Option<[u8; 32]>> = const { Cell::new(None) };
+    static KEEP: Cell<u32> = const { Cell::new(1_000_000) };
+    static REWARDS: RefCell<Vec<(u32, u64)>> = const { RefCell::new(Vec::new()) };
+    static CAN_PAY: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Headers kept below the tip.
+pub fn set_keep(keep: u32) {
+    KEEP.with(|k| k.set(keep));
+}
+
+/// Rewards paid so far: (era, recipient).
+pub fn rewards() -> Vec<(u32, u64)> {
+    REWARDS.with(|r| r.borrow().clone())
+}
+
+/// Whether the reward source can pay.
+pub fn set_can_pay(can: bool) {
+    CAN_PAY.with(|c| c.set(can));
+}
+
+pub struct Keep;
+impl Get<u32> for Keep {
+    fn get() -> u32 {
+        KEEP.with(Cell::get)
+    }
+}
+
+pub struct MockReward;
+impl TimestampReward<u64> for MockReward {
+    fn reward(era: u32, recipient: &u64) -> bool {
+        if !CAN_PAY.with(Cell::get) {
+            return false;
+        }
+        REWARDS.with(|r| r.borrow_mut().push((era, *recipient)));
+        true
+    }
 }
 
 /// Set the chain's clock, in seconds.
@@ -66,6 +103,9 @@ impl crate::Config for Test {
     type MaxHeadersPerSubmission = ConstU32<2_100>;
     type MaxTransactionSize = ConstU32<100_000>;
     type ArchivedHistory = MockArchive;
+    type Reward = MockReward;
+    type HeadersToKeep = Keep;
+    type MaxPrunePerSubmission = ConstU32<500>;
 }
 
 pub fn new_test_ext(checkpoint: Option<Checkpoint>) -> TestExternalities {

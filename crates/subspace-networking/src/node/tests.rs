@@ -2,6 +2,7 @@ use crate::protocols::request_response::handlers::generic_request_handler::{
     GenericRequest, GenericRequestHandler,
 };
 use crate::{Config, construct};
+use futures::StreamExt;
 use futures::channel::oneshot;
 use libp2p::multiaddr::Protocol;
 use parity_scale_codec::{Decode, Encode};
@@ -83,4 +84,65 @@ async fn request_with_addresses() {
         .send_generic_request(node_1.id(), Vec::new(), ExampleRequest)
         .await
         .unwrap();
+}
+
+/// A Kademlia lookup returns the addresses it learned with each peer, so that a peer found by a
+/// lookup can be dialled even if it is not in the local routing table.
+#[tokio::test]
+async fn closest_peers_with_addresses() {
+    init_logger();
+
+    async fn start(bootstrap: Vec<libp2p::Multiaddr>) -> (crate::Node, libp2p::Multiaddr) {
+        let config = Config {
+            listen_on: vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()],
+            allow_non_global_addresses_in_dht: true,
+            kademlia_mode: crate::KademliaMode::Static(libp2p::kad::Mode::Server),
+            bootstrap_addresses: bootstrap,
+            ..Config::default()
+        };
+        let (node, mut node_runner) = construct(config).unwrap();
+        let (address_sender, address_receiver) = oneshot::channel();
+        let handler = node.on_new_listener(Arc::new({
+            let address_sender = Mutex::new(Some(address_sender));
+            move |address| {
+                if let Some(address_sender) = address_sender.lock().take() {
+                    address_sender.send(address.clone()).unwrap();
+                }
+            }
+        }));
+        tokio::spawn(async move {
+            node_runner.run().await;
+        });
+        let address = address_receiver.await.unwrap().with_p2p(node.id()).unwrap();
+        drop(handler);
+        (node, address)
+    }
+
+    let (node_1, address_1) = start(Vec::new()).await;
+    let (node_2, _) = start(vec![address_1.clone()]).await;
+    node_2.bootstrap().await.unwrap();
+    let (node_3, _) = start(vec![address_1]).await;
+    node_3.bootstrap().await.unwrap();
+
+    let key = crate::Multihash::from(node_2.id());
+    let mut found = None;
+    for _ in 0..50 {
+        let peers: Vec<_> = node_3
+            .get_closest_peers_with_addresses(key)
+            .await
+            .unwrap()
+            .collect()
+            .await;
+        found = peers.into_iter().find(|(peer, _)| *peer == node_2.id());
+        if found.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let (_, addresses) = found.expect("the lookup finds node 2");
+    assert!(
+        !addresses.is_empty(),
+        "the lookup returns node 2's addresses"
+    );
+    drop(node_1);
 }

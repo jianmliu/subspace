@@ -17,9 +17,18 @@
 //!   is *timely* if the block's median time past is at most the era's end plus `TimelinessSlack`.
 //!   A later proof replaces an earlier one only if it is in a lower Bitcoin block.
 //!
-//! Not in this PoC: the relayer reward (an account in an unsigned call can be front-run), header
-//! pruning, benchmarked weights, and following a Bitcoin reorganization that drops a timestamp's
-//! block after it was recorded.
+//! - **Reward.** The first timestamp of an era pays a reward through [`TimestampReward`] to the
+//!   account named by the first Taproot output after the commitment in the Bitcoin transaction
+//!   (its x-only key, decoded as an account), not to whoever submits the proof, so the proof
+//!   cannot be front-run (AIP-2 Section 6). A later replacement by a lower Bitcoin block pays
+//!   nothing.
+//! - **Pruning.** Only headers within `HeadersToKeep` of the canonical tip are kept, with every
+//!   branch at the pruned heights; each header submission prunes at most `MaxPrunePerSubmission`
+//!   heights. Stored headers carry the median-time and retarget context they need, so pruning
+//!   their ancestors loses nothing. Timestamps keep their records after their headers are gone.
+//!
+//! Not in this PoC: benchmarked weights, and following a Bitcoin reorganization that drops a
+//! timestamp's block after it was recorded.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 // TODO: Remove once FRAME macros stop generating `.clone()` calls on `Copy` types with user spans
@@ -211,12 +220,42 @@ pub struct TimestampRecord {
     pub txid: Hash256,
     /// Whether the median time past is at most the era's end plus the slack
     pub timely: bool,
+    /// The reward recipient's key named by the transaction, if any
+    pub reward_key: Option<[u8; 32]>,
 }
 
 /// Source of the latest archived segment header hash, which the commitment includes.
 pub trait ArchivedHistory {
     /// Hash of the latest archived segment header, if any.
     fn latest_segment_header_hash() -> Option<[u8; 32]>;
+}
+
+/// Pays the reward for an era's first Bitcoin timestamp (AIP-2 Section 6).
+pub trait TimestampReward<AccountId> {
+    /// Pays `recipient` for `era`; returns whether it was paid.
+    fn reward(era: u32, recipient: &AccountId) -> bool;
+}
+
+impl<AccountId> TimestampReward<AccountId> for () {
+    fn reward(_era: u32, _recipient: &AccountId) -> bool {
+        false
+    }
+}
+
+/// The reward recipient named by a transaction: the x-only key of the first Taproot output
+/// (`OP_1 <32 bytes>`) after the commitment output.
+pub fn reward_key(outputs: &[bitcoin::TxOut], commitment_index: usize) -> Option<[u8; 32]> {
+    outputs
+        .iter()
+        .skip(commitment_index + 1)
+        .find_map(|output| {
+            let script = &output.script_pubkey;
+            (script.len() == 34 && script[0] == 0x51 && script[1] == 0x20).then(|| {
+                let mut key = [0u8; 32];
+                key.copy_from_slice(&script[2..]);
+                key
+            })
+        })
 }
 
 impl ArchivedHistory for () {
@@ -257,6 +296,17 @@ pub mod pallet {
 
         /// Latest archived segment header.
         type ArchivedHistory: ArchivedHistory;
+
+        /// Pays the reward for an era's first timestamp.
+        type Reward: TimestampReward<Self::AccountId>;
+
+        /// Headers kept below the canonical tip; older heights are pruned.
+        #[pallet::constant]
+        type HeadersToKeep: Get<u32>;
+
+        /// Heights pruned at most per header submission.
+        #[pallet::constant]
+        type MaxPrunePerSubmission: Get<u32>;
     }
 
     #[pallet::pallet]
@@ -266,9 +316,13 @@ pub mod pallet {
     #[pallet::storage]
     pub type BitcoinNetwork<T> = StorageValue<_, Network>;
 
-    /// Height of the checkpoint's base, the oldest stored header.
+    /// Height of the oldest stored header: the checkpoint's base, then the pruning point.
     #[pallet::storage]
     pub type CheckpointHeight<T> = StorageValue<_, u32>;
+
+    /// Every stored header by height, canonical or not, for pruning.
+    #[pallet::storage]
+    pub type HashesAtHeight<T> = StorageDoubleMap<_, Twox64Concat, u32, Identity, Hash256, ()>;
 
     /// Every relayed header, by hash.
     #[pallet::storage]
@@ -314,6 +368,15 @@ pub mod pallet {
             block_number: BlockNumberFor<T>,
             block_hash: T::Hash,
         },
+        /// The reward for an era's first timestamp went to `recipient` (`paid` false if the
+        /// reward source could not pay).
+        TimestampRewarded {
+            era: u32,
+            recipient: T::AccountId,
+            paid: bool,
+        },
+        /// Headers below `oldest_height` were pruned.
+        HeadersPruned { oldest_height: u32 },
         /// An era's Bitcoin timestamp was recorded.
         Timestamped {
             era: u32,
@@ -502,8 +565,10 @@ pub mod pallet {
 /// Weight of `submit_headers`: per header, a read of the parent, two hashes, and writes of the
 /// header and its canonical entry; plus the tip.
 fn submit_headers_weight<T: Config>(headers: u64) -> Weight {
+    // Pruning: per height, the hashes at it (assumed one or two) and their headers
+    let prune = u64::from(T::MaxPrunePerSubmission::get());
     T::DbWeight::get()
-        .reads_writes(3 + headers, 1 + 2 * headers)
+        .reads_writes(3 + headers + 2 * prune, 1 + 3 * headers + 4 * prune)
         .saturating_add(Weight::from_parts(20_000_000 * headers, 0))
 }
 
@@ -574,6 +639,7 @@ impl<T: Config> Pallet<T> {
             },
         );
         CanonicalChain::<T>::insert(base_height, hash);
+        HashesAtHeight::<T>::insert(base_height, hash, ());
         BestHeader::<T>::put(hash);
         CheckpointHeight::<T>::put(base_height);
         BitcoinNetwork::<T>::put(checkpoint.network);
@@ -627,6 +693,7 @@ impl<T: Config> Pallet<T> {
         let best = Headers::<T>::get(best_hash).ok_or(Error::<T>::NotInitialized)?;
         for (hash, stored) in &new {
             Headers::<T>::insert(hash, stored);
+            HashesAtHeight::<T>::insert(stored.height, hash, ());
         }
         let (tip_hash, tip) = new.last().expect("at least one; qed").clone();
         if tip.chain_work > best.chain_work {
@@ -636,12 +703,38 @@ impl<T: Config> Pallet<T> {
         let best_height = Headers::<T>::get(best_hash)
             .expect("the best header is stored; qed")
             .height;
+        Self::prune(best_height);
         Self::deposit_event(Event::HeadersStored {
             count: new.len() as u32,
             best: best_hash,
             best_height,
         });
         Ok(())
+    }
+
+    /// Removes every header, canonical or not, at heights below `best_height − HeadersToKeep`,
+    /// at most `MaxPrunePerSubmission` heights at a time.
+    fn prune(best_height: u32) {
+        let target = best_height.saturating_sub(T::HeadersToKeep::get());
+        let Some(mut height) = CheckpointHeight::<T>::get() else {
+            return;
+        };
+        let start = height;
+        let mut budget = T::MaxPrunePerSubmission::get();
+        while height < target && budget > 0 {
+            for (hash, ()) in HashesAtHeight::<T>::drain_prefix(height) {
+                Headers::<T>::remove(hash);
+            }
+            CanonicalChain::<T>::remove(height);
+            height += 1;
+            budget -= 1;
+        }
+        if height != start {
+            CheckpointHeight::<T>::put(height);
+            Self::deposit_event(Event::HeadersPruned {
+                oldest_height: height,
+            });
+        }
     }
 
     /// Make `tip` the canonical tip: drop canonical entries above it, and rewrite them from it
@@ -704,10 +797,11 @@ impl<T: Config> Pallet<T> {
             Error::<T>::BadMerkleProof
         );
 
-        let commitment = transaction
+        let (commitment_index, commitment) = transaction
             .outputs
             .iter()
-            .find_map(|output| Commitment::from_script(&output.script_pubkey))
+            .enumerate()
+            .find_map(|(i, output)| Commitment::from_script(&output.script_pubkey).map(|c| (i, c)))
             .ok_or(Error::<T>::NoCommitment)?;
         let genesis = frame_system::Pallet::<T>::block_hash(BlockNumberFor::<T>::zero());
         ensure!(
@@ -756,12 +850,14 @@ impl<T: Config> Pallet<T> {
                 median_time_past,
                 txid: transaction.txid,
                 timely: u64::from(median_time_past) <= deadline,
+                reward_key: reward_key(&transaction.outputs, commitment_index),
             },
         ))
     }
 
     pub(crate) fn do_submit_timestamp(proof: &TimestampProof) -> DispatchResult {
         let (era, record) = Self::check_timestamp(proof)?;
+        let first = !Timestamps::<T>::contains_key(era);
         Self::deposit_event(Event::Timestamped {
             era,
             bitcoin_block_hash: record.bitcoin_block_hash,
@@ -769,6 +865,19 @@ impl<T: Config> Pallet<T> {
             median_time_past: record.median_time_past,
             timely: record.timely,
         });
+        // One reward per era, to the first proof's named recipient
+        if first
+            && let Some(recipient) = record
+                .reward_key
+                .and_then(|key| T::AccountId::decode(&mut &key[..]).ok())
+        {
+            let paid = T::Reward::reward(era, &recipient);
+            Self::deposit_event(Event::TimestampRewarded {
+                era,
+                recipient,
+                paid,
+            });
+        }
         Timestamps::<T>::insert(era, record);
         Ok(())
     }

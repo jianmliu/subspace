@@ -3203,6 +3203,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-domain-client"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "frame-support",
+ "frame-system",
+ "kzg",
+ "pallet-balances",
+ "pallet-data-domain",
+ "parity-scale-codec",
+ "parking_lot 0.13.0",
+ "rand 0.10.4",
+ "rust-kzg-blst",
+ "scale-info",
+ "sp-core",
+ "sp-data-domain",
+ "sp-io",
+ "sp-runtime",
+ "subspace-core-primitives",
+ "subspace-data-segments",
+ "subspace-kzg",
+ "subspace-runtime-primitives",
+]
+
+[[package]]
+name = "data-domain-operator"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "data-domain-client",
+ "kzg",
+ "parking_lot 0.13.0",
+ "sp-core",
+ "sp-data-domain",
+ "tempfile",
+]
+
+[[package]]
 name = "data-encoding"
 version = "2.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9160,6 +9198,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "pallet-data-domain"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "frame-support",
+ "frame-system",
+ "kzg",
+ "pallet-balances",
+ "parity-scale-codec",
+ "scale-info",
+ "sp-core",
+ "sp-data-domain",
+ "sp-io",
+ "sp-runtime",
+ "subspace-runtime-primitives",
+]
+
+[[package]]
 name = "pallet-democracy"
 version = "50.0.0"
 source = "git+https://github.com/autonomys/polkadot-sdk?rev=c2ece7ab11f8245193c3fe4c398e192e096e5394#c2ece7ab11f8245193c3fe4c398e192e096e5394"
@@ -11493,15 +11549,21 @@ dependencies = [
  "http-body",
  "http-body-util",
  "hyper",
+ "hyper-rustls",
  "hyper-util",
  "js-sys",
  "log",
  "percent-encoding",
  "pin-project-lite",
+ "quinn",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-platform-verifier 0.7.1",
  "serde",
  "serde_json",
  "sync_wrapper",
  "tokio",
+ "tokio-rustls",
  "tower 0.5.3",
  "tower-http 0.6.11",
  "tower-service",
@@ -11971,6 +12033,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-beacon"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "hex",
+ "parity-scale-codec",
+ "parking_lot 0.13.0",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sp-beacon",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "sc-bitcoin-follower"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "hex",
+ "parity-scale-codec",
+ "parking_lot 0.13.0",
+ "primitive-types",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sp-bitcoin-anchor",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "sc-block-builder"
 version = "0.52.0"
 source = "git+https://github.com/autonomys/polkadot-sdk?rev=c2ece7ab11f8245193c3fe4c398e192e096e5394#c2ece7ab11f8245193c3fe4c398e192e096e5394"
@@ -12289,6 +12387,25 @@ dependencies = [
  "subspace-networking",
  "subspace-rpc-primitives",
  "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "sc-das"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "parity-scale-codec",
+ "parking_lot 0.13.0",
+ "rand 0.10.4",
+ "schnellru",
+ "subspace-core-primitives",
+ "subspace-das",
+ "subspace-data-segments",
+ "subspace-kzg",
+ "subspace-networking",
+ "subspace-process",
+ "tokio",
  "tracing",
 ]
 
@@ -14276,6 +14393,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "sp-beacon"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "blst",
+ "hex",
+ "parity-scale-codec",
+ "scale-info",
+ "serde_json",
+ "sha2 0.11.2",
+]
+
+[[package]]
+name = "sp-bitcoin-anchor"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "parity-scale-codec",
+ "scale-info",
+ "serde_json",
+ "sha2 0.11.2",
+]
+
+[[package]]
 name = "sp-block-builder"
 version = "44.0.0"
 source = "git+https://github.com/autonomys/polkadot-sdk?rev=c2ece7ab11f8245193c3fe4c398e192e096e5394#c2ece7ab11f8245193c3fe4c398e192e096e5394"
@@ -14526,6 +14667,19 @@ dependencies = [
  "quote",
  "sp-crypto-hashing 0.1.0 (git+https://github.com/autonomys/polkadot-sdk?rev=c2ece7ab11f8245193c3fe4c398e192e096e5394)",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "sp-data-domain"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "blst",
+ "hex",
+ "kzg",
+ "rand 0.10.4",
+ "rust-kzg-blst",
+ "subspace-kzg",
 ]
 
 [[package]]
@@ -15587,6 +15741,21 @@ dependencies = [
  "serde-big-array",
  "static_assertions",
  "uint",
+]
+
+[[package]]
+name = "subspace-das"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "blst",
+ "kzg",
+ "rust-kzg-blst",
+ "subspace-core-primitives",
+ "subspace-data-segments",
+ "subspace-erasure-coding",
+ "subspace-kzg",
+ "subspace-verification",
 ]
 
 [[package]]

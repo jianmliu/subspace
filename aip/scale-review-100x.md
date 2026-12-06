@@ -63,7 +63,7 @@ The chain produces about 157,000 solutions a day: 14,400 blocks, each with about
 - `h_seg = 1` requires every segment to be hit at least once, so at 100× a blob of any size takes years to become `Plotted`.
 - Demotion requires positive evidence of under-replication. With so few hits, the upper bound of `ρ_b` stays above `ρ_D`, and withholding goes undetected.
 - The problem exists already at today's size: `f_b` grows only 0.1–0.2% a day at the current plotting rate, so most blobs sit near the `f_b` = 0.1 column for months.
-- **AIP-5** counts a stake only once its ciphertext segments are `Plotted`, so it inherits the delay.
+- **AIP-5** counts a stake only once its ciphertext segments are `Recoverable`, so it inherits the delay, and worse: `Recoverable` needs per-segment evidence, which accumulates more slowly than blob-wide evidence.
 
 **AIP-6 plotting-rate estimator.** Unaffected. If plotting grows with space, the share of solutions from fresh sectors stays the same, and so does the estimator's precision.
 
@@ -104,7 +104,7 @@ AIP-2 sets each block's weight to `u128::MAX / u128::from(solution_range)`. `Blo
 |---|---|---|---|
 | 0.1 TiB/day (today's quota) | 0.004 GiB | 0.01× | under 1 KiB |
 | 10 TiB/day (100× today's quota) | 0.48 GiB | 0.98× | 35 KiB |
-| 130 TiB/day (early 2025 plotting) | 6.29 GiB | 12.7× | 458 KiB |
+| 130 TiB/day (late 2024 plotting) | 6.29 GiB | 12.7× | 458 KiB |
 
 - At 10 TiB a day, block history grows twice as fast as today; at 130 TiB a day, more than 13 times as fast.
 - Sector expiry is measured in segments of block history (`min_sector_lifetime`, `derive_expiration_history_size`). Faster history growth makes every sector expire sooner and forces the network to replot.
@@ -118,10 +118,11 @@ AIP-2 sets each block's weight to `u128::MAX / u128::from(solution_range)`. `Blo
 
 | Space | Capacity (source data) | Live segments | Hard expiry at 10% per era |
 |---|---|---|---|
-| 6.4 PiB (today) | about 66 TiB | 554,000 | 55,000 segments |
-| 562.5 PiB (2025 peak) | about 5,760 TiB | 48.7 million | 4.9 million segments |
-| 640 PiB (100×) | about 6,550 TiB | 55.4 million | 5.5 million segments |
+| 6.4 PiB (today) | about 64 TiB | 541,000 | 54,000 segments |
+| 562.5 PiB (2025 peak) | about 5,630 TiB | 47.6 million | 4.8 million segments |
+| 640 PiB (100×) | about 6,400 TiB | 54.1 million | 5.4 million segments |
 
+- All rows use the drafts' convention: 64 TiB of source data (541,000 segments) per 6.4 PiB of space, scaled with space (`scale_check.py`). The exact figure for 6.4 PiB, counting 1,015,808 source bytes per piece, is 63.5 TiB; the drafts round it.
 - 100× data needs about 100× space, more than the network's peak.
 - Raising `1 − φ` gains at most about 1.8×, and lowering `ρ` lowers the replication that makes the data safe.
 - So 100× data depends on the network's space returning beyond its peak. No protocol change can provide it.
@@ -149,13 +150,13 @@ Arithmetic: [`aip-3-analysis/runtime_work`](./aip-3-analysis/runtime_work/).
 
 ## 7. AIP-7: every node samples every segment
 
-**Load per node grows with total writes.** Each node fetches 75 samples of 664 bytes, 48.6 KiB, from every pending segment:
+**Load per node grows with total writes.** Each node fetches 75 samples of 568 bytes, 41.6 KiB, from every pending segment:
 
 | Write rate | Samples per node per day |
 |---|---|
 | 0.05 TiB/day (today's target) | 0.02 GiB |
-| 5 TiB/day (100×) | 1.96 GiB |
-| 64 TiB/day (early 2025 target) | 25.1 GiB |
+| 5 TiB/day (100×) | 1.68 GiB |
+| 64 TiB/day (late 2024 target) | 21.5 GiB |
 
 **Load on servers grows with the number of samplers.** FK20 by the writer removed the compute cost of serving. The bandwidth cost remains, and the writer and piece caches carry it:
 
@@ -173,9 +174,9 @@ Arithmetic: [`aip-3-analysis/runtime_work`](./aip-3-analysis/runtime_work/).
 **Status: fixed in AIP-7 (Sections 3a and 5),** with rows in place of columns:
 
 - **Custody by row and stratum.** Each segment is its own code, so no column crosses segments, and a row is a piece, which the DSN already caches by key. While a segment is `Pending`, each row is held by the `r_c` = 4 nodes closest to a key derived from the row, the segment's stratum and the era. The number of strata `S_e` grows with the number of farmers seen on chain, so every node custodies one to two topics.
-- **Samples go to custodians.** Each node then serves, on average, what it samples, at any number of nodes. Before, the writer and caches served 38 times the source data per segment at 100,000 nodes.
+- **Samples go to custodians.** Each node then serves, on average, what it samples, at any number of nodes. Before, the writer and caches served 33 times the source data per segment at 100,000 nodes.
 - **Custody per node falls as nodes join.** It is about `r_c × 2.4 × W / n` received, and as much forwarded. At 5 TiB a day: 1.0 GiB a day per node with 100,000 nodes, 10 GiB with 10,000, and 100 GiB with 1,000. So 100 times the writes needs a larger network too.
-- **Sampling still grows with writes, by design.** Full nodes keep sampling every segment: 0.04% of the write rate, 2.0 GiB a day at 5 TiB a day. Sharing segments among full nodes would turn fork choice into trusting other nodes' reports. Light clients may sample a share `f` and report availability at that confidence.
+- **Sampling still grows with writes, by design.** Full nodes keep sampling every segment: 0.03% of the write rate, 1.7 GiB a day at 5 TiB a day. Sharing segments among full nodes would turn fork choice into trusting other nodes' reports. Light clients may sample a share `f` and report availability at that confidence.
 - **Bursts.** Sampling starts when a segment becomes `Pending`, and the runtime caps segments made `Pending` per block at `A_blk`, four times the quota's average rate.
 - **Recovery without the writer.** A node treats a blob as available only once it holds its custody rows. Recovery from honest custodians fails only if all four custodians of 129 rows are bad or offline: below `10^-80` with half the nodes bad.
 
@@ -232,13 +233,13 @@ The cost of the precomputation attacks it discusses grows with the network, whic
 
 **结论：作为整体，AIP 系列目前扩不到 100 倍；卡点集中在少数几处，多数有直接的修法。**“100 倍”分三个方向看：空间和农民、数据量、参与者（抽样节点、运营者、质押者）。所有数字都可以用 `scale-review/scale_check.py` 复现。
 
-1. **出块解作为测量工具，带宽是固定的（AIP-6 已用“存储票据”修正：按 era 设定更宽的审计范围、只对未 Plotted 的段计数，每段证据量与网络规模无关，总量只随写入速率增长；票据只能促成 Plotted，降级仍看共识解。AIP-1 不适用：票据是自愿提交的，少报反而提高权重，所以 AIP-1 仍用有报酬的投票，窗口随网络规模调整）。** 全网每天约 15.7 万个解，其中数据槽约 7.2 万，不随空间或数据量增长。
+1. **出块解作为测量工具，带宽是固定的（AIP-6 已用“存储票据”修正：按 era 设定更宽的审计范围、只对未 Recoverable 的 blob 计数，每段证据量与网络规模无关，总量只随写入速率增长；票据只能促成 Plotted 和 Recoverable，降级仍看共识解。AIP-1 不适用：票据是自愿提交的，少报反而提高权重，所以 AIP-1 仍用有报酬的投票，窗口随网络规模调整）。** 全网每天约 15.7 万个解，其中数据槽约 7.2 万，不随空间或数据量增长。
    - AIP-6：活跃段数 ×100 后，每段平均要约 751 天（`f_b` = 1）才命中一次。Plotted 基本达不到，降级也查不出扣留。今天在 `f_b` 很低时就已经要几十天。
-   - AIP-5 要等 Plotted 才计入质押，同样被拖住。
+   - AIP-5 要等 Recoverable 才计入质押，同样被拖住，而且更慢：Recoverable 需要逐段证据，比整块证据积累得更慢。
    - AIP-1 的 `V(p)`：农民 ×100 后，小农民每天只有约 0.07 票，EMA 窗口和 `V_min` 要随网络规模调整。
    - 修法：在共识之外增加一条低难度、不计分叉权重、可批量提交的存储证明通道，让证据量随数据量增长。
 2. **AIP-2 的分叉权重会溢出 u128（已在 AIP-2 草案中修正为 `(2^96 − 1) / max(solution_range, 1)`）。** 空间到 2025 年峰值或 ×100 时，每块权重约 2^105，从硬分叉起累加约 1.7–1.9 年就溢出。修法：用 256 位累计权重，或先整体缩放再相除。
-3. **AIP-6 的记录承诺进了区块历史（已在 AIP-6 草案中修正：区块只放每段 48 字节的段承诺，记录承诺留在 piece 和 DSN 清单里，Live 前检查一致性，事后可提交欺诈证明）。** 每天写 10 TiB 时，区块历史增长速度翻倍；每天 130 TiB 时约为今天的 13 倍。扇区随之更快过期、被迫重绘，这正是 AIP-3 想避免的。修法：承诺放到数据段链或 DSN，区块里只放每个 blob 的根。
+3. **AIP-6 的记录承诺进了区块历史（已在 AIP-6 草案中修正：区块只放每段 48 字节的段承诺，记录承诺留在 piece 和 DSN 清单里，Live 前检查一致性，事后可提交欺诈证明）。** 每天写 10 TiB 时，区块历史增长速度翻倍；每天 130 TiB 时约为今天的 13.7 倍（新增 12.7 倍）。扇区随之更快过期、被迫重绘，这正是 AIP-3 想避免的。修法：承诺放到数据段链或 DSN，区块里只放每个 blob 的根。
 4. **AIP-3/6 的容量由空间决定。** 数据 ×100 需要约 640 PiB 空间，高于历史峰值。到数千万段时，状态记录、活跃集合的根、硬过期队列（×100 时每 era 约 550 万段）和 Plotted 测试都要写明分摊或增量做法。`μ_hits` 用全局前缀和计算。**运行时工作已修复（AIP-3 第 4a 节、AIP-6 第 5.7 节）**：状态按 blob 存；活集合改为增量更新的计数和树（100 倍时重建一次根约需 55 秒）；变更排队，每块最多 512 次叶子更新；谓词触发按自己的高度记账；按段计数只保留到 Recoverable；升级只测有新票的 blob，降级用阈值优先队列，结果与逐个扫描相同。
 5. **AIP-7 让每个节点抽样每一段。** 每个节点的负担随总写入量增长，服务方带宽随抽样节点数增长：10 万个节点时，每段要服务的数据约是数据本身的 38 倍。**已在 AIP-7 修复（第 3a、5 节）**：按层按行保管（行即 piece，每段是独立的码，没有跨段的列），抽样请求发给行的保管者，每个节点平均提供的量等于自己的抽样量；保管量约为 `r_c × 2.4 × W / n`，随节点增多而下降；全节点仍抽每一段（约为写入量的 0.04%），轻客户端可按比例抽样。
 6. **AIP-4：**

@@ -1,0 +1,13 @@
+load reference string and domain: 436 ms (once per process)
+record polynomial and commitment (inverse FFT 2^15 + MSM 2^15): 303.9 ms
+derivations (record index and 4 points): 0.005 ms
+opening at a point outside the domain (division + MSM 2^15): 294.5 ms
+evaluation f(α) (Horner, 2^15): 1.05 ms
+ℓ = 1: encapsulate 2.0 ms (includes f(α)); check publication 0.12 ms; decapsulate 294.9 ms (includes openings); answer check 0.0002 ms; D2 1.4 ms
+ℓ = 4: encapsulate 8.2 ms (includes f(α)); check publication 0.33 ms; decapsulate 1186.4 ms (includes openings); answer check 0.0002 ms; D2 5.4 ms
+D1 / one KZG check at an arbitrary point: 0.88 ms
+one pairing with GT serialization: 0.51 ms
+publish answer (respondent: point, f(z), opening): 303.4 ms
+barycentric evaluation over 2^15 (one batch inversion): 4.7 ms
+publish verify (decode 2^15 scalars, hash, barycentric, KZG check): 8.9 ms; payload 1048704 bytes
+Merkle root over 4,096 commitments (4 GiB object): 0.83 ms; path of 12 hashes verified in 0.0016 ms

@@ -1,0 +1,28 @@
+[package]
+name = "subspace-das"
+version = "0.1.0"
+authors = ["Jianming Liu"]
+edition.workspace = true
+license = "0BSD"
+description = "PoC-4 for AIP-7: data availability sampling of data segments (grid, samples, FK20 proof sets, batched checks, custody keys, manifest check)"
+publish = false
+include = [
+    "/src",
+    "/Cargo.toml",
+]
+
+[dependencies]
+blake3 = { workspace = true, features = ["std"] }
+blst.workspace = true
+kzg = { workspace = true, features = ["std"] }
+rust-kzg-blst = { workspace = true, features = ["std"] }
+subspace-core-primitives = { workspace = true, features = ["std"] }
+subspace-erasure-coding = { workspace = true, features = ["std"] }
+subspace-kzg = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+subspace-data-segments = { path = "../subspace-data-segments" }
+subspace-verification = { workspace = true, features = ["std", "kzg"] }
+
+[lints]
+workspace = true

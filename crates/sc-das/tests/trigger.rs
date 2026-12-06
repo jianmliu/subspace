@@ -1,0 +1,164 @@
+//! PoC-4 step 4: the automatic reconstruction trigger and re-sampling, with no call to the
+//! reconstructor from the test. Every node (and the reconstructor) runs its availability loop
+//! (`DasNode::start_driver`); the test only plays the chain (`mark_live`).
+//!
+//! - Segment 0: the writer pushes 160 of 256 rows and leaves. No node can sample it. Once a
+//!   block marks it `Live`, the reconstructor collects the 160 rows, recovers the other 96,
+//!   re-seeds custodians, and every node finds it available on re-sampling.
+//! - Segment 1: 127 rows pushed (unrecoverable). The reconstructor tries
+//!   `ReconstructPolicy::max_attempts` times, then gives up and does not try again; no node
+//!   finds it available.
+//! - Segment 2: all 256 rows pushed. Every node finds it available at once and the trigger never
+//!   fires.
+//!
+//! Uses the all-zero segment (identity proofs, no FK20).
+
+mod support;
+
+use sc_das::availability::{AvailableBy, Trigger};
+use sc_das::testing::zero_segment;
+use sc_das::writer::{load_segment, push_segment};
+use std::time::{Duration, Instant};
+use subspace_das::{DasSetup, DataIndex, ROWS, RowIndex};
+use support::*;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn automatic_reconstruction() {
+    let net = start().await;
+    for n in net.nodes.iter().chain([&net.reconstructor]) {
+        n.set_reconstructors(vec![net.reconstructor.id()]);
+    }
+    let recoverable = DataIndex(0);
+    let unrecoverable = DataIndex(1);
+    let honest = DataIndex(2);
+    let pushed: [(DataIndex, Vec<u8>); 3] = [
+        (recoverable, (0..160).map(|i| i as u8).collect()),
+        (unrecoverable, (0..127).map(|i| (2 * i + 1) as u8).collect()),
+        (honest, (0..=u8::MAX).collect()),
+    ];
+    for (d, rows) in &pushed {
+        let (announcement, all) = zero_segment(&DasSetup::get(), *d);
+        net.feed.announce(announcement);
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|&r| (all[usize::from(r)].clone(), RowIndex(r)))
+            .collect();
+        load_segment(&net.writer, *d, &rows);
+    }
+    for (d, rows) in &pushed {
+        let report = push_segment(
+            &net.writer,
+            *d,
+            rows.iter().map(|&r| RowIndex(r)).collect(),
+            16,
+        )
+        .await;
+        assert_eq!(report.pushed, rows.len(), "{report:?}");
+    }
+    settle(&net).await;
+    // The writer leaves.
+    net.writer.store.clear();
+    net.writer.set_silent(true);
+
+    // Every node samples on its own.
+    let everyone: Vec<_> = net
+        .nodes
+        .iter()
+        .chain([&net.reconstructor])
+        .cloned()
+        .collect();
+    let drivers: Vec<_> = everyone.iter().map(|n| n.start_driver()).collect();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !everyone.iter().all(|n| {
+        pushed.iter().all(|(d, _)| {
+            n.segment_status(*d)
+                .is_some_and(|s| s.first_verdict.is_some())
+        })
+    }) {
+        assert!(Instant::now() < deadline, "first verdicts took too long");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    for n in &everyone {
+        let first = |d| n.segment_status(d).unwrap().first_verdict.unwrap().1;
+        assert!(
+            !first(recoverable),
+            "160 rows: a node was convinced at once"
+        );
+        assert!(!first(unrecoverable), "127 rows: a node was convinced");
+        assert!(first(honest), "honest segment: false alarm");
+    }
+
+    // The chain marks all three `Live`.
+    for (d, _) in &pushed {
+        net.feed.mark_live(*d);
+    }
+    let deadline = Instant::now() + Duration::from_secs(300);
+    loop {
+        let healed = everyone.iter().all(|n| {
+            n.segment_status(recoverable)
+                .is_some_and(|s| s.available_at.is_some())
+        });
+        let gave_up = net
+            .reconstructor
+            .segment_status(unrecoverable)
+            .is_some_and(|s| s.reconstruction.gave_up);
+        if healed && gave_up {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "healed {healed}, gave up {gave_up}: {:?}",
+            net.reconstructor.segment_status(recoverable)
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+
+    // Recoverable: reconstructed on the trigger, all rows back with their custodians.
+    let status = net.reconstructor.segment_status(recoverable).unwrap();
+    let r = &status.reconstruction;
+    assert_eq!(r.trigger, Some(Trigger::OwnSampling));
+    assert!(r.done);
+    assert_eq!(r.attempts, 1);
+    assert_eq!(r.recovered.len(), ROWS - 160, "{r:?}");
+    assert_eq!(status.available_by, Some(AvailableBy::Reconstruction));
+    for n in &net.nodes {
+        let s = n.segment_status(recoverable).unwrap();
+        assert_eq!(s.available_by, Some(AvailableBy::Sampling));
+        assert!(s.rounds >= 2, "{s:?}");
+    }
+    settle(&net).await;
+    for r in 0..=u8::MAX {
+        assert_eq!(holders(&net, recoverable, r), 4, "row {r}");
+    }
+
+    // Unrecoverable: bounded attempts, then nothing more; nobody convinced.
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    let r = net
+        .reconstructor
+        .segment_status(unrecoverable)
+        .unwrap()
+        .reconstruction;
+    assert_eq!(r.attempts, 2, "{r:?}");
+    assert_eq!(r.held, 127);
+    assert!(r.recovered.is_empty() && !r.done && !r.running);
+    for n in &everyone {
+        assert!(
+            n.segment_status(unrecoverable)
+                .unwrap()
+                .available_at
+                .is_none()
+        );
+    }
+    assert_eq!(net.reconstructor.store.rows_of(unrecoverable).len(), 127);
+
+    // Honest: the trigger never fired, and nobody re-sampled.
+    let s = net.reconstructor.segment_status(honest).unwrap();
+    assert_eq!(s.reconstruction.attempts, 0, "{s:?}");
+    assert_eq!(net.reconstructor.fallback_evidence(honest), 0);
+    for n in &everyone {
+        assert_eq!(n.segment_status(honest).unwrap().rounds, 1);
+    }
+    for d in drivers {
+        d.abort();
+    }
+}

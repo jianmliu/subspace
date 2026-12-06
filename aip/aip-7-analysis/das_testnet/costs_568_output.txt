@@ -1,0 +1,22 @@
+threads available to this process: 1
+load reference string, 2^16 domain, subspace-kzg instance: 851 ms (once)
+writer: build a data segment (erasure code, 128 record commitments, 256 witnesses): 41.0 s
+row polynomial from a record (decode 2^15 scalars, inverse FFT 2^15): 10.1 ms
+record commitment (MSM 2^15): 276 ms
+row extension from coefficients (FFT 2^16): 15.9 ms
+row extension from the record's values (inverse FFT 2^15 + FFT 2^16): 23.9 ms
+for comparison, the farmer's ErasureCoding::extend (2^15 parity values): 16.8 ms
+FK20 precomputation for c = 16 (once per reference string): 23.2 s
+FK20: all 4096 group proofs of one record (data_availability_optimized): 7.87 s
+encode the proof set (4,096 compressed points, 192 KiB): 10 ms
+decode a received proof set (4,096 points, subgroup checks): 206 ms
+single group multi-proof on demand (division + MSM ~2^15): 353 ms
+manifest: extend 128 source commitments, derive the segment commitment, keep the 256 commitments: 94.3 ms
+server: build a sample from the extended row and proof set: 1.1 us
+verify one sample (568 bytes: decode, multi-proof against C_row from the manifest): 1.52 ms
+  of which the multi-proof check (check_proof_multi): 1.50 ms
+batched check of one row's proof set (4,096 proofs, one random linear combination): 111 ms
+  (rejects a set with one wrong proof)
+manifest: extend 128 source commitments and compare 256: 90.8 ms
+manifest: extend and derive the segment commitment (as from a 6 KiB manifest): 94.1 ms
+custody: all 32768 keys of an era at S_e = 128 (100,000 nodes): 2.9 ms

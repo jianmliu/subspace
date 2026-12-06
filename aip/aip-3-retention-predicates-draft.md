@@ -16,7 +16,7 @@
 Let data written to Autonomys declare, **at write time**, the condition under which the network may stop storing it. Today's permanent history becomes the special case `Never`.
 
 The AIP introduces three things:
-- a second class of archived segments, **data segments**, that carry a retention predicate in a new segment-header version;
+- a second class of archived segments, **data segments**, that carry a retention predicate in their own header chain (`DataSegmentHeader`), separate from block history;
 - a **versioned live set** that removes released segments from plotting and verification, under a rate limit;
 - **record replacement**, which lets farmers refill dead record slots with newly written data at a fraction of the cost of replotting a sector.
 
@@ -33,11 +33,11 @@ Block history, its archiving, and its sector expiry are unchanged.
   - application data whose owner wants it gone.
   
   Storing it permanently wastes the network's space and overcharges its writers.
-- **The network's capacity for such data is small and must be recycled.** Mainnet holds about 6.9 × 10^9 plotted pieces, about 6.4 PiB by the current solution range. Archived history is 1,508 segments (about 377 GiB), so each history piece is held about 17,800 times.
+- **The network's capacity for such data is small and must be recycled.** Mainnet holds about 6.9 × 10^9 plotted pieces, about 6.4 PiB by the solution range read on 2026-12-05. This is a single reading: space varied between 5 and 7 PiB in December 2026 ([`aip-6-analysis/space_history`](./aip-6-analysis/space_history/)), and the figures below scale with it. Archived history is 1,508 segments (about 377 GiB), so each history piece is held about 17,800 times.
   - If half of each new sector served a data class at replication 25, the network could hold about **64 TiB of live source data** (`analysis/poas_deletion/`).
   - That is a small budget. Without deletion it fills once and stays full.
 - **Deletion must be designed together with writing.** In PoAS a piece is replicated only by being plotted into sectors, and existing sectors never change.
-  - The network now plots only about 6,000–14,000 sectors a day, roughly one high-end GPU's work (`analysis/plot_throughput/`, from sampled block solutions). This is a low point, not a capacity: while space grew to 562.5 PiB in early 2025, it added about 1.4 × 10^7 sectors a day over 30 days ([`aip-6-analysis/space_history`](./aip-6-analysis/space_history/)). AIP-6 therefore ties its write quota to the measured rate.
+  - The network now plots only about 6,000–14,000 sectors a day, roughly one high-end GPU's work (`analysis/plot_throughput/`, from sampled block solutions). This is a low point, not a capacity: while space grew to its peak of 562.5 PiB (February 2025), it added about 1.4 × 10^7 sectors a day over the fastest 30 days, in late 2024 ([`aip-6-analysis/space_history`](./aip-6-analysis/space_history/)). AIP-6 therefore ties its write quota to the measured rate.
   - Without a paid mechanism, newly written data would take more than a year to reach replication.
 
 ## Specification
@@ -154,7 +154,7 @@ At 100 times today's space the live set holds about 55 million segments, and up 
 - **Dead slots.** A slot whose segment has hard-expired, been demoted (AIP-6), or which was left empty, stops counting. The farmer may **refill** it at the current version (Section 6), when the slot's expected rewards justify the encoding.
 - **How new data is replicated.** New data reaches plots through newly plotted sectors, whose data slots use the current version, and through refilled dead slots. Both are paid for by the replication charge `E` (Section 8). Replication speed is thus bounded by the network's plotting capacity, which AIP-6's write quota follows.
 - **Why no forced refresh.** An earlier draft let a slot count only within `L` versions of the current one. A slot's piece and its `pos_seed_data` depend on `v`, so every data slot would then be re-encoded every `L + 1` versions.
-  - PoC-1 measured 0.31 s per record on 4 vCPU, the same as plotting.
+  - PoC-1 measured 0.31 s per record on 4 vCPU, the same as plotting under the same conditions (0.307 s with one table generator; the existing benchmark's 0.264 s uses more).
   - At `L` = 8 this costs about 17 s per sector per era, about 230 times the plotting the network realized at its recent low (6,000–14,000 sectors a day).
   - Each refresh also rewrites the whole sector, about 1 GiB, so a farmer with 10 TiB of plots would write about 8 TiB a day.
 
@@ -170,7 +170,7 @@ At 100 times today's space the live set holds about 55 million segments, and up 
 - **Single-record locality.** Each data slot's `pos_seed_data` still depends only on that slot's `(S, o, v, record_commitment)`, so a farmer re-encodes just the records it refills (`WgpuDevice` on GPU already takes a per-record `PosSeed` without shader changes).
 - **Crash-safe sector rewrite.** After re-encoding the refilled records, the farmer writes the updated s-bucket layout to a spare staging sector slot (copy-on-write, about 1 GiB sequential write) before atomically swapping metadata. The rewrite costs the same whatever the number of records refilled, so farmers should batch refills per sector.
 - **Measured in PoC-1** (`subspace-farmer-components::replacement`, 4 vCPU):
-  - 0.31 s per refilled record, the same as plotting;
+  - 0.31 s per refilled record, the same as plotting with one table generator (0.307 s; 0.264 s with several);
   - extracting the kept records and rewriting takes about 0.5 s per 200-record sector, in memory;
   - for a 1,000-record sector, refilling 10%, 25%, or 50% of its records costs about 34, 80, or 158 s, against about 270–310 s to plot it.
   
@@ -236,7 +236,7 @@ A write into the data class pays two parts.
 ## Backward compatibility
 
 - **Hard fork:** both the runtime and the client change.
-- **Existing segments** are `V0`, which means `History` with `Never`. Existing sectors hold only history pieces and stay valid until they expire as today.
+- **Existing segments** are ordinary block-history `SegmentHeader::V0` segments, unchanged, with implicit retention `Never`. Existing sectors hold only history pieces and stay valid until they expire as today.
 - **New sectors** after activation use the `φ` split. Farmers who plot no data slots lose only the data share of their sectors' value.
 - **Farmers** must upgrade to plot data slots and to replace records. The node keeps live-set roots and version history.
 
@@ -259,7 +259,7 @@ A write into the data class pays two parts.
 |---|---|
 | Runtime state | status per blob; the live-set sum tree (about 0.4 MiB today, 26 MiB at 100 times, versions sharing unchanged nodes); a root per version, kept forever (32 bytes per era); paged rank-select bitvectors for recent versions (~68 KiB each at 541,000 segments, 2 storage reads per vote check) |
 | Runtime work per block | at most `B_live` leaf updates and `B_evt` blob events; nothing proportional to the number of live segments or blobs |
-| Verification | one liveness lookup and one version check per data-slot solution (`pos_seed_data` adds zero extra inputs); for older versions, a live-set Merkle proof (about 640 bytes, 1.6 µs); measured total piece check 0.86 ms (PoC-1); on a development chain (PoC-2, implementation plan Section 5.2) a data-slot solution verifies in the same time as a history-slot one (`verify_solution` 1.13 vs 1.14 ms; the data-slot witness check adds 1.3–2.8 µs) and block import time does not change |
+| Verification | one liveness lookup and one version check per data-slot solution (`pos_seed_data` adds zero extra inputs); for pruned older versions, a live-set proof (about 560 bytes today; PoC-1 verified a plain 640-byte Merkle proof in 1.6 µs); measured total piece check 0.86 ms (PoC-1); on a development chain (PoC-2, implementation plan Section 5.2) a data-slot solution verifies in the same time as a history-slot one (`verify_solution` 1.13 vs 1.14 ms; the data-slot witness check adds 1.3–2.8 µs) and block import time does not change |
 | Farmers | refilling dead slots: 0.31 s per record on 4 vCPU (PoC-1; about 5–10 ms on a high-end GPU, no GPU shader changes) plus a copy-on-write sector rewrite of about 1 GiB, batched per sector |
 | Writers | storage escrow `P` (billing stops at soft expiry; remainder refunded at hard expiry) plus replication charge `E` (non-refundable) |
 
@@ -296,7 +296,7 @@ A write into the data class pays two parts.
 1. **Data availability** of blobs before `Live`: addressed by AIP-6 (Data Domain attestation, then sampling; `Plotted` and per-segment `Recoverable` by solutions; demotion).
 2. **`φ`:** history replication against data capacity. Should it adjust with demand?
 3. **The replotting pool:** attributing replotting rewards to new sectors and refilled slots, the streaming window `W_E`, and the hard-expiry rate `x` against refill capacity.
-4. **The network's plotting capacity,** as opposed to its realized rate. It decides how fast `E` can buy replication. History shows a realized rate of up to about 3 × 10^7 sectors a day in late 2024 (AIP-6 analysis); AIP-6 measures the rate on chain rather than assuming it.
+4. **The network's plotting capacity,** as opposed to its realized rate. It decides how fast `E` can buy replication. History shows a realized rate of up to about 1.4–1.8 × 10^7 sectors a day in late 2024 (30-day net growth of space, and plotting measured from solutions; AIP-6 analysis); AIP-6 measures the rate on chain rather than assuming it.
 5. **Escrow pricing scale and AI3 price exposure** (research proposal Section 7.3.7): using the full `CreditSupply` in `pallet-transaction-fees` over 64 TiB prices `P` at about 15,250 AI3 per GiB upfront, so the data class may warrant its own numerator scale.
 6. **Composition of predicates** (`Any`, `All`), and the governance of source allow-listing.
 7. **Runtime budgets.** **Partly answered:** PoC-2 measured `B_live` = 512 at 4% of normal dispatch at 100 times, natively with an in-memory trie (implementation plan, Section 5.1). Wasm benchmarks (implementation plan, Section 5.5) led to one shared per-block budget (Section 4a). Open: a benchmark at a realistic tree depth rather than the deepest, ParityDb on a running chain, and `B_evt`.
@@ -322,19 +322,19 @@ A write into the data class pays two parts.
   - 区块历史的归档和扇区过期都不变。
 - **为什么**：
   - 很多数据有自然的终点：已 peg-out 的数据、条件已满足的 WE 密文、过了挑战期的数据、所有者想删除的数据。
-  - 网络能容纳的这类数据很少：按当前约 6.4 PiB 的规模，复制 25 倍时约 64 TiB。
-  - PoAS 里只有绘图才能复制数据，而全网现在每天只绘约 6,000–14,000 个扇区（这是低谷，不是上限：2024 年底空间增长期最快每天约 3,000 万个），没有付费机制，新数据要一年以上才能复制到位。
+  - 网络能容纳的这类数据很少：按当前约 6.4 PiB 的规模（2026-12-05 的单次读数，当月在 5–7 PiB 之间波动），复制 25 倍时约 64 TiB。
+  - PoAS 里只有绘图才能复制数据，而全网现在每天只绘约 6,000–14,000 个扇区（这是低谷，不是上限：2024 年底空间增长期最快 30 天平均每天约 1,400 万个），没有付费机制，新数据要一年以上才能复制到位。
 - **关键规则**：
   - 数据段不计入 `history_size`，否则一次大写入会让全部扇区同时过期。
   - 每个扇区前 `⌊φ · max_pieces_in_sector⌋`（建议 φ = 0.5）的槽位取自区块历史，其余是数据槽位，映射到当时版本的活数据集合。
   - 数据槽位的 PoSpace 种子绑定 `(sector_id, piece_offset, v, record_commitment)`，防止攻击者在机械盘存一次性纯掩码、单块 SSD 存明文实时异或来逃避重绘并伪造 `Plotted`；GPU 端无需修改着色器即可支持。
   - 数据槽只要所指的段还计分（Live，包括 Plotted 和 Recoverable 阶段，以及 SoftExpired）就一直有效，**不强制刷新**；段硬过期、被降级或槽为空时才失效，由 farmer 自行决定是否重填。原来“落后 L 个版本就失效”的规则被 PoC-1 实测否定：它等于每个数据槽每 L+1 个版本重编码一次，成本约为全网近期实际绘图量的 230 倍。
-  - 重填只重编码这些记录（实测每条 0.31 秒，与绘图相同），但每次都要重写整个扇区（约 1 GiB），应按扇区批量进行。写入和删除共用这一个操作。
-  - 运行时永久保留每个 era 的活数据集合根（每年约 83 KB）；较旧版本的数据槽 solution 携带 Merkle 证明（约 640 字节）。
-  - **运行时工作按事件分摊（第 4a 节）**：状态按 blob 存，验证只看当前版本位图中的一位；活集合承诺改为位图上的“计数和树”，按事件增量更新，各版本写时复制共享节点，证明约 560–800 字节（100 倍时每个 era 重建一次根约需 55 秒）；进入、降级、硬过期排队，每块最多 `B_live` = 512 次叶子更新（100 倍时每块约 1,000 次读写，PoC-2 实测按 `ParityDbWeight` 计占普通交易预算 4%）；wasm benchmark 显示过期、ticket 检验、live-set 更新的最坏情况叠加会超出区块（3.1 秒对 2 秒），所以它们共用每块 25% 的预算，按 ticket → 过期 → live-set → 清理的顺序消耗，未完成的部分下一块继续，最坏 0.665 秒；B_live 因此变为“预算内最多 512 次”，最深的树上正常负载约 262 次，至少 64 次；硬过期实际速率为 `min(x, 预算)`，等待不多收费；谓词触发按自己的高度记 `t_s`，每块最多处理 `B_evt` 个 blob；复制池按每个解预先定价，不在 era 末逐个农民结算。
+  - 重填只重编码这些记录（实测每条 0.31 秒，与相同条件下的绘图相同：单个表生成器 0.307 秒），但每次都要重写整个扇区（约 1 GiB），应按扇区批量进行。写入和删除共用这一个操作。
+  - 运行时永久保留每个 era 的活数据集合根（每年约 83 KB）；位图已裁剪的较旧版本的数据槽 solution 携带活集合证明（今天约 560 字节，100 倍时约 800 字节）。
+  - **运行时工作按事件分摊（第 4a 节）**：状态按 blob 存，验证只看当前版本位图中的一位；活集合承诺改为位图上的“计数和树”，按事件增量更新，各版本写时复制共享节点，证明约 560–800 字节（100 倍时每个 era 重建一次根约需 55 秒）；进入、降级、硬过期排队，每块最多 `B_live` = 512 次叶子更新（100 倍时每块约 5 ms 哈希、约 1,000 次存储写）；wasm benchmark 显示过期、ticket 检验、live-set 更新的最坏情况叠加会超出区块（3.1 秒对 2 秒），所以它们共用每块 25% 的预算，按 ticket → 过期 → live-set → 清理的顺序消耗，未完成的部分下一块继续，最坏 0.665 秒；B_live 因此变为“预算内最多 512 次”，最深的树上正常负载约 262 次，至少 64 次，硬过期实际速率为 `min(x, 预算)`，等待不多收费；谓词触发按自己的高度记 `t_s`，每块最多处理 `B_evt` 个 blob；复制池按每个解预先定价，不在 era 末逐个农民结算。
   - 验证时检查该版本是否已激活、数据段是否仍然计分；区块在区块导入时检查，投票在 runtime 里通过分页 rank-select 位图（2 次存储读）检查。
 - **费用**：
   - 存储托管 P：按 δ = 0.95/年（份额记账 `O(1)` 结算）逐步付给 farmer，**软过期时刻立即停止计费**并锁定退款额，硬过期移出集合时退还，防止限速队列拥堵多扣费；`TotalSpacePledged` 按 φ 与 `1 − φ` 分别计入历史类与数据类费率公式；
   - 复制费 E = 目标复制倍数 × 编码成本，不退款，在随后 W_E（8）个 era 内均匀释放进重绘奖励池。没有 E，“写入后再释放”几乎不花成本就能让全网重编码。
-- **兼容性**：硬分叉（建议与 AIP-6 合并在 AIP-2 之后实施）。现有段视为 `History` / `Never`；现有扇区照常有效，直到按现有规则过期。
+- **兼容性**：硬分叉（建议与 AIP-6 合并在 AIP-2 之后实施）。现有段是普通的区块历史段（`SegmentHeader::V0`），保持不变，隐含保留条件为 `Never`；现有扇区照常有效，直到按现有规则过期。
 - **待定**：写入数据在变成 Live 之前如何确认可用（见 AIP-6）；φ 的取值；硬过期限速 x 与重填能力的关系；全网实际的绘图能力；数据类押金分子系数校准及计价币种。

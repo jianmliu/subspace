@@ -8,10 +8,13 @@ use crate::bitcoin::{
     has_proof_of_work, merkle_root_from_branch, parse_transaction, retarget_bits, sha256d,
     target_from_compact,
 };
-use crate::mock::{DEPTH, PERIOD, SLACK, Test, new_test_ext, set_now, set_segment_header};
+use crate::mock::{
+    DEPTH, PERIOD, SLACK, Test, new_test_ext, rewards, set_can_pay, set_keep, set_now,
+    set_segment_header,
+};
 use crate::{
-    BestHeader, CanonicalChain, Checkpoint, EraEnds, Error, Event, Headers, Pallet, RawHeader,
-    TimestampProof, Timestamps,
+    BestHeader, CanonicalChain, Checkpoint, CheckpointHeight, EraEnds, Error, Event,
+    HashesAtHeight, Headers, Pallet, RawHeader, TimestampProof, Timestamps,
 };
 use frame_support::pallet_prelude::ValidateUnsigned;
 use frame_support::traits::Hooks;
@@ -882,4 +885,233 @@ fn a_lower_block_replaces_the_record() {
             Error::<Test>::AlreadyTimestamped
         );
     });
+}
+
+// Reward and pruning
+
+/// A Taproot output paying to the x-only key whose first 8 bytes encode `account`.
+fn p2tr_to(account: u64) -> Vec<u8> {
+    let mut script = vec![0x51, 0x20];
+    let mut key = [0xaa; 32];
+    key[..8].copy_from_slice(&account.to_le_bytes());
+    script.extend_from_slice(&key);
+    script
+}
+
+/// A Bitcoin block on `prev` at `time` whose only transaction is `tx`.
+fn block_with(prev: Hash256, time: u32, tx: Vec<u8>) -> (RawHeader, TimestampProof) {
+    let txid = parse_transaction(&tx).unwrap().txid;
+    let block = mine(prev, txid, time);
+    let proof = TimestampProof {
+        block_hash: block.header().hash(),
+        transaction: tx,
+        index: 0,
+        merkle_branch: vec![],
+    };
+    (block, proof)
+}
+
+#[test]
+fn first_timestamp_pays_the_named_recipient() {
+    let checkpoint = regtest_checkpoint();
+    let base = tip_of(&checkpoint.headers);
+    new_test_ext(Some(checkpoint)).execute_with(|| {
+        set_segment_header(Some([3; 32]));
+        run_to_block(3 * PERIOD + 1);
+        set_now(u64::from(T0) + 1_000_000);
+        let c0 = era_commitment(0);
+        // A Taproot output before the commitment is not the recipient; the first after it is
+        let tx_low = transaction(
+            &[
+                (500, p2tr_to(1)),
+                (0, c0.script_pubkey()),
+                (330, p2tr_to(7)),
+                (330, p2tr_to(8)),
+            ],
+            1,
+        );
+        let tx_high = transaction(
+            &[
+                (0, c0.script_pubkey()),
+                (900, vec![0x00, 0x14, 1]),
+                (330, p2tr_to(42)),
+            ],
+            2,
+        );
+        let (low, low_proof) = block_with(base, T0 + 7_000 + 60, tx_low);
+        let filler = mine_chain(low.header().hash(), T0 + 7_000 + 700, 3, 90);
+        let (high, high_proof) = block_with(tip_of(&filler), T0 + 7_000 + 3_000, tx_high);
+        let mut headers = vec![low];
+        headers.extend(filler);
+        headers.push(high);
+        headers.extend(mine_chain(
+            high.header().hash(),
+            T0 + 7_000 + 3_600,
+            DEPTH,
+            91,
+        ));
+        assert_ok!(BitcoinTimestamps::submit_headers(
+            RawOrigin::None.into(),
+            headers
+        ));
+
+        // The higher block's proof comes first: it is recorded and its recipient paid
+        assert_ok!(BitcoinTimestamps::submit_timestamp(
+            RawOrigin::None.into(),
+            high_proof
+        ));
+        assert_eq!(rewards(), vec![(0, 42)]);
+        assert_eq!(
+            Timestamps::<Test>::get(0).unwrap().reward_key.map(|k| k[0]),
+            Some(42)
+        );
+        // A proof in a lower block replaces the record but pays nothing more
+        assert_ok!(BitcoinTimestamps::submit_timestamp(
+            RawOrigin::None.into(),
+            low_proof
+        ));
+        assert_eq!(
+            Timestamps::<Test>::get(0).unwrap().reward_key.map(|k| k[0]),
+            Some(7)
+        );
+        assert_eq!(rewards(), vec![(0, 42)]);
+
+        // No Taproot output after the commitment: recorded, nobody to pay
+        let c1 = era_commitment(1);
+        let tip = BitcoinTimestamps::best().unwrap().0;
+        let (b1, p1) = block_with(
+            tip,
+            T0 + 7_000 + 9_000,
+            transaction(&[(0, c1.script_pubkey()), (5, vec![0x51])], 3),
+        );
+        let mut h1 = vec![b1];
+        h1.extend(mine_chain(
+            b1.header().hash(),
+            T0 + 7_000 + 9_600,
+            DEPTH,
+            92,
+        ));
+        assert_ok!(BitcoinTimestamps::submit_headers(
+            RawOrigin::None.into(),
+            h1
+        ));
+        assert_ok!(BitcoinTimestamps::submit_timestamp(
+            RawOrigin::None.into(),
+            p1
+        ));
+        assert!(Timestamps::<Test>::get(1).is_some());
+        assert_eq!(Timestamps::<Test>::get(1).unwrap().reward_key, None);
+        assert_eq!(rewards(), vec![(0, 42)]);
+
+        // The reward source cannot pay: recorded, and the event says so
+        set_can_pay(false);
+        let c2 = era_commitment(2);
+        let tip = BitcoinTimestamps::best().unwrap().0;
+        let (b2, p2) = block_with(
+            tip,
+            T0 + 7_000 + 15_000,
+            transaction(&[(0, c2.script_pubkey()), (330, p2tr_to(9))], 4),
+        );
+        let mut h2 = vec![b2];
+        h2.extend(mine_chain(
+            b2.header().hash(),
+            T0 + 7_000 + 15_600,
+            DEPTH,
+            93,
+        ));
+        assert_ok!(BitcoinTimestamps::submit_headers(
+            RawOrigin::None.into(),
+            h2
+        ));
+        System::reset_events();
+        assert_ok!(BitcoinTimestamps::submit_timestamp(
+            RawOrigin::None.into(),
+            p2
+        ));
+        assert!(System::events().iter().any(|r| {
+            r.event
+                == Event::TimestampRewarded {
+                    era: 2,
+                    recipient: 9,
+                    paid: false,
+                }
+                .into()
+        }));
+        assert!(Timestamps::<Test>::get(2).is_some());
+        set_can_pay(true);
+    });
+}
+
+#[test]
+fn old_headers_are_pruned() {
+    set_keep(20);
+    let checkpoint = regtest_checkpoint();
+    let base = tip_of(&checkpoint.headers);
+    new_test_ext(Some(checkpoint)).execute_with(|| {
+        set_now(u64::from(T0) + 10_000_000);
+        // A side branch at height 12, then the main chain to height 110 in steps of 10
+        let side = mine_chain(base, T0 + 6_600, 2, 200);
+        assert_ok!(BitcoinTimestamps::submit_headers(
+            RawOrigin::None.into(),
+            side.clone()
+        ));
+        let main = mine_chain(base, T0 + 6_700, 100, 1);
+        for chunk in main.chunks(10) {
+            assert_ok!(BitcoinTimestamps::submit_headers(
+                RawOrigin::None.into(),
+                chunk.to_vec()
+            ));
+        }
+        let (tip, best_height) = BitcoinTimestamps::best().unwrap();
+        assert_eq!(best_height, 110);
+        assert_eq!(CheckpointHeight::<Test>::get(), Some(best_height - 20));
+        // Everything below the pruning point is gone, branches included
+        for h in 10..best_height - 20 {
+            assert_eq!(CanonicalChain::<Test>::get(h), None, "height {h}");
+            assert_eq!(HashesAtHeight::<Test>::iter_prefix(h).count(), 0);
+        }
+        assert!(Headers::<Test>::get(side[1].header().hash()).is_none());
+        assert!(Headers::<Test>::get(main[0].header().hash()).is_none());
+        // What remains is consistent and can be extended, including the retarget context
+        for h in best_height - 20..=best_height {
+            let hash = CanonicalChain::<Test>::get(h).unwrap();
+            assert_eq!(Headers::<Test>::get(hash).unwrap().height, h);
+        }
+        let more = mine_chain(tip, T0 + 6_700 + 600 * 100, 5, 2);
+        assert_ok!(BitcoinTimestamps::submit_headers(
+            RawOrigin::None.into(),
+            more
+        ));
+        assert_eq!(BitcoinTimestamps::best().unwrap().1, 115);
+        // A branch from a pruned header cannot be relayed
+        assert_noop!(
+            BitcoinTimestamps::submit_headers(
+                RawOrigin::None.into(),
+                mine_chain(main[5].header().hash(), T0 + 99_000, 1, 3)
+            ),
+            Error::<Test>::UnknownParent
+        );
+        // A reorganization within the kept window still works
+        let fork_parent = CanonicalChain::<Test>::get(105).unwrap();
+        let fork = mine_chain(fork_parent, T0 + 200_000, 12, 4);
+        assert_ok!(BitcoinTimestamps::submit_headers(
+            RawOrigin::None.into(),
+            fork.clone()
+        ));
+        assert_eq!(BitcoinTimestamps::best(), Some((tip_of(&fork), 117)));
+        assert_canonical_consistent_from(BitcoinTimestamps::best().unwrap().1 - 20);
+    });
+    set_keep(1_000_000);
+}
+
+fn assert_canonical_consistent_from(lowest: u32) {
+    let (mut hash, best_height) = BitcoinTimestamps::best().unwrap();
+    for height in (lowest..=best_height).rev() {
+        assert_eq!(
+            CanonicalChain::<Test>::get(height),
+            Some(hash),
+            "height {height}"
+        );
+        hash = Headers::<Test>::get(hash).unwrap().header.prev_block_hash;
+    }
 }

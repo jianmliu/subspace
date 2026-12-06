@@ -16,6 +16,8 @@ const SUBSPACE_MULTICODEC_NAMESPACE_START: u64 = 0xb39910;
 pub enum MultihashCode {
     /// Piece index code.
     PieceIndex = SUBSPACE_MULTICODEC_NAMESPACE_START,
+    /// Custody key of a data availability sampling topic (AIP-7).
+    DasCustodyKey = SUBSPACE_MULTICODEC_NAMESPACE_START + 1,
 }
 
 impl From<MultihashCode> for u64 {
@@ -32,6 +34,7 @@ impl TryFrom<u64> for MultihashCode {
     fn try_from(value: u64) -> Result<Self, Self::Error> {
         match value {
             x if x == MultihashCode::PieceIndex as u64 => Ok(MultihashCode::PieceIndex),
+            x if x == MultihashCode::DasCustodyKey as u64 => Ok(MultihashCode::DasCustodyKey),
             _ => Err("Unexpected multihash code".into()),
         }
     }

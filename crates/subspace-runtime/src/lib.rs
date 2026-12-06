@@ -1075,6 +1075,30 @@ parameter_types! {
     pub const BitcoinConfirmationDepth: u32 = 6;
     pub const MaxBitcoinHeadersPerSubmission: u32 = 1_000;
     pub const MaxBitcoinTransactionSize: u32 = 4_096;
+    /// Bitcoin headers kept below the tip: two retarget periods.
+    pub const BitcoinHeadersToKeep: u32 = 4_032;
+    /// Heights pruned at most per header submission.
+    pub const MaxBitcoinPrunePerSubmission: u32 = 2_000;
+    /// Reward for an era's first Bitcoin timestamp. Placeholder: AIP-2 proposes about
+    /// 20,000 sats-equivalent per era, converted to AI3 at a governance-set rate.
+    pub const BitcoinTimestampReward: Balance = 10 * AI3;
+}
+
+/// Pays timestamp rewards from the treasury (AIP-2 Section 6).
+pub struct TreasuryTimestampReward;
+
+impl pallet_bitcoin_timestamps::TimestampReward<AccountId> for TreasuryTimestampReward {
+    fn reward(_era: u32, recipient: &AccountId) -> bool {
+        use frame_support::traits::fungible::Mutate;
+        use frame_support::traits::tokens::Preservation;
+        <Balances as Mutate<AccountId>>::transfer(
+            &TreasuryAccount::get(),
+            recipient,
+            BitcoinTimestampReward::get(),
+            Preservation::Preserve,
+        )
+        .is_ok()
+    }
 }
 
 /// The latest archived segment header, for AIP-2 commitments.
@@ -1095,6 +1119,9 @@ impl pallet_bitcoin_timestamps::Config for Runtime {
     type MaxHeadersPerSubmission = MaxBitcoinHeadersPerSubmission;
     type MaxTransactionSize = MaxBitcoinTransactionSize;
     type ArchivedHistory = LatestArchivedSegment;
+    type Reward = TreasuryTimestampReward;
+    type HeadersToKeep = BitcoinHeadersToKeep;
+    type MaxPrunePerSubmission = MaxBitcoinPrunePerSubmission;
 }
 
 impl pallet_domains::extensions::DomainsCheck for Runtime {

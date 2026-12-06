@@ -9,6 +9,7 @@ AIP-2 replaces proof of time with drand quicknet challenges, Bitcoin anchors, an
 | `drand_live.py`, `drand_live_report.py` | drand availability, relay latency, relay agreement, and the margin AIP-2's slot mapping leaves before a slot needs its round | 4 relays polled every 0.25 s for 60 minutes (`data/drand_live.jsonl`) |
 | `btc_headers.py`, `anchor_replay.py` | the anchor rule `anchor(r) = lowest h with MTP(h) > T(r) − Δ`, replayed for every drand round: anchor depth, colluding lookahead, rounds that would wait | 8,745 real Bitcoin headers, heights 970,171–978,915, 60.2 days (`data/btc_headers_60d.json`, from mempool.space) |
 | `timestamp_timeliness.py` | whether each era's Bitcoin timestamp can be included in time: Bitcoin blocks that arrive after posting and still satisfy `MTP ≤ T + S` | same headers |
+| `btc_reorg_rates.md` | how often Bitcoin reorganizes by depth, to set `k`: stale-block rates since 2012, documented depth-2 reorganizations, deep forks with special causes, and the probability that an anchor used at `k` confirmations is replaced | bitcoin-data/stale-blocks (to height 977,329), papers, incident reports |
 | `pot_slot_drift.py`, `slot_drift_report.py` | how today's PoT slots relate to wall-clock time, and the offset AIP-2's wall-clock slots would introduce | 124 mainnet samples of the slot (Subspace pre-digest) and `Timestamp.Now`, blocks 1 to 10,708,888 (`data/pot_slots.json`) |
 
 ```bash
@@ -73,11 +74,11 @@ The first block after posting arrived after a median of 7.2 minutes, at most 56.
 
 - **PoT slots are not 1 s.** Since block 1 (759 days) a slot has averaged 1.0173 s, and over the last 42,840 blocks 1.0159 s. Between samples it varied from 1.0065 to 1.0261 s. Blocks came every 6.12 s.
 - **Wall-clock slots would run 1.6% faster.** At unchanged solution range, block production would rise by about 1.6% until the per-era adjustment absorbs it.
-- **Finding: slot numbering at activation.** If slots were wall-clock from block 1, the head would be at slot 65,583,239 rather than 64,471,047, an offset of 1,112,192 slots (12.9 days). AIP-2's `t(s) = chain_genesis_time + s` would make slot numbers jump forward by that much at the fork. AIP-2 should instead anchor wall-clock slots at activation: `t(s) = t_fork + (s − s_fork)`, with `s_fork` the last PoT slot plus one. Slot numbers then stay continuous.
+- **Finding: slot numbering at activation.** If slots were wall-clock from block 1, the head would be at slot 65,583,239 rather than 64,471,047, an offset of 1,112,192 slots (12.9 days). AIP-2's `t(s) = chain_genesis_time + s` would make slot numbers jump forward by that much at the fork. AIP-2 should instead anchor wall-clock slots at activation: `t(s) = t_fork + (s − s_fork)`, with `s_fork` the last PoT slot plus one. Slot numbers then stay continuous. (Since adopted in AIP-2, Section 2.)
 
 ### Minor: round-time convention
 
-drand emits round `r` at `g + 3·(r − 1)`, with round 1 at genesis `g`. AIP-2 writes `T(r) = g + 3·r`, which is when round `r + 1` is emitted. The slot mapping `r(s) = ⌊(t(s) − g)/3⌋` is still correct, and it leaves at least 3 s between a round's emission and the first slot that uses it. The definition of `T(r)` in AIP-2 Section 1 should say which instant it means. The anchor rule uses it only as a reference time.
+drand emits round `r` at `g + 3·(r − 1)`, with round 1 at genesis `g`. AIP-2 writes `T(r) = g + 3·r`, which is when round `r + 1` is emitted. The slot mapping `r(s) = ⌊(t(s) − g)/3⌋` is still correct, and it leaves at least 3 s between a round's emission and the first slot that uses it. The definition of `T(r)` in AIP-2 Section 1 should say which instant it means. The anchor rule uses it only as a reference time. (Since adopted in AIP-2, Section 1: `T(r)` is the start of the first slot that uses round `r`.)
 
 ## Limitations
 

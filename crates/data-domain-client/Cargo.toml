@@ -1,0 +1,50 @@
+[package]
+name = "data-domain-client"
+version = "0.1.0"
+authors = ["Jianming Liu"]
+edition.workspace = true
+license = "0BSD"
+description = "PoC-5 for AIP-4: Data Domain client (writer, reader, challenger), the chain and transport abstractions shared with operators, and an in-memory chain around pallet-data-domain"
+publish = false
+include = [
+    "/src",
+    "/Cargo.toml",
+]
+
+[dependencies]
+blake3 = { workspace = true, features = ["std"] }
+frame-support = { workspace = true, features = ["std"] }
+frame-system = { workspace = true, features = ["std"] }
+kzg = { workspace = true, features = ["std"] }
+pallet-balances = { workspace = true, features = ["std"], optional = true }
+pallet-data-domain = { path = "../pallet-data-domain" }
+parity-scale-codec = { workspace = true, features = ["derive", "std"] }
+parking_lot.workspace = true
+rand = { workspace = true, features = ["std", "thread_rng"] }
+rust-kzg-blst = { workspace = true, features = ["std"] }
+scale-info = { workspace = true, features = ["derive", "std"], optional = true }
+sp-core = { workspace = true, features = ["std"] }
+sp-data-domain = { path = "../sp-data-domain" }
+sp-io = { workspace = true, features = ["std"], optional = true }
+sp-runtime = { workspace = true, features = ["std"] }
+subspace-runtime-primitives = { workspace = true, features = ["std"], optional = true }
+
+[dev-dependencies]
+subspace-core-primitives = { workspace = true, features = ["std"] }
+subspace-data-segments = { path = "../subspace-data-segments" }
+subspace-kzg = { workspace = true, features = ["std"] }
+
+[features]
+default = ["std"]
+# Always on: this crate is `std` only; the feature is read by `construct_runtime!`.
+std = []
+# `MockChain`: the pallet in an in-memory runtime (frame-system, balances, the pallet).
+mock-chain = [
+    "pallet-balances",
+    "scale-info",
+    "sp-io",
+    "subspace-runtime-primitives",
+]
+
+[lints]
+workspace = true

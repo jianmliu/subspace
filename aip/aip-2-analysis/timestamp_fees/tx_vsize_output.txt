@@ -1,0 +1,53 @@
+1 P2TR key-path input (64-byte Schnorr signature, SIGHASH_DEFAULT):
+  version                 4 bytes  x4 =   16 WU
+  input_count             1 bytes  x4 =    4 WU
+  input                  41 bytes  x4 =  164 WU
+  output_count            1 bytes  x4 =    4 WU
+  op_return_output       83 bytes  x4 =  332 WU
+  p2tr_change_output     43 bytes  x4 =  172 WU
+  p2tr_dust_output       43 bytes  x4 =  172 WU
+  locktime                4 bytes  x4 =   16 WU
+  non-witness total     220 bytes  x4 =  880 WU
+  marker+flag+witness    68 bytes  x1 =   68 WU  (2 marker/flag + 66 witness: items [64])
+  weight 948 WU, vsize 237 vB (weight/4 = 237.0)
+1 P2WPKH input (72-byte DER signature incl. sighash byte, 33-byte key):
+  version                 4 bytes  x4 =   16 WU
+  input_count             1 bytes  x4 =    4 WU
+  input                  41 bytes  x4 =  164 WU
+  output_count            1 bytes  x4 =    4 WU
+  op_return_output       83 bytes  x4 =  332 WU
+  p2tr_change_output     43 bytes  x4 =  172 WU
+  p2tr_dust_output       43 bytes  x4 =  172 WU
+  locktime                4 bytes  x4 =   16 WU
+  non-witness total     220 bytes  x4 =  880 WU
+  marker+flag+witness   110 bytes  x1 =  110 WU  (2 marker/flag + 108 witness: items [72, 33])
+  weight 990 WU, vsize 248 vB (weight/4 = 247.5)
+1 P2WPKH input, low-R signature (71 bytes):
+  version                 4 bytes  x4 =   16 WU
+  input_count             1 bytes  x4 =    4 WU
+  input                  41 bytes  x4 =  164 WU
+  output_count            1 bytes  x4 =    4 WU
+  op_return_output       83 bytes  x4 =  332 WU
+  p2tr_change_output     43 bytes  x4 =  172 WU
+  p2tr_dust_output       43 bytes  x4 =  172 WU
+  locktime                4 bytes  x4 =   16 WU
+  non-witness total     220 bytes  x4 =  880 WU
+  marker+flag+witness   109 bytes  x1 =  109 WU  (2 marker/flag + 107 witness: items [71, 33])
+  weight 989 WU, vsize 248 vB (weight/4 = 247.25)
+Variant: 1 P2TR input, no dust output (reward to the change output's key):
+  version                 4 bytes  x4 =   16 WU
+  input_count             1 bytes  x4 =    4 WU
+  input                  41 bytes  x4 =  164 WU
+  output_count            1 bytes  x4 =    4 WU
+  op_return_output       83 bytes  x4 =  332 WU
+  p2tr_change_output     43 bytes  x4 =  172 WU
+  p2tr_dust_output        0 bytes  x4 =    0 WU
+  locktime                4 bytes  x4 =   16 WU
+  non-witness total     177 bytes  x4 =  708 WU
+  marker+flag+witness    68 bytes  x1 =   68 WU  (2 marker/flag + 66 witness: items [64])
+  weight 776 WU, vsize 194 vB (weight/4 = 194.0)
+
+OP_RETURN scriptPubKey: 74 bytes (OP_RETURN + 1-byte push opcode + 72); within the pre-v30 Bitcoin Core -datacarriersize default of 83 bytes, so standard under old and new relay policy (one OP_RETURN output).
+vsize: P2TR 237 vB, P2WPKH 248 vB (248 vB low-R). Dust output 330 sats is extra value, not vsize.
+Without the dust output (reward key = change output key): 194 vB and no 330-sat dust.
+Spending the 330-sat dust later costs one P2TR key-path input, 57.5 vB: uneconomic above 5.7 sat/vB.

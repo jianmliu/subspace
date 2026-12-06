@@ -31,13 +31,17 @@ It is built so that every step is useful on its own. None of the main line depen
 
 A service secured by stake may serve the data layer only where its failure is bounded and detectable by the data layer itself. AIP-4's attestation for AIP-6 stage 1 is such a case: withholding is caught by the `Plotted` and `Recoverable` tests and by demotion. It is retired when AIP-7 ships.
 
+For AIP-2, "drand and Bitcoin" means more than their honesty:
+- **drand's liveness as well as its threshold's honesty.** During a drand outage the chain halts, as Filecoin does, and resumes with catch-up authoring as soon as drand does. Beacon changes follow a slot-keyed beacon schedule; an emergency change ships as a client release, and there is no automatic fallback. No League of Entropy mainnet halt has been recorded since 2020 ([`drand_outages.md`](./aip-2-analysis/drand_outages.md)).
+- **Following valid Bitcoin, not just the most work.** Producers and full nodes follow Bitcoin through a validating Bitcoin node (a pruned one suffices). Consensus cannot observe this, so it is a client rule with an explicit opt-out. A contentious Bitcoin consensus split is detected, authoring halts before it can reach anchors, and governance chooses a branch by recording a Bitcoin checkpoint. Light clients may follow headers only and accept that risk.
+
 ## 4. The AIPs
 
 ### 4.1 Main line (no dependence on WE)
 
 | AIP | Title | Requires | Useful on its own because |
 |---|---|---|---|
-| 2 | Beacon challenges: replacing proof of time with drand and Bitcoin timestamps | — | removes AES proof of time, which nodes must re-execute and light clients and SNARKs cannot verify; removes the hardware-parity assumption |
+| 2 | Beacon challenges: replacing proof of time with drand and Bitcoin timestamps | — | removes AES proof of time, which nodes must re-execute and light clients and SNARKs cannot verify; removes the hardware-parity assumption; a block's beacon costs one BLS check (0.72 ms measured) |
 | 3 | Retention predicates: deletion conditions fixed at write time | — | data with an end of life no longer occupies the network's limited capacity forever; capacity is recycled |
 | 6 | Blob ingestion and data availability for data segments | 3 (stage 1 also 4) | data enters without passing through blocks; withheld data is detected and demoted |
 | 7 | Data availability sampling for data segments | 6 | availability without stake, at a fixed cost per segment per node, with custody spread over all nodes |
@@ -49,7 +53,7 @@ A service secured by stake may serve the data layer only where its failure is bo
 |---|---|---|
 | 5 | Native BTC stake for Data Domain operators, slashed by witness encryption | 3, 4, 6 (`Recoverable`), and verifiable WE; 2 only for the Autonomys slashing path; optionally an independent WE bridge |
 
-The general scheme behind AIP-5, `aigg:staking:we-slash-btc:v1`, also defines a Bitcoin-only slashing path. With that path and the default burn, AIP-5 depends on Bitcoin and the WE scheme alone, and a capped early MVP can run on AIP-4 before AIP-2 and AIP-3 while cross-field verifiable WE is developed jointly with external cryptography teams.
+The general scheme behind AIP-5, `aigg:staking:we-slash-btc:v1`, also defines a Bitcoin-only slashing path. With that path and the default burn, AIP-5 depends on Bitcoin and the WE scheme alone, and a capped early MVP can run on AIP-4 without AIP-3. It ships with or after AIP-4, but not before AIP-2, while cross-field verifiable WE is developed jointly with external cryptography teams.
 
 ### 4.3 Outside the series
 
@@ -67,23 +71,39 @@ AIP-4 ──────┘         └─────────────�
   └────────────────────────────────────────────────┘
 ```
 
-There are no cycles. AIP-2 and AIP-3 are independent of each other and of everything else.
+There are no cycles. AIP-2 and AIP-3 require no other AIP. AIP-5 also requires AIP-3 directly, because its ciphertexts are stored in AIP-3 data segments; the diagram shows this edge only through AIP-6. The capped AIP-5 MVP does not need AIP-3, and it ships after AIP-2 (Section 6).
 
 ## 6. Deployment order
 
-1. **AIP-2**, replacing proof of time, executed first as a standalone consensus hard fork decoupled from the storage changes below.
-2. **AIP-4**, the Data Domain (no consensus hard fork), optionally accompanied by a bounded **AIP-5** MVP on the Bitcoin-only slashing path (Annex A) and the default `Burn` disposition alongside joint R&D on verifiable WE.
+1. **AIP-2**, replacing proof of time, executed first as a standalone consensus hard fork decoupled from the storage changes below. A runtime upgrade fixes, well in advance, the last proof-of-time block `N` and the activation time `t_fork`; wall-clock slots continue from `s_fork = slot(N) + 1`, so slot numbers stay continuous. Existing plots stay valid, and timekeepers retire.
+2. **AIP-4**, the Data Domain (no consensus hard fork), optionally accompanied, or followed, by a bounded **AIP-5** MVP, which ships only after AIP-2, on the Bitcoin-only slashing path (Annex A of `aigg:staking:we-slash-btc:v1`) and the default `Burn` disposition alongside joint R&D on verifiable WE.
 3. **AIP-3** with **AIP-6** stage 1: retention predicates, data segments, and blobs confirmed by Data Domain attestation.
 4. **AIP-7**, sampling, after which stage-1 attestation can be retired.
 5. **AIP-5** at full scale (ciphertexts in `Recoverable` AIP-3 data segments, and the Autonomys slashing path on AIP-2), once verifiable WE is ready.
 
 ## 7. What limits scaling, and what is not yet covered
 
-- **Plotting throughput** bounds how fast data can be written. Writing needs re-encoding. The realized rate has ranged from about 1–2 × 10^7 sectors a day while the network grew to 562.5 PiB (late 2024, measured from solutions' `history_size`) to 6,000–14,000 a day at 5–7 PiB (December 2026). AIP-6's quota therefore follows the plotting rate measured on chain: about 0.1 TiB a day today, about 130 TiB a day at the rate of early 2025.
-- **Capacity** is bounded by the data share of sectors and the replication target: about 64 TiB at `φ` = 0.5 and replication 25 (AIP-3) at today's space, and about 5.6 PiB at the peak space of 562.5 PiB. It grows only with the network's space.
+- **Plotting throughput** bounds how fast data can be written. Writing needs re-encoding. The realized rate has ranged from about 1–1.8 × 10^7 sectors a day while the network grew to 562.5 PiB (November 2024 to February 2025; measured in late 2024 from solutions' `history_size`) to 6,000–14,000 a day at 5–7 PiB (December 2026). AIP-6's quota therefore follows the plotting rate measured on chain: about 0.1 TiB a day today, about 130 TiB a day at the rate of late 2024 (the fastest 30 days after launch).
+- **Capacity** is bounded by the data share of sectors and the replication target: about 64 TiB at `φ` = 0.5 and replication 25 (AIP-3) at today's space, and about 5.5 PiB at the peak space of 562.5 PiB. It grows only with the network's space.
 - **Reads are paid by readers, not by consensus.** A third party cannot verify that data was served, so serving cannot be rewarded at the consensus level. Readers pay per piece off chain; the recovery bounty guarantees reads of PoAS data; AIP-4's publish challenges guarantee reads from Data Domain replicas. Caches stay at 1%, so cold reads are served from plots at about 300 CPU core-hours per TiB, and their price reflects it. The off-chain service protocol is not yet specified (research proposal Section 7.5).
 
-## 8. Relation to the research proposal
+## 8. Implementation status
+
+Proofs of concept (PoCs) validate the designs and replace estimates in the AIPs with measurements. They are not production code. The [implementation plan](./implementation-plan.md) is the detailed source; as of 2026-12-05:
+
+| PoC | AIP | Status |
+|---|---|---|
+| PoC-1, data segment core | 3, 6 | **done** (library level; the design changes it caused are in the AIPs) |
+| AIP-6 estimator check | 6 | **done** (on mainnet solutions) |
+| PoC-2, data segment lifecycle on a development chain | 3, 6 | **in progress** |
+| PoC-3, beacon challenges | 2 | **shadow mode done** on real drand, Bitcoin and mainnet data; **fork designed** ([`poc-3-fork-design.md`](./aip-2-analysis/poc-3-fork-design.md), 11–13.5 person-weeks); step 1 built (`sp-beacon`, `sp-bitcoin-anchor`: the anchor rule reproduces the shadow replay exactly); the drand client `sc-beacon` built (600 of 600 live rounds verified within 0.55 s of emission) |
+| PoC-4, sampling | 7 | **designed** ([`poc-4-design.md`](./aip-7-analysis/poc-4-design.md)), not yet built |
+| PoC-5, minimal Data Domain | 4 | **designed** ([`poc-5-design.md`](./aip-4-analysis/poc-5-design.md)), not yet built |
+| PoC-6, Bitcoin side of AIP-5 | 5 | **consensus layer done** ([`btc_stake_poc`](./aip-5-analysis/btc_stake_poc/): stake output, slashing transaction, CPFP child and timelock path checked with libbitcoinconsensus, witness encryption mocked); mempool policy on a Bitcoin node still open |
+
+The AIPs go to the forum once PoC-1 and PoC-2 have produced data.
+
+## 9. Relation to the research proposal
 
 The research proposal (*AI3 WE storage chain*) starts from WE and asks what Autonomys would need to serve it. The AIP series is its practical result. It keeps the parts that stand on their own, and isolates the one part that depends on WE as AIP-5. The proposal's framing does not imply that the series bets on WE.
 
@@ -100,12 +120,21 @@ The research proposal (*AI3 WE storage chain*) starts from WE and asks what Auto
   - AIP-5 依赖通用 WE，是整个系列中唯一的押注项，后备是 BitVM 类验证，其他 AIP 都不依赖它；
   - 主线顺带提供了 WE 应用需要的三样东西（可验证历史、可按条件释放的大密文存储、可扩展的写入），WE 成功了独立应用可以直接用，不成功也不浪费；
   - WE 比特币桥是独立应用，不属于本系列；AIP-5 默认销毁罚没的 BTC，只有存在这样的桥时才可选择没收进保险。
-- **质押使用原则**：共识层和数据层只依赖存储、比特币和 drand，不用质押（AIP-2、3、6、7）；服务层可以用 AI3 或 BTC 质押，但担保的价值以质押为上限（AIP-4、5）。服务层为数据层提供服务时，失败必须能被数据层自己发现并限定损失，例如 AIP-6 一期的可用性证明由 Recoverable 和降级兜底，AIP-7 上线后退役。
+- **质押使用原则**：共识层和数据层只依赖存储、比特币和 drand，不用质押（AIP-2、3、6、7）；服务层可以用 AI3 或 BTC 质押，但担保的价值以质押为上限（AIP-4、5）。服务层为数据层提供服务时，失败必须能被数据层自己发现并限定损失，例如 AIP-6 一期的可用性证明由 Recoverable 和降级兜底，AIP-7 上线后退役。对 AIP-2 而言，依赖 drand 和比特币不只是依赖其诚实：
+  - 还依赖 drand 持续出值：停摆期间链停止出块，恢复后按顺序补出过去的 slot；信标参数按 slot 编排进计划表，紧急更换走客户端发布，不设自动回退；
+  - 还依赖跟随**有效的**比特币链：出块节点和全节点通过完整验证的比特币节点跟随比特币，这是客户端规则（共识无法观察），可显式关闭；有争议的比特币共识分裂会被发现，在影响锚点之前停止出块，由治理记录比特币检查点选边；轻客户端可以只跟区块头，自担风险。
 - **组成**：
   - 主线：AIP-2（去掉 PoT）、AIP-3（保留谓词）、AIP-6（blob 写入，一期）、AIP-7（抽样，二期）、AIP-4（Data Domain）；
   - 押注项：AIP-5（WE 罚没的 BTC 质押）；
   - 体系外：AIP-1（投票奖励，单独的激励问题）、WE 比特币桥（独立应用）。
-- **依赖**：没有循环；AIP-2 和 AIP-3 互相独立。
-- **部署顺序**：先单独执行 AIP-2 共识硬分叉（与存储改动解耦）→ AIP-4（无需共识硬分叉；可同步推进可验证 WE 联合攻关，并视条件用纯比特币路径加默认销毁先行上线受限规模的 AIP-5 MVP）→ AIP-3 + AIP-6 一期 → AIP-7（之后一期退役）→ 可验证 WE 成熟后切换至完整版 AIP-5（密文存入达 Recoverable 的 AIP-3 数据段并启用 Autonomys 路径）。
-- **扩容的真正约束和未覆盖的部分**：绘图吞吐限制写入速度，而它随矿工数量变化很大（主网上线头几个月每天约 1,000–2,000 万个扇区，现在每天 6,000–14,000 个），所以 AIP-6 的配额按链上实测速率自动计算（现在约每天 0.1 TiB，按 2025 年初的速率约每天 130 TiB）；容量现在约 64 TiB，按峰值空间约 5.6 PiB，只随全网空间增长；读取由读者付费而不是共识层奖励（服务无法被第三方验证）：链下按 piece 付费，恢复赏金和 AIP-4 的“公布或罚没”挑战保证必须读到的数据，冷读从 plot 解码约每 TiB 300 核时；链下服务协议尚未规范。
+- **依赖**：没有循环；AIP-2 和 AIP-3 不依赖其他 AIP。AIP-5 直接依赖 AIP-3（密文存入 AIP-3 数据段），图中只画了经过 AIP-6 的那条边。AIP-5 的受限 MVP 不需要 AIP-3，但要在 AIP-2 之后上线。
+- **部署顺序**：先单独执行 AIP-2 共识硬分叉（与存储改动解耦；运行时升级提前设定最后一个 PoT 区块 N 和激活时刻 t_fork，墙钟 slot 从 s_fork = slot(N) + 1 接续，编号保持连续；现有 plot 继续有效，计时者退役）→ AIP-4（无需共识硬分叉；可同步推进可验证 WE 联合攻关，并视条件与 AIP-4 同时或在其后，用纯比特币路径加默认销毁上线受限规模的 AIP-5 MVP，但不早于 AIP-2）→ AIP-3 + AIP-6 一期 → AIP-7（之后一期退役）→ 可验证 WE 成熟后切换至完整版 AIP-5（密文存入达 Recoverable 的 AIP-3 数据段并启用 Autonomys 路径）。
+- **扩容的真正约束和未覆盖的部分**：绘图吞吐限制写入速度，而它随矿工数量变化很大（主网上线头几个月每天约 1,000–1,800 万个扇区，现在每天 6,000–14,000 个），所以 AIP-6 的配额按链上实测速率自动计算（现在约每天 0.1 TiB，按 2024 年底（上线后最快 30 天）的速率约每天 130 TiB）；容量现在约 64 TiB，按峰值空间约 5.5 PiB，只随全网空间增长；读取由读者付费而不是共识层奖励（服务无法被第三方验证）：链下按 piece 付费，恢复赏金和 AIP-4 的“公布或罚没”挑战保证必须读到的数据，冷读从 plot 解码约每 TiB 300 核时；链下服务协议尚未规范。
+- **实施进度**（截至 2026-12-05，详见[实施计划](./implementation-plan.md)）：
+  - 已完成：PoC-1（AIP-3/6 核心，库级）和 AIP-6 估计量检验；
+  - 进行中：PoC-2（开发链上的数据段完整生命周期）；
+  - PoC-3（AIP-2）：影子模式已完成；正式分支已完成设计（`aip-2-analysis/poc-3-fork-design.md`，约 11–13.5 人周）；第 1 步的 `sp-beacon` 和 `sp-bitcoin-anchor` 已实现（锚点规则与影子模式回放完全一致），drand 客户端 `sc-beacon` 也已实现（实测 600 个轮次全部在发出后 0.55 秒内验签完成）；AIP-2 每个区块只需一次 BLS 验签，实测 0.72 ms；
+  - 已设计、尚未实现：PoC-4（AIP-7 抽样，`aip-7-analysis/poc-4-design.md`）和 PoC-5（最小版 Data Domain，`aip-4-analysis/poc-5-design.md`）；
+  - PoC-6（AIP-5 的比特币侧）：共识层已验证（libbitcoinconsensus，WE 用模拟），交易池规则还需在比特币节点上验证；
+  - PoC-1 和 PoC-2 拿到数据后，AIP 再发到论坛讨论。
 - **与研究提案的关系**：研究提案从 WE 出发，问 Autonomys 需要什么；AIP 系列是它的落地结果，保留能独立成立的部分，把依赖 WE 的部分隔离在 AIP-5。研究提案的出发点不代表本系列押注 WE。

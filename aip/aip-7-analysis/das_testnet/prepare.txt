@@ -1,0 +1,2 @@
+segment 0: built in 41.4 s (one core); FK20 proof sets of 256 rows in 897 s on 4 threads (14.01 s per row per thread, 1.00 core-hours per segment)
+segment 1: built in 41.9 s (one core); FK20 proof sets of 256 rows in 515 s on 4 threads (8.04 s per row per thread, 0.57 core-hours per segment)

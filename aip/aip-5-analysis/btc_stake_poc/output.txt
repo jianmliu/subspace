@@ -1,0 +1,17 @@
+libbitcoinconsensus version 2
+stake output: OP_PUSHNUM_1 OP_PUSHBYTES_32 fafc406bdedf00301f16f46e2cc09a9432d01e2d67a04f5f81dbcfe7379b0f6e (100000000 sats), P_slash = MuSig2 of 3 parties
+registration: operator signed tx_slash; 3 partial signatures verified and encrypted (WE mocked)
+PASS tx_slash with operator signature and aggregated P_slash signature: valid
+     tx_slash: 174 vbytes, 696 weight units
+PASS aggregation from 2 of 3 partial signatures: rejected (failed to verify signature: signature is invalid)
+PASS slashing leaf with the operator signing for P_slash: rejected (ERR_SCRIPT)
+PASS tx_slash with the burn output redirected to the operator: rejected (ERR_SCRIPT)
+PASS tx_slash with a fee taken from the burn output: rejected (ERR_SCRIPT)
+PASS CPFP child, anchor input (P2A, empty witness): valid
+PASS CPFP child, fee input (key path): valid
+     child: 153 vbytes; package 327 vbytes pays 6,000 sats (18.3 sat/vB)
+PASS timelock leaf with nLockTime 1010000 (T_end = 1010000): valid
+PASS timelock leaf with nLockTime 1009999 (T_end = 1010000): rejected (ERR_SCRIPT)
+PASS key-path spend of the stake output: rejected (ERR_SCRIPT)
+
+ALL CHECKS PASSED

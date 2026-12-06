@@ -1,0 +1,35 @@
+[package]
+name = "sp-data-domain"
+version = "0.1.0"
+authors = ["Jianming Liu"]
+edition.workspace = true
+license = "0BSD"
+description = "PoC-5 for AIP-4: retrieval challenges by KZG witness encryption, disputes, and publish challenges on Subspace records"
+publish = false
+include = [
+    "/src",
+    "/Cargo.toml",
+]
+
+[dependencies]
+blake3.workspace = true
+blst.workspace = true
+kzg.workspace = true
+rust-kzg-blst.workspace = true
+subspace-kzg.workspace = true
+
+[dev-dependencies]
+hex = { workspace = true, features = ["std"] }
+rand = { workspace = true, features = ["std", "thread_rng"] }
+
+[features]
+default = ["std"]
+std = [
+    "blake3/std",
+    "kzg/std",
+    "rust-kzg-blst/std",
+    "subspace-kzg/std",
+]
+
+[lints]
+workspace = true
