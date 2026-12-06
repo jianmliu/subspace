@@ -346,7 +346,7 @@ impl TestDataNetwork {
         Some(DataSlotWitness {
             version,
             live_set_len: live.len(),
-            live_set_proof: live.proof(live_index).try_into().unwrap(),
+            live_set_proof: live.proof(live_index),
             data_segment: segment,
         })
     }

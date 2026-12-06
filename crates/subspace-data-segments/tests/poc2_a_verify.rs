@@ -12,9 +12,7 @@ use subspace_core_primitives::pieces::{PieceOffset, Record, RecordCommitment};
 use subspace_core_primitives::pos::PosSeed;
 use subspace_core_primitives::pot::PotOutput;
 use subspace_core_primitives::sectors::{EMPTY_DATA_SLOT_VERSION, SectorId};
-use subspace_core_primitives::segments::{
-    DataSegmentIndex, HistorySize, SegmentCommitment,
-};
+use subspace_core_primitives::segments::{DataSegmentIndex, HistorySize, SegmentCommitment};
 use subspace_core_primitives::solutions::{ChunkWitness, DataSlotWitness, Solution};
 use subspace_core_primitives::{PublicKey, ScalarBytes};
 use subspace_data_segments::builder::{
@@ -97,7 +95,11 @@ fn fixture() -> Fixture {
     // Live list of version `VERSION`: segment 4 at index 1 of three
     let live = LiveSet::new(
         VERSION,
-        vec![DataSegmentIndex(9), DataSegmentIndex(4), DataSegmentIndex(2)],
+        vec![
+            DataSegmentIndex(9),
+            DataSegmentIndex(4),
+            DataSegmentIndex(2),
+        ],
     );
     assert_eq!(live.root(), live_set_root(&live.segments));
 
@@ -168,7 +170,7 @@ fn fixture() -> Fixture {
     let witness = DataSlotWitness {
         version: VERSION,
         live_set_len: live.len(),
-        live_set_proof: live.proof(target.live_index).try_into().unwrap(),
+        live_set_proof: live.proof(target.live_index),
         data_segment: DataSegmentIndex(4),
     };
     let solution = Solution {
@@ -314,7 +316,10 @@ fn data_slot_solution_full_verification() {
     // Version root unknown
     let mut p = ok.clone();
     p.live_set_root = None;
-    assert_eq!(f.verify(&kzg, p), Err(Error::UnknownLiveSetVersion(VERSION)));
+    assert_eq!(
+        f.verify(&kzg, p),
+        Err(Error::UnknownLiveSetVersion(VERSION))
+    );
     // Root of another live list
     let mut p = ok.clone();
     p.live_set_root = Some(live_set_root(&[DataSegmentIndex(4)]));
@@ -372,7 +377,10 @@ fn data_slot_solution_full_verification() {
     ] {
         let mut p = ok.clone();
         p.data_segment_state = Some((p.data_segment_state.unwrap().0, status));
-        assert_eq!(f.verify(&kzg, p), Err(Error::DataSegmentNotCounting(status)));
+        assert_eq!(
+            f.verify(&kzg, p),
+            Err(Error::DataSegmentNotCounting(status))
+        );
     }
     // Record commitment not in the segment's commitment at the derived position
     let mut p = ok.clone();

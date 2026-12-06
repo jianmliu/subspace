@@ -132,7 +132,7 @@ fn replace_data_slots_then_read_prove_verify() {
     let witness = DataSlotWitness {
         version: 1,
         live_set_len: 1,
-        live_set_proof: live.proof(0).try_into().unwrap(),
+        live_set_proof: live.proof(0),
         data_segment: DataSegmentIndex(0),
     };
     let (mut history_ok, mut data_ok) = (0, 0);

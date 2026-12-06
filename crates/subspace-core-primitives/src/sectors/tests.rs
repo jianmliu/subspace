@@ -14,8 +14,7 @@ fn sector_id(byte: u8) -> SectorId {
 }
 
 fn commitment(byte: u8) -> RecordCommitment {
-    RecordCommitment::try_from(&[byte; RecordCommitment::SIZE][..])
-        .expect("Correct length; qed")
+    RecordCommitment::try_from(&[byte; RecordCommitment::SIZE][..]).expect("Correct length; qed")
 }
 
 /// PoC-2: the data-slot seed is the hash of the fields concatenated in the order AIP-3 Section 6

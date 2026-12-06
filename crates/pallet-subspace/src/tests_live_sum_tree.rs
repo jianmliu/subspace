@@ -16,7 +16,8 @@ use sp_runtime::StateVersion;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 use subspace_core_primitives::data_slots::{
-    LIVE_SET_GROUP, LIVE_SET_LEAF_BITS, LiveSetTree, LiveSetWord, live_set_commitment, verify_live_set_membership,
+    LIVE_SET_GROUP, LIVE_SET_LEAF_BITS, LiveSetTree, LiveSetWord, live_set_commitment,
+    verify_live_set_membership,
 };
 use subspace_core_primitives::segments::DataSegmentIndex;
 
@@ -49,7 +50,11 @@ impl Rng {
 /// Keys of every item of `tree`, read from storage.
 fn reachable(tree: &LiveTreeRoot, out: &mut BTreeSet<LiveTreeItemKey>) {
     fn walk(band: u8, birth: u32, first_leaf: u64, out: &mut BTreeSet<LiveTreeItemKey>) {
-        let key = LiveTreeItemKey { birth, band, first_leaf };
+        let key = LiveTreeItemKey {
+            birth,
+            band,
+            first_leaf,
+        };
         out.insert(key);
         if band == 0 {
             assert!(LiveTreeLeafItems::<Test>::contains_key(key));
@@ -59,7 +64,12 @@ fn reachable(tree: &LiveTreeRoot, out: &mut BTreeSet<LiveTreeItemKey>) {
         let span = (LIVE_SET_GROUP as u64).pow(u32::from(band));
         for slot in 0..LIVE_SET_GROUP {
             if !item.entries[slot].is_empty() {
-                walk(band - 1, item.births[slot], first_leaf + slot as u64 * span, out);
+                walk(
+                    band - 1,
+                    item.births[slot],
+                    first_leaf + slot as u64 * span,
+                    out,
+                );
             }
         }
     }
@@ -97,7 +107,11 @@ fn storage_tree_matches_core_tree() {
                     for _ in 0..(space.min(400) / 6 + 1) {
                         let segment = rng.next() % space;
                         // Late rounds mostly clear, to exercise shrinking
-                        let set = if round >= 4 { rng.next().is_multiple_of(5) } else { !rng.next().is_multiple_of(4) };
+                        let set = if round >= 4 {
+                            rng.next().is_multiple_of(5)
+                        } else {
+                            !rng.next().is_multiple_of(4)
+                        };
                         changes.push((DataSegmentIndex(segment), set));
                         if set {
                             live.insert(segment);
@@ -109,13 +123,21 @@ fn storage_tree_matches_core_tree() {
                     // The declared worst case covers what was done
                     let bound = UpdateStats::apply_bound(stats.leaves);
                     assert!(stats.reads <= bound.reads, "{stats:?} {bound:?}");
-                    assert!(stats.writes + stats.deletes <= bound.writes + bound.deletes, "{stats:?} {bound:?}");
+                    assert!(
+                        stats.writes + stats.deletes <= bound.writes + bound.deletes,
+                        "{stats:?} {bound:?}"
+                    );
                 }
-                let list: Vec<DataSegmentIndex> = live.iter().copied().map(DataSegmentIndex).collect();
+                let list: Vec<DataSegmentIndex> =
+                    live.iter().copied().map(DataSegmentIndex).collect();
                 let tree = LiveSetTree::new(&list);
                 let working = LiveWorkingTree::<Test>::get();
                 let commitment = live_set_commitment(working.bands, &working.node);
-                assert_eq!((working.bands, working.node), (tree.bands(), tree.root_node()), "space {space} round {round}");
+                assert_eq!(
+                    (working.bands, working.node),
+                    (tree.bands(), tree.root_node()),
+                    "space {space} round {round}"
+                );
                 assert_eq!(commitment, tree.root());
                 assert_eq!(members::<Test>(&working), list);
                 for _ in 0..20 {
@@ -126,7 +148,13 @@ fn storage_tree_matches_core_tree() {
                     let (segment, proof) = membership::<Test>(&working, index).unwrap();
                     assert_eq!(segment, list[index as usize]);
                     assert_eq!(Some(proof.clone()), tree.proof(index));
-                    assert!(verify_live_set_membership(&commitment, list.len() as u64, index, segment, &proof));
+                    assert!(verify_live_set_membership(
+                        &commitment,
+                        list.len() as u64,
+                        index,
+                        segment,
+                        &proof
+                    ));
                 }
                 assert_eq!(membership::<Test>(&working, list.len() as u64), None);
                 sealed.push((seal(), list));
@@ -162,14 +190,19 @@ fn storage_tree_matches_core_tree() {
 #[test]
 fn clearing_everything_leaves_the_empty_tree() {
     TestExternalities::new_empty().execute_with(|| {
-        let set: Vec<(DataSegmentIndex, bool)> = (0..40).map(|i| (DataSegmentIndex(i * 1_000), true)).collect();
+        let set: Vec<(DataSegmentIndex, bool)> = (0..40)
+            .map(|i| (DataSegmentIndex(i * 1_000), true))
+            .collect();
         apply_segment_changes::<Test>(&set);
         assert_eq!(LiveWorkingTree::<Test>::get().node.count, 40);
         let clear: Vec<(DataSegmentIndex, bool)> = set.iter().map(|(s, _)| (*s, false)).collect();
         apply_segment_changes::<Test>(&clear);
         let tree = LiveWorkingTree::<Test>::get();
         assert_eq!(tree, LiveTreeRoot::default());
-        assert_eq!(live_set_commitment(tree.bands, &tree.node), LiveSetTree::new(&[]).root());
+        assert_eq!(
+            live_set_commitment(tree.bands, &tree.node),
+            LiveSetTree::new(&[]).root()
+        );
         // In one version, nothing was sealed, so nothing is left
         assert!(stored().is_empty());
     });
@@ -177,8 +210,10 @@ fn clearing_everything_leaves_the_empty_tree() {
 
 /// Replace whole leaf words, as the measurement does.
 fn apply_words(updates: &[(u64, Word)]) -> UpdateStats {
-    let changes: BTreeMap<u64, LeafChange> =
-        updates.iter().map(|(leaf, word)| (*leaf, LeafChange::Word(*word))).collect();
+    let changes: BTreeMap<u64, LeafChange> = updates
+        .iter()
+        .map(|(leaf, word)| (*leaf, LeafChange::Word(*word)))
+        .collect();
     apply_leaf_changes::<Test>(changes)
 }
 
@@ -199,8 +234,16 @@ fn mean(samples: &[Sample], f: impl Fn(&Sample) -> f64) -> f64 {
 /// One block, then the state root and the commit to the backend. The block applies `updates`
 /// leaf changes, first sealing a version if `seal`; or, with `updates` 0, prunes up to
 /// `LIVE_SET_ITEM_DELETIONS_PER_BLOCK` retired items of every version sealed so far.
-fn block(ext: &mut TestExternalities, rng: &mut Rng, leaves: u64, updates: usize, seal_first: bool) -> Sample {
-    let changes: Vec<(u64, Word)> = (0..updates).map(|_| (rng.next() % leaves, rng.word(64))).collect();
+fn block(
+    ext: &mut TestExternalities,
+    rng: &mut Rng,
+    leaves: u64,
+    updates: usize,
+    seal_first: bool,
+) -> Sample {
+    let changes: Vec<(u64, Word)> = (0..updates)
+        .map(|_| (rng.next() % leaves, rng.word(64)))
+        .collect();
     let (apply_us, stats) = ext.execute_with(|| {
         if seal_first {
             seal();
@@ -208,7 +251,10 @@ fn block(ext: &mut TestExternalities, rng: &mut Rng, leaves: u64, updates: usize
         let t = Instant::now();
         let stats = if updates == 0 {
             let kept_from = CurrentLiveSetVersion::<Test>::get().unwrap_or(0) + 1;
-            prune::<Test>(kept_from, crate::live_sum_tree::LIVE_SET_ITEM_DELETIONS_PER_BLOCK)
+            prune::<Test>(
+                kept_from,
+                crate::live_sum_tree::LIVE_SET_ITEM_DELETIONS_PER_BLOCK,
+            )
         } else {
             apply_words(&changes)
         };
@@ -297,7 +343,17 @@ fn live_sum_tree_cost() {
         );
         println!(
             "  {:<12} {:>7} {:>6} {:>6} {:>7} {:>9} {:>9} {:>9} {:>9} {:>11} {:>7}",
-            "block", "updates", "reads", "writes", "deletes", "apply ms", "root ms", "commit ms", "total ms", "weight ms", "% block"
+            "block",
+            "updates",
+            "reads",
+            "writes",
+            "deletes",
+            "apply ms",
+            "root ms",
+            "commit ms",
+            "total ms",
+            "weight ms",
+            "% block"
         );
         let mut row = |kind: &str, updates: usize, seal_first: bool| {
             let samples: Vec<Sample> = (0..BLOCKS)
@@ -305,7 +361,9 @@ fn live_sum_tree_cost() {
                 .collect();
             let total = mean(&samples, |s| s.apply_us + s.root_us + s.commit_us);
             // A deletion costs as much as a write
-            let weight = mean(&samples, |s| s.reads * READ_US + (s.writes + s.deletes) * WRITE_US);
+            let weight = mean(&samples, |s| {
+                s.reads * READ_US + (s.writes + s.deletes) * WRITE_US
+            });
             println!(
                 "  {:<12} {:>7.0} {:>6.0} {:>6.0} {:>7.0} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>11.1} {:>6.1}%",
                 kind,
@@ -332,11 +390,12 @@ fn live_sum_tree_cost() {
         // Then delete what only the sealed versions held
         row("prune", 0, false);
         drop(row);
-        let (retired, items) = ext.execute_with(|| {
-            (LiveTreeRetired::<Test>::iter_keys().count(), stored().len())
-        });
+        let (retired, items) =
+            ext.execute_with(|| (LiveTreeRetired::<Test>::iter_keys().count(), stored().len()));
         println!("  left: {retired} retired, {items} items stored");
-        let runs: Vec<(f64, f64)> = (0..BLOCKS).map(|_| plain_writes(&mut ext, &mut rng, 1_000)).collect();
+        let runs: Vec<(f64, f64)> = (0..BLOCKS)
+            .map(|_| plain_writes(&mut ext, &mut rng, 1_000))
+            .collect();
         let root = runs.iter().map(|r| r.0).sum::<f64>() / runs.len() as f64;
         let commit = runs.iter().map(|r| r.1).sum::<f64>() / runs.len() as f64;
         println!(
@@ -361,8 +420,9 @@ fn queued_changes_respect_the_leaf_budget() {
     use crate::pallet::LiveSetChanges;
     TestExternalities::new_empty().execute_with(|| {
         // 600 segments in 600 distinct leaves, then segment 0 cleared again
-        let mut queue: Vec<(DataSegmentIndex, bool)> =
-            (0..600).map(|i| (DataSegmentIndex(i * LIVE_SET_LEAF_BITS), true)).collect();
+        let mut queue: Vec<(DataSegmentIndex, bool)> = (0..600)
+            .map(|i| (DataSegmentIndex(i * LIVE_SET_LEAF_BITS), true))
+            .collect();
         queue.push((DataSegmentIndex(0), false));
         put_queue(queue);
 
@@ -370,14 +430,19 @@ fn queued_changes_respect_the_leaf_budget() {
         assert_eq!(LiveWorkingTree::<Test>::get().node.count, 512);
         assert_eq!(LiveSetChanges::<Test>::get().len(), 89);
         assert!(weight.ref_time() > 0);
-        assert!(weight.all_lte(crate::Pallet::<Test>::process_live_set_changes_weight_bound(512, 512)));
+        assert!(
+            weight.all_lte(crate::Pallet::<Test>::process_live_set_changes_weight_bound(512, 512))
+        );
 
         // The next call reaches the clear of segment 0, in a leaf already touched before
         crate::Pallet::<Test>::process_live_set_changes(512, u32::MAX);
         assert!(LiveSetChanges::<Test>::get().is_empty());
         let tree = LiveWorkingTree::<Test>::get();
         assert_eq!(tree.node.count, 599);
-        assert_eq!(members::<Test>(&tree).first(), Some(&DataSegmentIndex(LIVE_SET_LEAF_BITS)));
+        assert_eq!(
+            members::<Test>(&tree).first(),
+            Some(&DataSegmentIndex(LIVE_SET_LEAF_BITS))
+        );
 
         // 100 changes in one leaf: the entry budget applies, not the leaf budget
         put_queue((0..100).map(|i| (DataSegmentIndex(i), true)).collect());
@@ -397,17 +462,28 @@ fn live_set_change_queue_is_bounded() {
     use subspace_core_primitives::segments::SegmentCommitment;
     TestExternalities::new_empty().execute_with(|| {
         let segments: Vec<DataSegmentIndex> = (0..4)
-            .map(|_| crate::Pallet::<Test>::do_register_data_segment(SegmentCommitment::default(), None))
+            .map(|_| {
+                crate::Pallet::<Test>::do_register_data_segment(SegmentCommitment::default(), None)
+            })
             .collect();
         // Room for one more change
         let filler = DataSegmentIndex(1_000_000);
-        put_queue(vec![(filler, true); MAX_QUEUED_LIVE_SET_CHANGES as usize - 1]);
-        assert!(crate::Pallet::<Test>::do_set_data_segment_status(segments[0], DataSegmentStatus::Live).is_ok());
+        put_queue(vec![
+            (filler, true);
+            MAX_QUEUED_LIVE_SET_CHANGES as usize - 1
+        ]);
+        assert!(
+            crate::Pallet::<Test>::do_set_data_segment_status(segments[0], DataSegmentStatus::Live)
+                .is_ok()
+        );
         assert_eq!(
             crate::Pallet::<Test>::do_set_data_segment_status(segments[1], DataSegmentStatus::Live),
             Err(Error::<Test>::LiveSetChangesFull.into())
         );
-        assert_eq!(DataSegments::<Test>::get(segments[1]).unwrap().status, DataSegmentStatus::Pending);
+        assert_eq!(
+            DataSegments::<Test>::get(segments[1]).unwrap().status,
+            DataSegmentStatus::Pending
+        );
         assert_eq!(CountingDataSegments::<Test>::get(), 1);
 
         // Three segments soft-expired and eligible, room for two: two hard-expire, one waits
@@ -420,13 +496,28 @@ fn live_set_change_queue_is_bounded() {
         for segment in &segments[1..] {
             crate::Pallet::<Test>::queue_hard_expiry(*segment, 0);
         }
-        put_queue(vec![(filler, true); MAX_QUEUED_LIVE_SET_CHANGES as usize - 2]);
+        put_queue(vec![
+            (filler, true);
+            MAX_QUEUED_LIVE_SET_CHANGES as usize - 2
+        ]);
         CountingDataSegments::<Test>::put(1_000_000);
         crate::Pallet::<Test>::process_hard_expiry_queue(1, true);
-        assert_eq!(crate::Pallet::<Test>::hard_expiry_queue(), vec![(segments[3], 0)]);
-        assert_eq!(DataSegments::<Test>::get(segments[2]).unwrap().status, DataSegmentStatus::HardExpired);
-        assert_eq!(DataSegments::<Test>::get(segments[3]).unwrap().status, DataSegmentStatus::SoftExpired);
-        assert_eq!(LiveSetChanges::<Test>::get().len(), MAX_QUEUED_LIVE_SET_CHANGES as usize);
+        assert_eq!(
+            crate::Pallet::<Test>::hard_expiry_queue(),
+            vec![(segments[3], 0)]
+        );
+        assert_eq!(
+            DataSegments::<Test>::get(segments[2]).unwrap().status,
+            DataSegmentStatus::HardExpired
+        );
+        assert_eq!(
+            DataSegments::<Test>::get(segments[3]).unwrap().status,
+            DataSegmentStatus::SoftExpired
+        );
+        assert_eq!(
+            LiveSetChanges::<Test>::get().len(),
+            MAX_QUEUED_LIVE_SET_CHANGES as usize
+        );
     });
 }
 
@@ -439,18 +530,29 @@ fn first_live_version_is_set_when_applied() {
     use subspace_core_primitives::segments::SegmentCommitment;
     TestExternalities::new_empty().execute_with(|| {
         let segments: Vec<DataSegmentIndex> = (0..3)
-            .map(|_| crate::Pallet::<Test>::do_register_data_segment(SegmentCommitment::default(), None))
+            .map(|_| {
+                crate::Pallet::<Test>::do_register_data_segment(SegmentCommitment::default(), None)
+            })
             .collect();
         for segment in &segments {
-            crate::Pallet::<Test>::do_set_data_segment_status(*segment, DataSegmentStatus::Live).unwrap();
+            crate::Pallet::<Test>::do_set_data_segment_status(*segment, DataSegmentStatus::Live)
+                .unwrap();
         }
         // Segment 1 leaves again before the changes are applied
-        crate::Pallet::<Test>::do_set_data_segment_status(segments[1], DataSegmentStatus::Demoted).unwrap();
+        crate::Pallet::<Test>::do_set_data_segment_status(segments[1], DataSegmentStatus::Demoted)
+            .unwrap();
         CurrentLiveSetVersion::<Test>::put(4);
         crate::Pallet::<Test>::process_live_set_changes(512, 512);
-        let first = |i: usize| DataSegments::<Test>::get(segments[i]).unwrap().first_live_version;
+        let first = |i: usize| {
+            DataSegments::<Test>::get(segments[i])
+                .unwrap()
+                .first_live_version
+        };
         assert_eq!((first(0), first(1), first(2)), (Some(5), None, Some(5)));
-        assert_eq!(members::<Test>(&LiveWorkingTree::<Test>::get()), vec![segments[0], segments[2]]);
+        assert_eq!(
+            members::<Test>(&LiveWorkingTree::<Test>::get()),
+            vec![segments[0], segments[2]]
+        );
     });
 }
 
@@ -469,10 +571,17 @@ fn seal_weight_is_bounded() {
     TestExternalities::new_empty().execute_with(|| {
         let declared = crate::data_segments::advance_live_set_version_weight_bound::<Test>();
         // 300 leaves queued: the seal applies its budget, the rest waits
-        put_queue((0..300).map(|i| (DataSegmentIndex(i * 977 * LIVE_SET_LEAF_BITS), true)).collect());
+        put_queue(
+            (0..300)
+                .map(|i| (DataSegmentIndex(i * 977 * LIVE_SET_LEAF_BITS), true))
+                .collect(),
+        );
         let (version, actual) = crate::Pallet::<Test>::do_advance_live_set_version().unwrap();
         assert_eq!(version, 1);
-        assert!(actual.ref_time() > 0 && actual.all_lte(declared), "{actual:?} {declared:?}");
+        assert!(
+            actual.ref_time() > 0 && actual.all_lte(declared),
+            "{actual:?} {declared:?}"
+        );
         assert_eq!(
             crate::pallet::LiveSetVersions::<Test>::get(1).unwrap().len,
             u64::from(LIVE_SET_LEAF_UPDATES_PER_SEAL)
@@ -495,8 +604,11 @@ fn version_memberships_verify_after_later_changes() {
         put_queue(segments.clone());
         crate::Pallet::<Test>::do_advance_live_set_version().unwrap();
         // Version 2 drops half of them
-        let drops: Vec<(DataSegmentIndex, bool)> =
-            segments.iter().step_by(2).map(|(s, _)| (*s, false)).collect();
+        let drops: Vec<(DataSegmentIndex, bool)> = segments
+            .iter()
+            .step_by(2)
+            .map(|(s, _)| (*s, false))
+            .collect();
         put_queue(drops);
         crate::Pallet::<Test>::do_advance_live_set_version().unwrap();
 
@@ -508,7 +620,13 @@ fn version_memberships_verify_after_later_changes() {
             assert!(found[len as usize].is_none());
             for (index, entry) in found.iter().take(len as usize).enumerate() {
                 let (segment, proof) = entry.clone().unwrap();
-                assert!(verify_live_set_membership(&info.root, len, index as u64, segment, &proof));
+                assert!(verify_live_set_membership(
+                    &info.root,
+                    len,
+                    index as u64,
+                    segment,
+                    &proof
+                ));
             }
         }
         assert_eq!(crate::Pallet::<Test>::live_set_memberships(3, &[0]), None);
@@ -528,10 +646,17 @@ fn versions_before_the_window_are_pruned() {
             System::<Test>::set_block_number(u64::from(version));
             let changes: Vec<(DataSegmentIndex, bool)> = (0..40u64)
                 .map(|i| (DataSegmentIndex(i * 300 + u64::from(version)), true))
-                .chain((0..10u64).map(|i| (DataSegmentIndex(i * 300 + u64::from(version) - 1), false)))
+                .chain(
+                    (0..10u64).map(|i| (DataSegmentIndex(i * 300 + u64::from(version) - 1), false)),
+                )
                 .collect();
             put_queue(changes);
-            assert_eq!(crate::Pallet::<Test>::do_advance_live_set_version().ok().map(|(v, _)| v), Some(version));
+            assert_eq!(
+                crate::Pallet::<Test>::do_advance_live_set_version()
+                    .ok()
+                    .map(|(v, _)| v),
+                Some(version)
+            );
             crate::Pallet::<Test>::prune_live_set_trees(u32::MAX);
         }
         // At block 6 version 3 is active, so versions 2 and later are kept
@@ -544,10 +669,13 @@ fn versions_before_the_window_are_pruned() {
         for version in 2..=6u32 {
             let info = LiveSetVersions::<Test>::get(version).unwrap();
             reachable(&info.tree, &mut kept);
-            let found = crate::Pallet::<Test>::live_set_memberships(version, &[0, info.len - 1]).unwrap();
+            let found =
+                crate::Pallet::<Test>::live_set_memberships(version, &[0, info.len - 1]).unwrap();
             for (index, entry) in [0, info.len - 1].into_iter().zip(found) {
                 let (segment, proof) = entry.unwrap();
-                assert!(verify_live_set_membership(&info.root, info.len, index, segment, &proof));
+                assert!(verify_live_set_membership(
+                    &info.root, info.len, index, segment, &proof
+                ));
             }
         }
         reachable(&LiveWorkingTree::<Test>::get(), &mut kept);
@@ -562,10 +690,18 @@ fn versions_before_the_window_are_pruned() {
         assert_eq!(crate::Pallet::<Test>::live_set_tree_kept_from(), 5);
         let mut kept = BTreeSet::new();
         for version in 5..=6u32 {
-            reachable(&LiveSetVersions::<Test>::get(version).unwrap().tree, &mut kept);
+            reachable(
+                &LiveSetVersions::<Test>::get(version).unwrap().tree,
+                &mut kept,
+            );
         }
         reachable(&LiveWorkingTree::<Test>::get(), &mut kept);
         assert_eq!(stored(), kept);
-        assert_eq!(LiveTreeRetired::<Test>::iter_keys().filter(|(v, _)| *v < 5).count(), 0);
+        assert_eq!(
+            LiveTreeRetired::<Test>::iter_keys()
+                .filter(|(v, _)| *v < 5)
+                .count(),
+            0
+        );
     });
 }

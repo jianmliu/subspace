@@ -374,7 +374,10 @@ pub struct Solution<RewardAddress> {
     /// Proof of space for piece offset
     pub proof_of_space: PosProof,
     /// PoC-2: present if and only if the solution comes from a data slot (AIP-3 Section 7)
-    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
     pub data_slot: Option<DataSlotWitness>,
 }
 

@@ -360,8 +360,8 @@ mod fixture_generation {
     use sp_consensus_subspace::{Ticket, Vote};
     use sp_runtime::AccountId32;
     use sp_runtime::testing::H256;
-    use subspace_core_primitives::{REWARD_SIGNING_CONTEXT, TICKET_SIGNING_CONTEXT};
     use subspace_core_primitives::solutions::{DataSlotWitness, Solution};
+    use subspace_core_primitives::{REWARD_SIGNING_CONTEXT, TICKET_SIGNING_CONTEXT};
 
     fn sign(keypair: &Keypair, context: &[u8], hash: &[u8]) -> RewardSignature {
         RewardSignature::from(

@@ -21,10 +21,9 @@ mod benchmarks {
         BlobTickets, Blobs, CumulativeTicketRate, CurrentBlockAuthorInfo, CurrentBlockVoters,
         DataSegments, LiveSetChanges, LiveSetVersions, LiveTreeLeafItems, LiveTreePruneCursor,
         LiveTreeRetired, PlottingRateEra, PlottingRatePendingVotes, SegmentTicketPositions,
-        SegmentTickets, TicketEras,
-        TicketIds, TicketIdsPrunedTo, TicketPromotionBounds, TicketPromotions,
-        TicketRateAtActivation, TicketSlots, TicketTestQueue, TicketTestQueueBounds,
-        TicketWeightTotal,
+        SegmentTickets, TicketEras, TicketIds, TicketIdsPrunedTo, TicketPromotionBounds,
+        TicketPromotions, TicketRateAtActivation, TicketSlots, TicketTestQueue,
+        TicketTestQueueBounds, TicketWeightTotal,
     };
     use crate::poisson::{self, ONE, fraction_q64};
     use crate::tickets::{BlobTicketState, FENWICK_SIZE, TicketEraInfo, TicketSlotInfo};

@@ -869,15 +869,26 @@ fn poc2_work_is_weighed() {
         let busy = go_to_block(&keypair, 3, 3, 1);
         assert!(pallet::LiveSetChanges::<Test>::get().is_empty());
         let idle = go_to_block(&keypair, 4, 4, 1);
-        assert!(idle.ref_time() > 0 && busy.ref_time() > idle.ref_time(), "{busy:?} {idle:?}");
+        assert!(
+            idle.ref_time() > 0 && busy.ref_time() > idle.ref_time(),
+            "{busy:?} {idle:?}"
+        );
 
         // Sealing: declared worst case, refunded to the work done
         let call = crate::Call::<Test>::advance_live_set_version {};
         let declared = call.get_dispatch_info().call_weight;
         let post = Subspace::advance_live_set_version(RuntimeOrigin::root()).unwrap();
         let actual = post.actual_weight.unwrap();
-        assert!(actual.ref_time() > 0 && actual.all_lte(declared), "{actual:?} {declared:?}");
-        assert_eq!(DataSegments::<Test>::get(blob[0]).unwrap().first_live_version, Some(1));
+        assert!(
+            actual.ref_time() > 0 && actual.all_lte(declared),
+            "{actual:?} {declared:?}"
+        );
+        assert_eq!(
+            DataSegments::<Test>::get(blob[0])
+                .unwrap()
+                .first_live_version,
+            Some(1)
+        );
 
         // Counting a data-slot solution (Fenwick update and ticket count) is charged a bound
         let witness = DataSlotWitness {

@@ -13,19 +13,23 @@
 
 use crate::pallet::{
     Blobs, Config, CountingDataSegments, CurrentLiveSetVersion, DataSegments, Error, Event,
-    HardExpiryAllowance, HardExpiryQueue, HardExpiryQueueBounds, HistorySlots, LiveSetChanges, LiveSetVersions, LiveTreeKeptFrom,
-    LiveWorkingTree, NextDataSegmentIndex, Pallet, SoftExpiryAt, SoftExpiryCount,
-    SoftExpiryCursor,
+    HardExpiryAllowance, HardExpiryQueue, HardExpiryQueueBounds, HistorySlots, LiveSetChanges,
+    LiveSetVersions, LiveTreeKeptFrom, LiveWorkingTree, NextDataSegmentIndex, Pallet, SoftExpiryAt,
+    SoftExpiryCount, SoftExpiryCursor,
 };
 // PoC-2: the soft release in progress and the ticket state it deletes
+use crate::live_sum_tree::{
+    LIVE_SET_CHANGES_PER_BLOCK, LIVE_SET_LEAF_UPDATES_PER_SEAL, LIVE_SET_MIN_CHANGES_PER_BLOCK,
+    LIVE_SET_MIN_ITEM_DELETIONS_PER_BLOCK, LiveTreeRoot, MAX_QUEUED_LIVE_SET_CHANGES,
+};
 use crate::pallet::{BlobTickets, SegmentTicketPositions, SegmentTickets, SoftReleaseInProgress};
+use crate::weights::WeightInfo as _;
 #[cfg(not(feature = "std"))]
 use alloc::{vec, vec::Vec};
 use frame_support::dispatch::DispatchResult;
-use frame_support::ensure;
 use frame_support::traits::Get;
-use frame_support::BoundedVec;
 use frame_support::weights::Weight;
+use frame_support::{BoundedVec, ensure};
 use frame_system::pallet_prelude::BlockNumberFor;
 use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
@@ -33,21 +37,12 @@ use sp_runtime::{Perbill, SaturatedConversion, Saturating};
 use subspace_core_primitives::data_slots::{
     DataSegmentStatus, LIVE_SET_LEAF_BITS, live_set_commitment,
 };
-use crate::weights::WeightInfo as _;
-use crate::live_sum_tree::{
-    LIVE_SET_CHANGES_PER_BLOCK, LIVE_SET_LEAF_UPDATES_PER_SEAL, LiveTreeRoot,
-    MAX_QUEUED_LIVE_SET_CHANGES,
-};
-use crate::live_sum_tree::{
-    LIVE_SET_MIN_CHANGES_PER_BLOCK, LIVE_SET_MIN_ITEM_DELETIONS_PER_BLOCK,
-};
-use subspace_core_primitives::solutions::LiveSetProof;
 use subspace_core_primitives::hashes::Blake3Hash;
 use subspace_core_primitives::pieces::RecordCommitment;
 use subspace_core_primitives::segments::{
     DataSegmentIndex, RecordedHistorySegment, SegmentCommitment,
 };
-use subspace_core_primitives::solutions::DataSlotWitness;
+use subspace_core_primitives::solutions::{DataSlotWitness, LiveSetProof};
 use subspace_verification::DataSlotPieceCheckParams;
 
 /// What the chain keeps about a data segment.
@@ -224,7 +219,9 @@ impl<T: Config> Pallet<T> {
     /// `i`-th. For farmers and tests; it reads the whole tree, so prefer
     /// [`Self::live_set_membership`]. `None` if the version is unknown or no longer kept.
     pub fn live_set(version: u32) -> Option<Vec<DataSegmentIndex>> {
-        Some(crate::live_sum_tree::members::<T>(&Self::kept_live_tree(version)?))
+        Some(crate::live_sum_tree::members::<T>(&Self::kept_live_tree(
+            version,
+        )?))
     }
 
     /// The `index`-th live segment of a version and its proof, reading one path of its tree.
@@ -258,12 +255,10 @@ impl<T: Config> Pallet<T> {
 
     /// Advance the kept window to the active version and delete retired items of versions before
     /// it, at most `max_deletions` (AIP-3 Section 4a).
-    pub(crate) fn prune_live_set_trees(
-        max_deletions: u32,
-    ) -> crate::live_sum_tree::UpdateStats {
+    pub(crate) fn prune_live_set_trees(max_deletions: u32) -> crate::live_sum_tree::UpdateStats {
         if let Some(active) = Self::active_live_set_version() {
-            let target = active
-                .saturating_sub(crate::live_sum_tree::LIVE_SET_TREE_VERSIONS_BEFORE_ACTIVE);
+            let target =
+                active.saturating_sub(crate::live_sum_tree::LIVE_SET_TREE_VERSIONS_BEFORE_ACTIVE);
             LiveTreeKeptFrom::<T>::mutate(|kept_from| *kept_from = (*kept_from).max(target));
         }
         crate::live_sum_tree::prune::<T>(LiveTreeKeptFrom::<T>::get(), max_deletions)

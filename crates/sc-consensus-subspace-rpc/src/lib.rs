@@ -8,6 +8,7 @@ use jsonrpsee::core::async_trait;
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::{ErrorObject, ErrorObjectOwned};
 use jsonrpsee::{Extensions, PendingSubscriptionSink};
+use parity_scale_codec::Decode;
 use parking_lot::Mutex;
 use sc_client_api::{AuxStore, BlockBackend};
 use sc_consensus_subspace::archiver::{
@@ -21,14 +22,13 @@ use sc_consensus_subspace::slot_worker::{
 use sc_rpc::SubscriptionTaskExecutor;
 use sc_rpc::utils::{BoundedVecDeque, PendingSubscription};
 use sc_rpc_api::{UnsafeRpcError, check_if_safe};
+use sc_transaction_pool_api::OffchainTransactionPoolFactory;
 use sc_utils::mpsc::TracingUnboundedSender;
 use schnellru::{ByLength, LruMap};
 use sp_api::{ApiError, ApiExt, ProvideRuntimeApi};
 use sp_blockchain::HeaderBackend;
 use sp_consensus::SyncOracle;
-use sc_transaction_pool_api::OffchainTransactionPoolFactory;
 use sp_consensus_subspace::{ChainConstants, SignedTicket, SubspaceApi, TicketSubmissionError};
-use parity_scale_codec::Decode;
 use sp_core::{Bytes, H256};
 use sp_objects::ObjectsApi;
 use sp_runtime::traits::Block as BlockT;
@@ -53,8 +53,9 @@ use subspace_kzg::Kzg;
 use subspace_networking::libp2p::Multiaddr;
 use subspace_rpc_primitives::{
     DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership,
-    MAX_LIVE_SET_MEMBERSHIPS_PER_REQUEST, MAX_SEGMENT_HEADERS_PER_REQUEST, ObjectMappingResponse, RewardSignatureResponse,
-    RewardSigningInfo, SlotInfo, SolutionResponse, TICKET_REJECTED_ERROR_CODE,
+    MAX_LIVE_SET_MEMBERSHIPS_PER_REQUEST, MAX_SEGMENT_HEADERS_PER_REQUEST, ObjectMappingResponse,
+    RewardSignatureResponse, RewardSigningInfo, SlotInfo, SolutionResponse,
+    TICKET_REJECTED_ERROR_CODE,
 };
 use tracing::{debug, error, warn};
 
@@ -471,7 +472,9 @@ where
             Some(at) => {
                 let mut hash = Block::Hash::default();
                 if hash.as_ref().len() != at.len() {
-                    return Err(Error::StringError("Unsupported block hash size".to_string()));
+                    return Err(Error::StringError(
+                        "Unsupported block hash size".to_string(),
+                    ));
                 }
                 hash.as_mut().copy_from_slice(&at);
                 // A clear client error for an unknown block, rather than a runtime API failure
@@ -1115,11 +1118,7 @@ where
         ))
     }
 
-    fn submit_ticket(
-        &self,
-        ext: &Extensions,
-        signed_ticket: Bytes,
-    ) -> Result<(), Error> {
+    fn submit_ticket(&self, ext: &Extensions, signed_ticket: Bytes) -> Result<(), Error> {
         check_if_safe(ext)?;
         let signed_ticket = SignedTicket::<PublicKey>::decode(&mut signed_ticket.as_ref())
             .map_err(|error| Error::StringError(format!("Invalid ticket encoding: {error}")))?;
@@ -1279,10 +1278,15 @@ mod poc2_tests {
     /// What the runtime returns becomes a membership that verifies against the version's root
     #[test]
     fn live_set_membership_verifies_against_the_root() {
-        let list = (0..5).map(|i| DataSegmentIndex(i * 300)).collect::<Vec<_>>();
+        let list = (0..5)
+            .map(|i| DataSegmentIndex(i * 300))
+            .collect::<Vec<_>>();
         let tree = LiveSetTree::new(&list);
         for live_index in 0..5 {
-            let found = Some((tree.segment(live_index).unwrap(), tree.proof(live_index).unwrap()));
+            let found = Some((
+                tree.segment(live_index).unwrap(),
+                tree.proof(live_index).unwrap(),
+            ));
             let membership = live_set_membership(7, tree.len(), live_index, found).unwrap();
             assert_eq!(membership.version, 7);
             assert_eq!(membership.live_set_len, 5);

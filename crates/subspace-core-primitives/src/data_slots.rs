@@ -468,8 +468,18 @@ mod tests {
     /// PoC-2: proofs of every index verify, and tampered ones do not
     #[test]
     fn live_set_tree_proofs_verify() {
-        for (len, stride) in [(0u64, 7u64), (1, 7), (5, 7), (17, 7), (40, 300), (300, 1), (9, 70_000)] {
-            let list = (0..len).map(|i| DataSegmentIndex(i * stride + 3)).collect::<Vec<_>>();
+        for (len, stride) in [
+            (0u64, 7u64),
+            (1, 7),
+            (5, 7),
+            (17, 7),
+            (40, 300),
+            (300, 1),
+            (9, 70_000),
+        ] {
+            let list = (0..len)
+                .map(|i| DataSegmentIndex(i * stride + 3))
+                .collect::<Vec<_>>();
             let tree = LiveSetTree::new(&list);
             let root = live_set_root(&list);
             assert_eq!(tree.root(), root);
@@ -481,18 +491,44 @@ mod tests {
                     usize::from(tree.bands()) * LIVE_SET_LEVELS_PER_BAND
                 );
                 let segment = list[index as usize];
-                assert!(verify_live_set_membership(&root, len, index, segment, &proof));
+                assert!(verify_live_set_membership(
+                    &root, len, index, segment, &proof
+                ));
                 // Another index, segment or length does not verify
-                assert!(!verify_live_set_membership(&root, len, (index + 1) % len.max(2), segment, &proof) || len == 1);
-                assert!(!verify_live_set_membership(&root, len, index, DataSegmentIndex(segment.0 + 1), &proof));
-                assert!(!verify_live_set_membership(&root, len + 1, index, segment, &proof));
+                assert!(
+                    !verify_live_set_membership(
+                        &root,
+                        len,
+                        (index + 1) % len.max(2),
+                        segment,
+                        &proof
+                    ) || len == 1
+                );
+                assert!(!verify_live_set_membership(
+                    &root,
+                    len,
+                    index,
+                    DataSegmentIndex(segment.0 + 1),
+                    &proof
+                ));
+                assert!(!verify_live_set_membership(
+                    &root,
+                    len + 1,
+                    index,
+                    segment,
+                    &proof
+                ));
                 // A changed count or a dropped level does not verify
                 let mut bad = proof.clone();
                 bad.siblings[0].count += 1;
-                assert!(!verify_live_set_membership(&root, len, index, segment, &bad));
+                assert!(!verify_live_set_membership(
+                    &root, len, index, segment, &bad
+                ));
                 let mut short = proof.clone();
                 short.siblings.pop();
-                assert!(!verify_live_set_membership(&root, len, index, segment, &short));
+                assert!(!verify_live_set_membership(
+                    &root, len, index, segment, &short
+                ));
             }
             assert_eq!(tree.proof(len), None);
         }
@@ -501,17 +537,35 @@ mod tests {
     /// The root does not depend on order or duplicates, and the empty set has the empty root
     #[test]
     fn live_set_roots_are_canonical() {
-        let a = [DataSegmentIndex(9), DataSegmentIndex(1), DataSegmentIndex(4_000)];
-        let b = [DataSegmentIndex(4_000), DataSegmentIndex(1), DataSegmentIndex(9), DataSegmentIndex(1)];
+        let a = [
+            DataSegmentIndex(9),
+            DataSegmentIndex(1),
+            DataSegmentIndex(4_000),
+        ];
+        let b = [
+            DataSegmentIndex(4_000),
+            DataSegmentIndex(1),
+            DataSegmentIndex(9),
+            DataSegmentIndex(1),
+        ];
         assert_eq!(live_set_root(&a), live_set_root(&b));
-        assert_eq!(live_set_root(&[]), live_set_commitment(0, &LiveSetNode::EMPTY));
+        assert_eq!(
+            live_set_root(&[]),
+            live_set_commitment(0, &LiveSetNode::EMPTY)
+        );
         assert_ne!(live_set_root(&a[..2]), live_set_root(&a));
         let s = DataSegmentIndex(7);
         let tree = LiveSetTree::new(&[s]);
         let root = tree.root();
         let proof = tree.proof(0).unwrap();
         assert!(verify_live_set_membership(&root, 1, 0, s, &proof));
-        assert!(!verify_live_set_membership(&root, 1, 0, DataSegmentIndex(8), &proof));
+        assert!(!verify_live_set_membership(
+            &root,
+            1,
+            0,
+            DataSegmentIndex(8),
+            &proof
+        ));
         assert!(!verify_live_set_membership(&root, 2, 0, s, &proof));
     }
 
@@ -540,7 +594,13 @@ mod tests {
         let index = 21;
         let proof = tree.proof(index).unwrap();
         let segment = list[index as usize];
-        assert!(verify_live_set_membership(&tree.root(), tree.len(), index, segment, &proof));
+        assert!(verify_live_set_membership(
+            &tree.root(),
+            tree.len(),
+            index,
+            segment,
+            &proof
+        ));
         (tree.root(), tree.len(), index, segment, proof)
     }
 
@@ -548,7 +608,8 @@ mod tests {
     #[test]
     fn tampered_proofs_do_not_verify() {
         let (root, len, index, segment, proof) = sample();
-        let verify = |proof: &LiveSetProof| verify_live_set_membership(&root, len, index, segment, proof);
+        let verify =
+            |proof: &LiveSetProof| verify_live_set_membership(&root, len, index, segment, proof);
 
         // A flipped bit of the leaf word, the segment's own or any other
         for bit in 0..LIVE_SET_LEAF_BITS {
@@ -632,8 +693,20 @@ mod tests {
         for index in 0..t1.len() {
             let proof = t1.proof(index).unwrap();
             let segment = v1[index as usize];
-            assert!(verify_live_set_membership(&t1.root(), t1.len(), index, segment, &proof));
-            assert!(!verify_live_set_membership(&t2.root(), t2.len(), index, segment, &proof));
+            assert!(verify_live_set_membership(
+                &t1.root(),
+                t1.len(),
+                index,
+                segment,
+                &proof
+            ));
+            assert!(!verify_live_set_membership(
+                &t2.root(),
+                t2.len(),
+                index,
+                segment,
+                &proof
+            ));
         }
     }
 
@@ -652,7 +725,10 @@ mod tests {
             word: [1; 32],
             siblings: vec![LiveSetNode::EMPTY; MAX_LIVE_SET_PROOF_DEPTH],
         };
-        assert_eq!(LiveSetProof::decode(&mut &deepest.encode()[..]).unwrap(), deepest);
+        assert_eq!(
+            LiveSetProof::decode(&mut &deepest.encode()[..]).unwrap(),
+            deepest
+        );
         let too_deep = LiveSetProof {
             word: [1; 32],
             siblings: vec![LiveSetNode::EMPTY; MAX_LIVE_SET_PROOF_DEPTH + 1],

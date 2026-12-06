@@ -607,7 +607,10 @@ impl Node {
         at: Option<H256>,
     ) -> anyhow::Result<u32> {
         Ok(self
-            .storage(&twox64_map_key(SUBSPACE_PALLET, "SegmentTickets", &index), at)
+            .storage(
+                &twox64_map_key(SUBSPACE_PALLET, "SegmentTickets", &index),
+                at,
+            )
             .await?
             .unwrap_or_default())
     }

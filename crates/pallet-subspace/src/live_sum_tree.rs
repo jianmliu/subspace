@@ -22,11 +22,11 @@
 //! Roots and lengths of every version stay in `LiveSetVersions`; only the items of old versions
 //! go. A farmer keeps the proof of a slot from when it filled it: a version's proofs never change.
 
+use crate::Config;
 use crate::pallet::{
     CurrentLiveSetVersion, LiveTreeLeafItems, LiveTreeNodeItems, LiveTreePruneCursor,
     LiveTreeRetired, LiveWorkingTree,
 };
-use crate::Config;
 use frame_support::traits::Get;
 use frame_support::weights::Weight;
 use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
@@ -34,8 +34,8 @@ use scale_info::TypeInfo;
 use sp_std::collections::btree_map::BTreeMap;
 use sp_std::vec::Vec;
 use subspace_core_primitives::data_slots::{
-    LIVE_SET_GROUP, LIVE_SET_LEAF_BITS, LiveSetNode, MAX_LIVE_SET_BANDS, LiveSetWord, live_set_bands,
-    live_set_item_siblings, live_set_reduce, live_set_word_bit, live_set_word_node,
+    LIVE_SET_GROUP, LIVE_SET_LEAF_BITS, LiveSetNode, LiveSetWord, MAX_LIVE_SET_BANDS,
+    live_set_bands, live_set_item_siblings, live_set_reduce, live_set_word_bit, live_set_word_node,
     set_live_set_word_bit,
 };
 use subspace_core_primitives::segments::DataSegmentIndex;
@@ -106,7 +106,9 @@ pub struct LiveTreeItemKey {
 }
 
 /// An item of band 1 or higher: 16 nodes and the births of their items.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
+)]
 pub struct LiveTreeNodeItem {
     /// Entries
     pub entries: [LiveSetNode; LIVE_SET_GROUP],
@@ -123,7 +125,16 @@ impl LiveTreeNodeItem {
 
 /// A tree: its bands, root node, and the birth of its root item.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Encode,
+    Decode,
+    DecodeWithMemTracking,
+    TypeInfo,
+    MaxEncodedLen,
 )]
 pub struct LiveTreeRoot {
     /// Bands; 0 for the empty tree
@@ -310,9 +321,15 @@ fn update<T: Config>(
         }
         let entries = core::array::from_fn(|i| live_set_word_node(&words[i]));
         let new = live_set_reduce(&entries);
-        return replace::<T>(0, first_leaf, (node, birth), new, generation, stats, |key| {
-            LiveTreeLeafItems::<T>::insert(key, words)
-        });
+        return replace::<T>(
+            0,
+            first_leaf,
+            (node, birth),
+            new,
+            generation,
+            stats,
+            |key| LiveTreeLeafItems::<T>::insert(key, words),
+        );
     }
     let mut item = node_item::<T>(&node, key(birth, band, first_leaf), stats);
     let span = leaves_per_entry(band);
@@ -334,9 +351,15 @@ fn update<T: Config>(
         start = end;
     }
     let new = live_set_reduce(&item.entries);
-    replace::<T>(band, first_leaf, (node, birth), new, generation, stats, |key| {
-        LiveTreeNodeItems::<T>::insert(key, item)
-    })
+    replace::<T>(
+        band,
+        first_leaf,
+        (node, birth),
+        new,
+        generation,
+        stats,
+        |key| LiveTreeNodeItems::<T>::insert(key, item),
+    )
 }
 
 /// Apply leaf changes to the working tree, growing or shrinking it to its minimal height.

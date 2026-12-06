@@ -60,13 +60,14 @@
 //! slot hits for `Plotted`: the block's own solution only if the author's reward was not revoked,
 //! and each vote once per solution only if the voter's reward was not revoked.
 
-#[cfg(not(feature = "std"))]
-use alloc::vec::Vec;
 use crate::pallet::{
     CurrentBlockAuthorInfo, CurrentBlockVoters, PlottingRateEra, PlottingRatePendingVotes,
     PlottingRateWindow as PlottingRateWindowStorage, SolutionRanges,
 };
+use crate::weights::WeightInfo as _;
 use crate::{Config, Pallet};
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
 use frame_support::traits::Get;
 use frame_system::pallet_prelude::BlockNumberFor;
 use parity_scale_codec::{Decode, Encode, MaxEncodedLen};
@@ -74,7 +75,6 @@ use scale_info::TypeInfo;
 use sp_consensus_slots::Slot;
 use sp_consensus_subspace::digests::CompatibleDigestItem;
 use sp_runtime::traits::{ConstU32, UniqueSaturatedInto};
-use crate::weights::WeightInfo as _;
 use sp_runtime::{BoundedVec, Weight};
 use subspace_core_primitives::solutions::{Solution, SolutionRange, solution_range_to_pieces};
 

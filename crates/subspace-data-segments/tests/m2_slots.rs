@@ -183,7 +183,7 @@ fn data_slot_verification() {
             DataSlotWitness {
                 version,
                 live_set_len: 10,
-                live_set_proof: ls.proof(t.live_index).try_into().unwrap(),
+                live_set_proof: ls.proof(t.live_index),
                 data_segment: ls.segments[t.live_index as usize],
             },
             t.position as usize,

@@ -31,7 +31,6 @@ use subspace_data_segments::verify::{
 };
 use subspace_erasure_coding::ErasureCoding;
 use subspace_farmer_components::auditing::audit_plot_sync;
-use subspace_farmer_components::FarmerProtocolInfo;
 use subspace_farmer_components::data_slots::{
     DataPiece, DataSlotWitnessProvider, NoDataSlotWitnesses, is_data_piece_valid,
     read_record_versions, refill_dead_slots,
@@ -42,7 +41,7 @@ use subspace_farmer_components::reading::{
 };
 use subspace_farmer_components::replacement::{DataSlotFill, replace_records};
 use subspace_farmer_components::sector::SectorContentsMap;
-use subspace_farmer_components::ReadAt;
+use subspace_farmer_components::{FarmerProtocolInfo, ReadAt};
 use subspace_kzg::Kzg;
 use subspace_proof_of_space::{Table, TableGenerator};
 use subspace_verification::{
@@ -85,9 +84,10 @@ fn h() -> u16 {
 fn network_v1() -> TestDataNetwork {
     let f = fixture();
     let mut network = TestDataNetwork::default();
-    network
-        .live_sets
-        .insert(1, LiveSet::new(1, vec![DataSegmentIndex(0), DataSegmentIndex(1)]));
+    network.live_sets.insert(
+        1,
+        LiveSet::new(1, vec![DataSegmentIndex(0), DataSegmentIndex(1)]),
+    );
     for (segment, pieces) in &f.segments {
         network
             .pieces
@@ -111,7 +111,10 @@ fn pot(slot: u64) -> PotOutput {
 }
 
 fn segment_commitment(index: DataSegmentIndex) -> SegmentCommitment {
-    fixture().segments[index.0 as usize].0.header.segment_commitment()
+    fixture().segments[index.0 as usize]
+        .0
+        .header
+        .segment_commitment()
 }
 
 /// Chain state for a data-slot witness: `current_version` active, roots of every version known,
@@ -329,10 +332,13 @@ fn plot_with_phi_split_read_prove_verify() {
         assert_eq!(versions[usize::from(o)], expected, "version of slot {o}");
     }
     // Empty slots have no encoded chunk (zero placeholder, stored unencoded)
-    let map = SectorContentsMap::from_bytes(&sector[..SectorContentsMap::encoded_size(P)], P)
-        .unwrap();
+    let map =
+        SectorContentsMap::from_bytes(&sector[..SectorContentsMap::encoded_size(P)], P).unwrap();
     for o in empty {
-        assert_eq!(u16::from(map.num_encoded_record_chunks()[usize::from(o)]), 0);
+        assert_eq!(
+            u16::from(map.num_encoded_record_chunks()[usize::from(o)]),
+            0
+        );
     }
 
     // Reading: every slot returns its piece, with the seed following from its metadata
@@ -370,7 +376,9 @@ fn plot_with_phi_split_read_prove_verify() {
     let provider = |sector_id: &SectorId, offset: PieceOffset, version: u32| {
         network.witness(sector_id, offset, version)
     };
-    let expected_offsets = (0..P).filter(|o| !empty.contains(o)).collect::<HashSet<_>>();
+    let expected_offsets = (0..P)
+        .filter(|o| !empty.contains(o))
+        .collect::<HashSet<_>>();
     let found = prove(
         &sector,
         &plotted,
@@ -400,19 +408,32 @@ fn plot_with_phi_split_read_prove_verify() {
                 Err(VerificationError::InvalidProofOfSpace)
             );
         } else {
-            let witness = solution.data_slot.clone().expect("data slot carries a witness");
+            let witness = solution
+                .data_slot
+                .clone()
+                .expect("data slot carries a witness");
             assert_eq!(
                 Some(&witness),
-                network.witness(&sector_id, solution.piece_offset, 1).as_ref()
+                network
+                    .witness(&sector_id, solution.piece_offset, 1)
+                    .as_ref()
             );
             // Proof of space from the witness's version, no explicit seed
             verify_solution::<PosTable, _>(solution, slot, &no_piece_check(slot), &f.kzg)
                 .unwrap_or_else(|e| panic!("data slot {o}: {e}"));
-            assert_eq!(check_data_slot_piece(&network, 1, &sector_id, solution, &witness), Ok(()));
+            assert_eq!(
+                check_data_slot_piece(&network, 1, &sector_id, solution, &witness),
+                Ok(())
+            );
             // Full check, data-slot piece check included
             let check = data_slot_check(&network, 1, &witness);
-            verify_solution::<PosTable, _>(solution, slot, &full_params(slot, h, Some(check.clone())), &f.kzg)
-                .unwrap_or_else(|e| panic!("data slot {o}, full check: {e}"));
+            verify_solution::<PosTable, _>(
+                solution,
+                slot,
+                &full_params(slot, h, Some(check.clone())),
+                &f.kzg,
+            )
+            .unwrap_or_else(|e| panic!("data slot {o}, full check: {e}"));
 
             // Negatives
             // Without the witness the per-offset seed is used: invalid proof of space
@@ -451,15 +472,30 @@ fn plot_with_phi_split_read_prove_verify() {
             let mut not_active = check.clone();
             not_active.active_version = Some(0);
             assert!(matches!(
-                verify_solution::<PosTable, _>(solution, slot, &full_params(slot, h, Some(not_active)), &f.kzg),
+                verify_solution::<PosTable, _>(
+                    solution,
+                    slot,
+                    &full_params(slot, h, Some(not_active)),
+                    &f.kzg
+                ),
                 Err(VerificationError::DataSlotVersionNotActive { .. })
             ));
             // A segment that no longer counts is rejected
             let mut dead = check.clone();
-            dead.data_segment_state = Some((segment_commitment(witness.data_segment), DataSegmentStatus::HardExpired));
+            dead.data_segment_state = Some((
+                segment_commitment(witness.data_segment),
+                DataSegmentStatus::HardExpired,
+            ));
             assert!(matches!(
-                verify_solution::<PosTable, _>(solution, slot, &full_params(slot, h, Some(dead)), &f.kzg),
-                Err(VerificationError::DataSegmentNotCounting(DataSegmentStatus::HardExpired))
+                verify_solution::<PosTable, _>(
+                    solution,
+                    slot,
+                    &full_params(slot, h, Some(dead)),
+                    &f.kzg
+                ),
+                Err(VerificationError::DataSegmentNotCounting(
+                    DataSegmentStatus::HardExpired
+                ))
             ));
         }
     }
@@ -591,7 +627,10 @@ fn refill_dead_slots_at_current_version() {
                 == DataSegmentIndex(0)
         })
         .collect::<Vec<_>>();
-    assert!(!dead_at_v1.is_empty(), "fixture needs a slot targeting segment 0");
+    assert!(
+        !dead_at_v1.is_empty(),
+        "fixture needs a slot targeting segment 0"
+    );
     network.dead.insert(DataSegmentIndex(0));
     network
         .live_sets
@@ -620,7 +659,11 @@ fn refill_dead_slots_at_current_version() {
     expected_refilled.extend(empty);
     expected_refilled.sort();
     assert_eq!(
-        outcome.refilled.iter().map(|o| u16::from(*o)).collect::<Vec<_>>(),
+        outcome
+            .refilled
+            .iter()
+            .map(|o| u16::from(*o))
+            .collect::<Vec<_>>(),
         expected_refilled
     );
     assert!(outcome.unavailable.is_empty());
@@ -646,12 +689,17 @@ fn refill_dead_slots_at_current_version() {
         let piece = read(&refilled_sector, &plotted, &new_metadata, o, h).unwrap();
         if o < h {
             let index = plotted.piece_indexes[usize::from(o)];
-            assert_eq!(piece, Piece::from(&f.history.pieces[index.position() as usize]));
+            assert_eq!(
+                piece,
+                Piece::from(&f.history.pieces[index.position() as usize])
+            );
         } else {
             let version = versions[usize::from(o)];
             assert_eq!(
                 piece,
-                network.piece(&sector_id, PieceOffset::from(o), version).unwrap(),
+                network
+                    .piece(&sector_id, PieceOffset::from(o), version)
+                    .unwrap(),
                 "slot {o} at version {version}"
             );
         }
@@ -683,16 +731,20 @@ fn refill_dead_slots_at_current_version() {
             &f.kzg,
         )
         .unwrap_or_else(|e| panic!("refilled slot {o}: {e}"));
-        assert_eq!(check_data_slot_piece(&network, 2, &sector_id, solution, &witness), Ok(()));
+        assert_eq!(
+            check_data_slot_piece(&network, 2, &sector_id, solution, &witness),
+            Ok(())
+        );
 
         // At the old version (with a valid version-1 witness for the slot) the proof of space
         // does not verify: the seed binds the version
-        if let Some((segment, live_index, _)) = network.target(&sector_id, solution.piece_offset, 1) {
+        if let Some((segment, live_index, _)) = network.target(&sector_id, solution.piece_offset, 1)
+        {
             let live = &network.live_sets[&1];
             let old = DataSlotWitness {
                 version: 1,
                 live_set_len: live.len(),
-                live_set_proof: live.proof(live_index).try_into().unwrap(),
+                live_set_proof: live.proof(live_index),
                 data_segment: segment,
             };
             let mut at_old = solution.clone();
@@ -705,9 +757,20 @@ fn refill_dead_slots_at_current_version() {
     }
     // Dead slots no longer produce solutions before the refill: the provider has no witness for
     // segment 0, so the old sector yields none from those offsets
-    let found_old = prove(&sector, &plotted, &plotted.sector_metadata, h, &provider, |_| false, 4);
+    let found_old = prove(
+        &sector,
+        &plotted,
+        &plotted.sector_metadata,
+        h,
+        &provider,
+        |_| false,
+        4,
+    );
     for o in &dead_at_v1 {
-        assert!(!found_old.contains_key(o), "dead slot {o} produced a solution");
+        assert!(
+            !found_old.contains_key(o),
+            "dead slot {o} produced a solution"
+        );
     }
 
     // Nothing left to refill: no rewrite
@@ -762,10 +825,16 @@ fn misuse_is_rejected() {
         )
     };
     assert!(replace(&[fill(h - 1, 1)]).is_err(), "history slot");
-    assert!(replace(&[fill(h, EMPTY_DATA_SLOT_VERSION)]).is_err(), "empty version");
+    assert!(
+        replace(&[fill(h, EMPTY_DATA_SLOT_VERSION)]).is_err(),
+        "empty version"
+    );
     // PoC-2: version 0 is the history marker, not a live-set version
     assert!(replace(&[fill(h, 0)]).is_err(), "version 0");
-    assert!(replace(&[fill(h, 1), fill(h, 1)]).is_err(), "same offset twice");
+    assert!(
+        replace(&[fill(h, 1), fill(h, 1)]).is_err(),
+        "same offset twice"
+    );
     assert!(replace(&[fill(P, 1)]).is_err(), "offset out of range");
     // PoC-2: a record that is not made of canonical scalars is an error, not a panic
     let non_canonical = DataSlotFill {
@@ -789,20 +858,30 @@ fn misuse_is_rejected() {
             &mut Vec::new(),
         ))
     };
-    assert!(refill_at(EMPTY_DATA_SLOT_VERSION).is_err(), "refill at the empty version");
+    assert!(
+        refill_at(EMPTY_DATA_SLOT_VERSION).is_err(),
+        "refill at the empty version"
+    );
     // PoC-2: nor can a sector be refilled at version 0
     assert!(refill_at(0).is_err(), "refill at version 0");
 
     // PoC-2: plotting with `DataSlotsOptions::version` 0 is rejected. The piece getter serves the
     // sector's history pieces, so a regression would plot instead of failing or hanging
     let info = protocol_info(P);
-    let history_pieces = history_pieces_for(
-        &f.history,
-        history_piece_indices(&sector_id, &info, P, h),
-    );
+    let history_pieces =
+        history_pieces_for(&f.history, history_piece_indices(&sector_id, &info, P, h));
     assert!(
-        try_plot_with_data_slots(&f.kzg, &f.ec, &history_pieces, &public_key, info, h, 0, &network)
-            .is_err(),
+        try_plot_with_data_slots(
+            &f.kzg,
+            &f.ec,
+            &history_pieces,
+            &public_key,
+            info,
+            h,
+            0,
+            &network
+        )
+        .is_err(),
         "plot at version 0"
     );
 }
@@ -872,7 +951,9 @@ fn invalid_data_pieces_leave_slots_empty() {
     let public_key = PublicKey::default();
     let mut network = network_v1();
     let corrupted = (h..).zip(Corruption::ALL).collect::<BTreeMap<_, _>>();
-    network.corrupted.extend(corrupted.iter().map(|(o, c)| (*o, *c)));
+    network
+        .corrupted
+        .extend(corrupted.iter().map(|(o, c)| (*o, *c)));
 
     // The check itself, on the slot at `H`
     let sector_id = SectorId::new(public_key.hash(), 0, protocol_info(P).history_size);
@@ -957,7 +1038,9 @@ fn refill_rejects_invalid_data_pieces() {
     // Now served, three of them corrupted
     network.withheld.clear();
     let corrupted = (h..).zip(Corruption::ALL).collect::<BTreeMap<_, _>>();
-    network.corrupted.extend(corrupted.iter().map(|(o, c)| (*o, *c)));
+    network
+        .corrupted
+        .extend(corrupted.iter().map(|(o, c)| (*o, *c)));
     let refill = |sector: &[u8], metadata, output: &mut Vec<u8>| {
         block_on(refill_dead_slots::<PosTable, _, _>(
             sector,
@@ -976,9 +1059,13 @@ fn refill_rejects_invalid_data_pieces() {
     };
     let mut refilled = Vec::new();
     let outcome = refill(&sector, &plotted.sector_metadata, &mut refilled);
-    let offsets = |offsets: &[PieceOffset]| offsets.iter().map(|o| u16::from(*o)).collect::<Vec<_>>();
+    let offsets =
+        |offsets: &[PieceOffset]| offsets.iter().map(|o| u16::from(*o)).collect::<Vec<_>>();
     assert_eq!(offsets(&outcome.refilled), vec![h + 3]);
-    assert_eq!(offsets(&outcome.unavailable), corrupted.keys().copied().collect::<Vec<_>>());
+    assert_eq!(
+        offsets(&outcome.unavailable),
+        corrupted.keys().copied().collect::<Vec<_>>()
+    );
     assert_eq!(
         *network.reported_invalid.lock().unwrap(),
         corrupted.keys().map(|o| (*o, 1)).collect::<Vec<_>>()
@@ -995,14 +1082,19 @@ fn refill_rejects_invalid_data_pieces() {
     }
     assert_eq!(
         read(&refilled, &plotted, &new_metadata, h + 3, h).unwrap(),
-        network.piece(&sector_id, PieceOffset::from(h + 3), 1).unwrap()
+        network
+            .piece(&sector_id, PieceOffset::from(h + 3), 1)
+            .unwrap()
     );
 
     // Only invalid pieces left: nothing is refilled and the sector is not rewritten
     let mut untouched = Vec::new();
     let again = refill(&refilled, &new_metadata, &mut untouched);
     assert!(again.refilled.is_empty() && again.sector_metadata.is_none());
-    assert_eq!(offsets(&again.unavailable), corrupted.keys().copied().collect::<Vec<_>>());
+    assert_eq!(
+        offsets(&again.unavailable),
+        corrupted.keys().copied().collect::<Vec<_>>()
+    );
     assert!(untouched.is_empty());
 }
 
@@ -1050,7 +1142,11 @@ fn history_pieces_are_drawn_over_h_not_m() {
     assert!(OFFSET < h);
     // With one segment of history `H` and `M` agree, at 51 segments they do not
     for o in 0..h {
-        assert_eq!(draw(o, h, hs(1)), draw(o, P, hs(1)), "offset {o} at one segment");
+        assert_eq!(
+            draw(o, h, hs(1)),
+            draw(o, P, hs(1)),
+            "offset {o} at one segment"
+        );
     }
     let over_h = draw(OFFSET, h, info.history_size);
     let over_m = draw(OFFSET, P, info.history_size);

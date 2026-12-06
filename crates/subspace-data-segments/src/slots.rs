@@ -9,7 +9,8 @@ use subspace_core_primitives::sectors::SectorId;
 use subspace_core_primitives::segments::HistorySize;
 
 /// Number of pieces per data segment, source and parity.
-pub const PIECES_PER_DATA_SEGMENT: u64 = subspace_core_primitives::data_slots::PIECES_PER_DATA_SEGMENT;
+pub const PIECES_PER_DATA_SEGMENT: u64 =
+    subspace_core_primitives::data_slots::PIECES_PER_DATA_SEGMENT;
 
 /// Version value of an empty data slot (AIP-6 Section 5.6).
 pub const EMPTY_SLOT: u32 = subspace_core_primitives::sectors::EMPTY_DATA_SLOT_VERSION;

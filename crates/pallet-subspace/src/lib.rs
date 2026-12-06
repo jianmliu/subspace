@@ -861,14 +861,8 @@ pub mod pallet {
     /// PoC-2: identifiers of counted tickets and consensus solutions, by the era of their slot's
     /// block; deleted once tickets of that era can no longer be included.
     #[pallet::storage]
-    pub(super) type TicketIds<T> = StorageDoubleMap<
-        _,
-        Twox64Concat,
-        u32,
-        Blake2_128Concat,
-        crate::tickets::TicketId,
-        (),
-    >;
+    pub(super) type TicketIds<T> =
+        StorageDoubleMap<_, Twox64Concat, u32, Blake2_128Concat, crate::tickets::TicketId, ()>;
 
     /// PoC-2: eras below this one have had their ticket identifiers deleted.
     #[pallet::storage]
@@ -893,12 +887,8 @@ pub mod pallet {
 
     /// PoC-2: ticket counting per blob, from the time it becomes `Live`.
     #[pallet::storage]
-    pub(super) type BlobTickets<T: Config> = StorageMap<
-        _,
-        Blake2_128Concat,
-        BlobId,
-        crate::tickets::BlobTicketState<BlockNumberFor<T>>,
-    >;
+    pub(super) type BlobTickets<T: Config> =
+        StorageMap<_, Blake2_128Concat, BlobId, crate::tickets::BlobTicketState<BlockNumberFor<T>>>;
 
     /// PoC-2: tickets per data segment, until its blob is `Recoverable`.
     #[pallet::storage]

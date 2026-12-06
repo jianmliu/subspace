@@ -2166,8 +2166,9 @@ mod poc2_weight_bounds {
             "advance_live_set_version declares {advance:?}, more than {normal:?}"
         );
         // A ticket: verified by the extension, then counted
-        let ticket = pallet_subspace::tickets::submit_ticket_weight::<Runtime>()
-            .saturating_add(pallet_subspace::tickets::ticket_verification_weight::<Runtime>());
+        let ticket = pallet_subspace::tickets::submit_ticket_weight::<Runtime>().saturating_add(
+            pallet_subspace::tickets::ticket_verification_weight::<Runtime>(),
+        );
         assert!(
             ticket.all_lte(operational),
             "ticket declares {ticket:?}, more than {operational:?}"
@@ -2266,7 +2267,10 @@ mod poc2_weight_bounds {
                 Weight::from_parts(BLOB_TEST_WEIGHT_BUDGET, 0)
                     .saturating_add(max_blob_test_weight::<Runtime>(MAX_BLOB_SEGMENTS)),
             ),
-            ("promotions", W::process_promotions(PROMOTION_SEGMENTS_PER_BLOCK)),
+            (
+                "promotions",
+                W::process_promotions(PROMOTION_SEGMENTS_PER_BLOCK),
+            ),
             (
                 "ticket identifiers",
                 W::prune_ticket_ids(TICKET_ID_DELETIONS_PER_BLOCK),
