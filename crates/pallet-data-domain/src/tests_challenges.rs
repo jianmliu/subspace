@@ -14,7 +14,15 @@ const BOND: Balance = 1_000;
 const C_ANS: Balance = 100;
 const G_RESP: Balance = 300;
 
+thread_local! {
+    /// The record objects are made of, if not the default one (see `all_zero_record_challenges`).
+    static RECORD: std::cell::RefCell<Option<Arc<Record>>> = const { std::cell::RefCell::new(None) };
+}
+
 fn record() -> Arc<Record> {
+    if let Some(r) = RECORD.with(|r| r.borrow().clone()) {
+        return r;
+    }
     static R: OnceLock<Arc<Record>> = OnceLock::new();
     R.get_or_init(|| {
         let setup = Setup::get();
@@ -512,6 +520,65 @@ fn publish_answer_for_all_zero_record() {
             }
         ));
     });
+}
+
+/// A retrieval challenge on an all-zero record: the commitment is the identity, every share is
+/// the unit of GT and every honest opening is the identity. It used to be `Malformed`
+/// (`check_published` refused the identity) and the disputes refused identity openings, so a
+/// challenger that published a wrong β on such a record could not be disputed.
+#[test]
+fn all_zero_record_challenges() {
+    let zero = Arc::new(Record::from_payload(&Setup::get(), &[]).unwrap());
+    assert_eq!(zero.commitment_bytes()[0], 0xc0, "the identity");
+    RECORD.with(|r| *r.borrow_mut() = Some(zero.clone()));
+    new_test_ext(60, 1_000_000_000).execute_with(|| {
+        let o = setup_object(3, 3_000);
+        for op in replicas(o) {
+            assert_ok!(DataDomain::receipt(RuntimeOrigin::signed(owner(op)), o));
+        }
+        let target = replicas(o)[0];
+        let outsider = 40;
+
+        // An honest challenge is published and answered
+        let (id, key) = challenge(outsider, o, target, 1, |_| {});
+        assert!(Challenges::<Test>::get(id).unwrap().published.is_some());
+        let (k, proofs) = decapsulate(id);
+        assert_eq!(k, key);
+        assert!(proofs.iter().all(|p| p[0] == 0xc0));
+        assert_ok!(DataDomain::challenge_answer(
+            RuntimeOrigin::signed(owner(target)),
+            id,
+            k
+        ));
+        assert_eq!(outcome_of(id), Some(Outcome::Passed));
+
+        // D1: a wrong β, shown with the identity opening
+        let (id, _) = challenge(outsider, o, target, 2, |p| p.betas[0][31] ^= 1);
+        let c = Challenges::<Test>::get(id).unwrap();
+        let p = c.published.unwrap();
+        let d = ch::derive(&id, &p.beacon, &p.salt, 1, 1);
+        let beta = zero.evaluate(&d.alphas[0]).to_bytes();
+        let proof = kzg::G1::to_bytes(&zero.open(&Setup::get(), &d.alphas[0]));
+        assert_ok!(DataDomain::challenge_dispute_value(
+            RuntimeOrigin::signed(owner(target)),
+            id,
+            0,
+            beta,
+            proof
+        ));
+        assert_eq!(outcome_of(id), Some(Outcome::ChallengerFault));
+
+        // D2: an arbitrary key hash
+        let (id, _) = challenge(outsider, o, target, 3, |p| p.key_hash = [7; 32]);
+        let (_, proofs) = decapsulate(id);
+        assert_ok!(DataDomain::challenge_dispute_key(
+            RuntimeOrigin::signed(owner(target)),
+            id,
+            proofs
+        ));
+        assert_eq!(outcome_of(id), Some(Outcome::ChallengerFault));
+    });
+    RECORD.with(|r| *r.borrow_mut() = None);
 }
 
 #[test]
