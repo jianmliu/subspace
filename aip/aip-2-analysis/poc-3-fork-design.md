@@ -4,7 +4,7 @@
 |---|---|
 | **Covers** | [AIP-2](../aip-2-beacon-challenges-draft.md): replacing proof of time with drand challenges, Bitcoin anchors, and Bitcoin timestamps |
 | **Builds on** | the shadow mode in [`shadow/`](./shadow/) (real drand, Bitcoin, and mainnet slot data) |
-| **Status** | Design, 2026-12-05. Step 1 (`sp-beacon`, `sp-bitcoin-anchor`) and the drand client of step 2 (`sc-beacon`) built (Section 12) |
+| **Status** | Design, 2026-12-05. Step 1 (`sp-beacon`, `sp-bitcoin-anchor`) and step 2 (`sc-beacon` with gossip, `sc-bitcoin-follower`) built (Section 12) |
 | **Code base** | this repository at `1b94fb0d0`. Line numbers below refer to that commit |
 
 This document turns AIP-2 into a code-level plan for the PoC-3 fork: which crates and functions change, what is new, how activation works, and how it is tested. It also proposes answers to AIP-2's two remaining open questions (Section 10) and lists the changes to AIP-2 that the design needs (Section 11).
@@ -338,7 +338,28 @@ Native costs on one core of a 2.3 GHz Xeon (4-core cloud machine), `blst` (`exam
 
 AIP-2's estimate of "a few milliseconds" per block is confirmed: below one millisecond.
 
-**Step 2, first part: the drand client** ([`crates/sc-beacon`](../../crates/sc-beacon)). Several relays queried at once by round number; the first entry that verifies wins; invalid or wrong-round entries are counted against their relay; a bounded cache; verified imports for gossip; a stream of new entries; and a follower loop with catch-up. Mock-relay tests on recorded rounds cover the fastest valid relay winning, forged and wrong-round entries, all relays failing, imports, and the cache bound. Followed live for 30 minutes ([`beacon_client/`](./beacon_client/)): 600 of 600 rounds, each verified within 0.55 s of emission (median at most 0.33 s), so at least 2.45 s before its first slot; no invalid entry from any relay; 100 past rounds caught up in 3.3 s. The Bitcoin follower and Autonomys gossip remain.
+**Step 2, first part: the drand client** ([`crates/sc-beacon`](../../crates/sc-beacon)). Several relays queried at once by round number; the first entry that verifies wins; invalid or wrong-round entries are counted against their relay; a bounded cache; verified imports for gossip; a stream of new entries; and a follower loop with catch-up. Mock-relay tests on recorded rounds cover the fastest valid relay winning, forged and wrong-round entries, all relays failing, imports, and the cache bound. Followed live for 30 minutes ([`beacon_client/`](./beacon_client/)): 600 of 600 rounds, each verified within 0.55 s of emission (median at most 0.33 s), so at least 2.45 s before its first slot; no invalid entry from any relay; 100 past rounds caught up in 3.3 s.
+
+**Step 2, second part: the Bitcoin follower and beacon gossip** ([`crates/sc-bitcoin-follower`](../../crates/sc-bitcoin-follower), [`sc-beacon::gossip`](../../crates/sc-beacon/src/gossip.rs); results in [`bitcoin_follower/`](./bitcoin_follower/)).
+
+- **Sources:** Bitcoin Core JSON-RPC (the only validating source), Esplora, and recorded replay. Every header a source serves is re-checked locally.
+- **Header chain:** linkage, proof of work, mainnet retargeting with the 4× clamp, time above MTP and at most 2 h ahead. Branches are kept; the best chain follows the validating source, or else the most work. Reorgs are reported with the headers disconnected, and the chain is stored in aux storage or a file.
+- **Anchor service:** `anchor(T(r))`, and checks of received anchors that tell holding a block apart from rejecting it.
+- **Split policy (Section 10.2):** a branch at least 6 blocks deep with at least 1/4 of the best chain's work since the fork gives `Split`, then `Halted` once anchors would fall past the fork. A governance or `--bitcoin-checkpoint` setting resolves it.
+- **Authoring:** refused without a validating source unless `--unsafe-bitcoin-header-only` is set.
+- **Gossip:** drand entries are forwarded only after they verify, once per round, within round bounds and a per-peer rate limit; a peer is banned after 3 invalid entries. The transport is in-memory for now; the `sc-network-gossip` adapter comes with step 3.
+
+**Tests:**
+
+- Sync from the 975,744 retarget over 2,067 real mainnet headers, with every hash and MTP matching, and the 977,760 retarget recomputed by Core's rule.
+- Replay of 10,337 drand rounds: every anchor equals `sp-bitcoin-anchor`'s on the shadow data.
+- Regtest reorgs, split, halt and checkpoint, and a heavier invalid branch that Core rejects.
+- Core RPC and Esplora against mock servers.
+- Gossip on 6 nodes with a single relay: every node got all 300 rounds; forged and conflicting entries went no further than the first node.
+
+**Live:** 30 minutes on mainnet, header-only through Esplora. 1,201 headers synced in 222 s; new tips seen 11–43 s after their timestamp (the poll interval is 30 s); the current round's anchor 15–21 blocks deep; no reorg, split or rejected header.
+
+**Not done:** Core and the regtest `invalidateblock` scenarios on a real `bitcoind`, which is not available here; ZMQ; a P2P `getheaders` backend; the stale-anchor checkpoint table (Section 7); and pinning anchors used by unarchived blocks.
 
 ## 13. Work breakdown
 

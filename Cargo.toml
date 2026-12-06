@@ -169,6 +169,7 @@ parking_lot = "0.13.0"
 pem = "4.0.0"
 pin-project = "1.2.0"
 precompile-utils = { version = "0.1.0", git = "https://github.com/autonomys/frontier", rev = "599bdfa9da79fad8716e61ea14ab54f901981e50", default-features = false }
+primitive-types = { version = "0.13.1", default-features = false }
 prometheus = { version = "0.13.4", default-features = false }
 prometheus-client = "0.25.2"
 prop-test = "0.1.1"
