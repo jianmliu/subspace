@@ -1627,7 +1627,7 @@ impl_runtime_apis! {
 
         fn submit_ticket_extrinsic(
             signed_ticket: sp_consensus_subspace::SignedTicket<PublicKey>,
-        ) {
+        ) -> Result<(), sp_consensus_subspace::TicketSubmissionError> {
             let sp_consensus_subspace::SignedTicket { ticket, signature } = signed_ticket;
             let sp_consensus_subspace::Ticket::V0 {
                 slot,
@@ -1641,7 +1641,7 @@ impl_runtime_apis! {
                     proof_of_time,
                 },
                 signature,
-            });
+            })
         }
 
         fn ticket_range() -> Option<subspace_core_primitives::solutions::SolutionRange> {
