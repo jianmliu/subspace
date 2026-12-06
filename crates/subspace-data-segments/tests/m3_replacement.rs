@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use futures::executor::block_on;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::slice;
 use subspace_core_primitives::PublicKey;
 use subspace_core_primitives::hashes::{Blake3Hash, blake3_254_hash_to_scalar};
@@ -29,7 +29,6 @@ use subspace_verification::{
     Error as VerificationError, VerifySolutionParams, is_record_commitment_hash_valid,
     verify_solution_with_pos_seed,
 };
-use std::collections::HashMap;
 
 #[test]
 fn replace_data_slots_then_read_prove_verify() {
@@ -66,7 +65,12 @@ fn replace_data_slots_then_read_prove_verify() {
     let data_seed = |o: u16| (o >= h).then(|| replacements[usize::from(o - h)].2);
     // The prover regenerates tables from today's per-offset seed; map those to data seeds
     let seed_map: HashMap<[u8; 32], PosSeed> = (h..P)
-        .map(|o| (*sector_id.derive_evaluation_seed(PieceOffset::from(o)), data_seed(o).unwrap()))
+        .map(|o| {
+            (
+                *sector_id.derive_evaluation_seed(PieceOffset::from(o)),
+                data_seed(o).unwrap(),
+            )
+        })
         .collect();
 
     let mut generator = PosTable::generator();
@@ -158,7 +162,9 @@ fn replace_data_slots_then_read_prove_verify() {
                     &kzg,
                     &ec,
                     ReadSectorRecordChunksMode::ConcurrentChunks,
-                    |seed: &PosSeed| generator.generate_parallel(seed_map.get(&**seed).unwrap_or(seed)),
+                    |seed: &PosSeed| {
+                        generator.generate_parallel(seed_map.get(&**seed).unwrap_or(seed))
+                    },
                 )
                 .unwrap();
             for solution in solutions {
@@ -172,18 +178,41 @@ fn replace_data_slots_then_read_prove_verify() {
                     solution_range: u64::MAX,
                     piece_check_params: None,
                 };
-                verify_solution_with_pos_seed::<PosTable, _>(&solution, slot, &verify_params, &kzg, data_seed(o))
-                    .unwrap();
+                verify_solution_with_pos_seed::<PosTable, _>(
+                    &solution,
+                    slot,
+                    &verify_params,
+                    &kzg,
+                    data_seed(o),
+                )
+                .unwrap();
                 if o >= h {
                     // A data-slot proof of space does not verify under today's per-offset seed,
                     // nor under the seed of another version
                     assert!(matches!(
-                        verify_solution_with_pos_seed::<PosTable, _>(&solution, slot, &verify_params, &kzg, None),
+                        verify_solution_with_pos_seed::<PosTable, _>(
+                            &solution,
+                            slot,
+                            &verify_params,
+                            &kzg,
+                            None
+                        ),
                         Err(VerificationError::InvalidProofOfSpace)
                     ));
-                    let other = pos_seed_data(&sector_id, solution.piece_offset, 2, &solution.record_commitment);
+                    let other = pos_seed_data(
+                        &sector_id,
+                        solution.piece_offset,
+                        2,
+                        &solution.record_commitment,
+                    );
                     assert!(matches!(
-                        verify_solution_with_pos_seed::<PosTable, _>(&solution, slot, &verify_params, &kzg, Some(other)),
+                        verify_solution_with_pos_seed::<PosTable, _>(
+                            &solution,
+                            slot,
+                            &verify_params,
+                            &kzg,
+                            Some(other)
+                        ),
                         Err(VerificationError::InvalidProofOfSpace)
                     ));
                 }
@@ -191,27 +220,54 @@ fn replace_data_slots_then_read_prove_verify() {
                     let index = plotted.piece_indexes[usize::from(o)];
                     assert!(is_record_commitment_hash_valid(
                         &kzg,
-                        &Scalar::try_from(blake3_254_hash_to_scalar(solution.record_commitment.as_ref())).unwrap(),
+                        &Scalar::try_from(blake3_254_hash_to_scalar(
+                            solution.record_commitment.as_ref()
+                        ))
+                        .unwrap(),
                         &history.segment_header.segment_commitment(),
                         &solution.record_witness,
                         index.position(),
                     ));
                     // A history-slot piece is not accepted as a data-slot piece
                     assert_eq!(
-                        verify_data_slot_piece(&kzg, &sector_id, solution.piece_offset, &solution.record_commitment, &solution.record_witness, &witness, &params),
+                        verify_data_slot_piece(
+                            &kzg,
+                            &sector_id,
+                            solution.piece_offset,
+                            &solution.record_commitment,
+                            &solution.record_witness,
+                            &witness,
+                            &params
+                        ),
                         Err(DataSlotError::NotADataSlot)
                     );
                     history_ok += 1;
                 } else {
                     assert_eq!(
-                        verify_data_slot_piece(&kzg, &sector_id, solution.piece_offset, &solution.record_commitment, &solution.record_witness, &witness, &params),
+                        verify_data_slot_piece(
+                            &kzg,
+                            &sector_id,
+                            solution.piece_offset,
+                            &solution.record_commitment,
+                            &solution.record_witness,
+                            &witness,
+                            &params
+                        ),
                         Ok(())
                     );
                     // The same solution with a version the chain does not know is rejected
                     let mut stale = witness.clone();
                     stale.version = 0;
                     assert_eq!(
-                        verify_data_slot_piece(&kzg, &sector_id, solution.piece_offset, &solution.record_commitment, &solution.record_witness, &stale, &params),
+                        verify_data_slot_piece(
+                            &kzg,
+                            &sector_id,
+                            solution.piece_offset,
+                            &solution.record_commitment,
+                            &solution.record_witness,
+                            &stale,
+                            &params
+                        ),
                         Err(DataSlotError::UnknownVersion)
                     );
                     data_ok += 1;

@@ -27,7 +27,13 @@ pub fn config() -> DasConfig {
         // Keep the requests a server receives at once below the 50 that the networking
         // crate's request handler queues.
         parallel_rows: 4,
-        sample_window: Duration::from_secs(30),
+        // Every sampled row of a segment, and every custody row a node pulls while sampling,
+        // shares one deadline, `sample_window` after sampling starts; only `parallel_rows`
+        // rows are sampled and `pull_parallel` pulled at once. In a debug build on a 4-core
+        // CI runner, at an era change (8 nodes each pulling ~70 rows), sampling took over
+        // 100 s and pulling over 120 s (Windows), so allow 240 s here. Checks that expect a
+        // segment to be unavailable wait out the window.
+        sample_window: Duration::from_secs(240),
         // Each node checks at most two pulled rows at a time, leaving CPU permits for
         // verifying samples (all nodes share 4 cores here).
         pull_parallel: 2,
@@ -105,14 +111,26 @@ pub async fn sample_all(net: &Net, d: DataIndex) -> Vec<bool> {
         let segment = segment.clone();
         async move {
             let report = das.sample_segment(&segment).await;
-            if !report.available() && std::env::var("DAS_TEST_VERBOSE").is_ok() {
+            // Printed on every unavailable report: the test harness shows it only when the
+            // test fails, and it says which condition failed.
+            if !report.available() {
                 println!(
-                    "unavailable: verified {} of {}, custody missing {} pulled {}, failed rows {}, {:?}",
+                    "unavailable: manifest {}, verified {} of {}, custody held {} of {} rows \
+                     (missing {} pulled {}), failed rows {:?}, requests {} failed {} timeouts {} \
+                     retries {} invalid {}, {:?}",
+                    report.manifest_ok,
                     report.verified,
                     report.samples,
+                    report.custody_held,
+                    report.custody_rows,
                     report.custody_missing,
                     report.custody_pulled,
-                    report.failed_rows.len(),
+                    report.failed_rows,
+                    report.requests,
+                    report.failed_requests,
+                    report.timeouts,
+                    report.retries,
+                    report.invalid,
                     report.elapsed
                 );
             }

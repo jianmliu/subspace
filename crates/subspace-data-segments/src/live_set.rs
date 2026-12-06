@@ -104,14 +104,18 @@ pub fn verify_membership(
         return false;
     }
     // Expected depth for a tree of `len` leaves
-    let depth = if len <= 1 { 0 } else { 64 - (len - 1).leading_zeros() } as usize;
+    let depth = if len <= 1 {
+        0
+    } else {
+        64 - (len - 1).leading_zeros()
+    } as usize;
     if proof.len() != depth {
         return false;
     }
     let mut h = leaf(segment);
     let mut i = index;
     for sibling in proof {
-        h = if i % 2 == 0 {
+        h = if i.is_multiple_of(2) {
             node(&h, sibling)
         } else {
             node(sibling, &h)
