@@ -54,13 +54,7 @@ pub fn config() -> DasConfig {
         // Keep the requests a server receives at once below the 50 that the networking
         // crate's request handler queues.
         parallel_rows: 4,
-        // Every sampled row of a segment, and every custody row a node pulls while sampling,
-        // shares one deadline, `sample_window` after sampling starts; only `parallel_rows`
-        // rows are sampled and `pull_parallel` pulled at once. In a debug build on a 4-core
-        // CI runner, at an era change (8 nodes each pulling ~70 rows), sampling took over
-        // 100 s and pulling over 120 s (Windows), so allow 240 s here. Checks that expect a
-        // segment to be unavailable wait out the window.
-        sample_window: Duration::from_secs(240),
+        sample_window: Duration::from_secs(30),
         // Each node checks at most two pulled rows at a time, leaving CPU permits for
         // verifying samples (all nodes share 4 cores here).
         pull_parallel: 2,
@@ -80,20 +74,25 @@ pub fn config() -> DasConfig {
 }
 
 pub async fn start() -> Net {
+    start_with(config()).await
+}
+
+/// As [`start`], with every node (writer and reconstructor included) on `config`.
+pub async fn start_with(config: DasConfig) -> Net {
     let setup = DasSetup::get();
     let feed = Arc::new(PendingFeed::new(EraParams::default()));
     let mut nodes = Vec::new();
     let mut first = None;
     for _ in 0..NODES {
-        let das = DasNode::new(Arc::clone(&setup), config(), Arc::clone(&feed));
+        let das = DasNode::new(Arc::clone(&setup), config.clone(), Arc::clone(&feed));
         let address = start_node(&das, first.iter().cloned().collect(), true).await;
         first.get_or_insert(address);
         nodes.push(das);
     }
     // The writer and the reconstructor are Kademlia clients: they custody nothing by placement.
-    let writer = DasNode::new(Arc::clone(&setup), config(), Arc::clone(&feed));
+    let writer = DasNode::new(Arc::clone(&setup), config.clone(), Arc::clone(&feed));
     start_node(&writer, first.iter().cloned().collect(), false).await;
-    let reconstructor = DasNode::new(Arc::clone(&setup), config(), Arc::clone(&feed));
+    let reconstructor = DasNode::new(Arc::clone(&setup), config.clone(), Arc::clone(&feed));
     start_node(&reconstructor, first.iter().cloned().collect(), false).await;
     reconstructor.set_reconstructor(true);
     for _ in 0..2 {
