@@ -513,3 +513,30 @@ fn exiting_operator_is_migrated() {
         assert_ok!(DataDomain::withdraw(RuntimeOrigin::signed(owner(leaving))));
     });
 }
+
+/// Step 4 regression: a replica dropped for failing is not drawn again as its own replacement.
+/// With no other independent operator, repair waits (`RepairPending`).
+#[test]
+fn dropped_replica_is_not_its_own_replacement() {
+    new_test_ext(60, 1_000_000_000).execute_with(|| {
+        let o = setup_object(3, 3_000);
+        for op in replicas(o) {
+            assert_ok!(DataDomain::receipt(RuntimeOrigin::signed(owner(op)), o));
+        }
+        let reps = replicas(o);
+        let (auditor, target) = (reps[0], reps[1]);
+        for nonce in 1..=2 {
+            let (id, _) = challenge(owner(auditor), o, target, nonce, |_| {});
+            go_to(System::block_number() + 11);
+            assert_ok!(DataDomain::challenge_resolve(RuntimeOrigin::signed(99), id));
+            assert_eq!(outcome_of(id), Some(Outcome::Failed));
+            go_to(System::block_number() + 100);
+        }
+        assert!(!replicas(o).contains(&target));
+        assert_eq!(replicas(o).len(), 2);
+        assert!(System::events().iter().any(|r| matches!(
+            r.event,
+            RuntimeEvent::DataDomain(Event::RepairPending { object }) if object == o
+        )));
+    });
+}

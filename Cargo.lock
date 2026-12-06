@@ -3203,6 +3203,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-domain-client"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "frame-support",
+ "frame-system",
+ "kzg",
+ "pallet-balances",
+ "pallet-data-domain",
+ "parity-scale-codec",
+ "parking_lot 0.13.0",
+ "rand 0.10.4",
+ "rust-kzg-blst",
+ "scale-info",
+ "sp-core",
+ "sp-data-domain",
+ "sp-io",
+ "sp-runtime",
+ "subspace-core-primitives",
+ "subspace-data-segments",
+ "subspace-kzg",
+ "subspace-runtime-primitives",
+]
+
+[[package]]
+name = "data-domain-operator"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "data-domain-client",
+ "kzg",
+ "parking_lot 0.13.0",
+ "sp-core",
+ "sp-data-domain",
+ "tempfile",
+]
+
+[[package]]
 name = "data-encoding"
 version = "2.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

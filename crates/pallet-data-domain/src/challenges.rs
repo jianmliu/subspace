@@ -294,16 +294,19 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// Assigns one replacement replica, independent of the others.
+    /// Assigns one replacement replica, independent of the others and of `excluded` (a replica
+    /// just dropped for failing, which must not be drawn again as its own replacement).
     fn assign_replacement(
         id: ObjectId,
         obj: &mut Object<T>,
         replaces: Option<OperatorId>,
+        excluded: Option<OperatorId>,
     ) -> DispatchResult {
         let now = frame_system::Pallet::<T>::block_number();
         let (rand, _) = T::Randomness::random(&(b"data-domain-repair", id, now).encode());
         let seed = H256(*blake3::hash(&rand.encode()).as_bytes());
-        let existing: Vec<OperatorId> = obj.replicas.iter().map(|r| r.operator).collect();
+        let mut existing: Vec<OperatorId> = obj.replicas.iter().map(|r| r.operator).collect();
+        existing.extend(excluded);
         let reservation = Self::reservation(obj.value_at_risk);
         match Self::assign(seed, reservation, 1, &existing) {
             Ok(picks) => {
@@ -387,7 +390,7 @@ impl<T: Config> Pallet<T> {
         } else {
             Self::settle_object(id, obj, frame_system::Pallet::<T>::block_number())?;
             Self::remove_replica(id, obj, operator, true);
-            Self::assign_replacement(id, obj, None)?;
+            Self::assign_replacement(id, obj, None, Some(operator))?;
         }
         Ok(share)
     }
@@ -762,7 +765,7 @@ impl<T: Config> Pallet<T> {
                 && !obj.replicas.iter().any(|r| r.replaces == Some(operator)),
             Error::<T>::NothingToMigrate
         );
-        Self::assign_replacement(object, &mut obj, Some(operator))?;
+        Self::assign_replacement(object, &mut obj, Some(operator), None)?;
         Objects::<T>::insert(object, obj);
         Ok(())
     }
