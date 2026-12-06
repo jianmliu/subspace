@@ -27,11 +27,13 @@ pub fn config() -> DasConfig {
         // Keep the requests a server receives at once below the 50 that the networking
         // crate's request handler queues.
         parallel_rows: 4,
-        // Every sampled row of a segment shares one deadline, `sample_window` after sampling
-        // starts, and only `parallel_rows` rows are sampled at once. In a debug build on a
-        // 4-core CI runner, with 8 nodes each pulling ~70 rows at an era change, sampling
-        // took over 100 s and the rows still queued at 30 s failed, so allow 120 s here.
-        sample_window: Duration::from_secs(120),
+        // Every sampled row of a segment, and every custody row a node pulls while sampling,
+        // shares one deadline, `sample_window` after sampling starts; only `parallel_rows`
+        // rows are sampled and `pull_parallel` pulled at once. In a debug build on a 4-core
+        // CI runner, at an era change (8 nodes each pulling ~70 rows), sampling took over
+        // 100 s and pulling over 120 s (Windows), so allow 240 s here. Checks that expect a
+        // segment to be unavailable wait out the window.
+        sample_window: Duration::from_secs(240),
         // Each node checks at most two pulled rows at a time, leaving CPU permits for
         // verifying samples (all nodes share 4 cores here).
         pull_parallel: 2,
