@@ -22,11 +22,13 @@ use crate::single_disk_farm::identity::Identity;
 use blake2::digest::typenum::U32;
 use blake2::{Blake2b, Digest};
 use parity_scale_codec::{Compact, Decode, Encode};
+use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use subspace_core_primitives::pieces::PieceOffset;
 use subspace_core_primitives::pot::PotOutput;
-use subspace_core_primitives::sectors::SectorId;
+use subspace_core_primitives::sectors::{SectorId, SectorIndex};
 use subspace_core_primitives::segments::DataSegmentIndex;
 use subspace_core_primitives::solutions::{DataSlotWitness, RewardSignature, Solution};
 use subspace_core_primitives::{PublicKey, SlotNumber};
@@ -202,6 +204,138 @@ impl RecentSlots {
         }
         self.ticketed.push_back(slot);
         Some(slot_info)
+    }
+}
+
+/// Consensus solutions (blocks or votes) one farm can send for one slot that
+/// [`SentSolutions`] keeps: more than a farm sends in a slot (proving is bounded by the farming
+/// timeout); any beyond are not kept, the runtime's own deduplication rejects their tickets
+pub const MAX_SENT_SOLUTIONS_PER_SLOT: usize = 64;
+
+/// `(sector_index, piece_offset)` of the consensus solutions (blocks or votes) a farm sent to the
+/// node, for each of the last [`RECENT_SLOTS`] slots: at most [`RECENT_SLOTS`] slots of at most
+/// [`MAX_SENT_SOLUTIONS_PER_SLOT`] entries.
+///
+/// The runtime identifies a ticket by `(public_key, sector_index, piece_offset, slot)` (no chunk)
+/// and rejects one whose identifier a consensus solution already has, so the ticket path skips
+/// these before proving: any chunk of a sent piece offset, in that sector and slot.
+#[derive(Debug, Default)]
+pub struct SentSolutions {
+    slots: VecDeque<(SlotNumber, Vec<(SectorIndex, PieceOffset)>)>,
+}
+
+impl SentSolutions {
+    /// Note a consensus solution sent for `slot`. Slots come in increasing order from farming: a
+    /// slot newer than every kept slot starts a new entry (the oldest goes beyond
+    /// [`RECENT_SLOTS`]), an older slot is noted only if it is kept already.
+    pub fn insert(
+        &mut self,
+        slot: SlotNumber,
+        sector_index: SectorIndex,
+        piece_offset: PieceOffset,
+    ) {
+        if self
+            .slots
+            .back()
+            .is_none_or(|(last_slot, _)| *last_slot < slot)
+        {
+            if self.slots.len() == RECENT_SLOTS {
+                self.slots.pop_front();
+            }
+            self.slots.push_back((slot, Vec::new()));
+        }
+        let Some((_, sent)) = self
+            .slots
+            .iter_mut()
+            .rev()
+            .find(|(kept_slot, _)| *kept_slot == slot)
+        else {
+            return;
+        };
+        if sent.len() < MAX_SENT_SOLUTIONS_PER_SLOT && !sent.contains(&(sector_index, piece_offset))
+        {
+            sent.push((sector_index, piece_offset));
+        }
+    }
+
+    /// Whether a consensus solution of `piece_offset` in `sector_index` was sent for `slot`
+    pub fn contains(
+        &self,
+        slot: SlotNumber,
+        sector_index: SectorIndex,
+        piece_offset: PieceOffset,
+    ) -> bool {
+        self.slots
+            .iter()
+            .rev()
+            .find(|(kept_slot, _)| *kept_slot == slot)
+            .is_some_and(|(_, sent)| sent.contains(&(sector_index, piece_offset)))
+    }
+
+    /// Slots kept and entries kept in all
+    #[cfg(test)]
+    fn len(&self) -> (usize, usize) {
+        (
+            self.slots.len(),
+            self.slots.iter().map(|(_, sent)| sent.len()).sum(),
+        )
+    }
+}
+
+/// Witnesses of `witnesses` for one sector and slot, withheld from the piece offsets a consensus
+/// solution of that sector and slot was sent for ([`SentSolutions`]): such a candidate is dropped
+/// before anything is proven (its ticket would be a duplicate), and counted in `skipped`.
+pub struct ExcludingSentSolutions<'a, P>
+where
+    P: ?Sized,
+{
+    /// Witnesses of ticket candidates
+    pub witnesses: &'a P,
+    /// Consensus solutions the farm sent
+    pub sent_solutions: &'a Mutex<SentSolutions>,
+    /// Slot of the ticket candidates
+    pub slot: SlotNumber,
+    /// Sector of the ticket candidates
+    pub sector_index: SectorIndex,
+    /// Candidates dropped for duplicating a sent consensus solution
+    pub skipped: AtomicUsize,
+}
+
+impl<P> fmt::Debug for ExcludingSentSolutions<'_, P>
+where
+    P: ?Sized,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExcludingSentSolutions")
+            .field("slot", &self.slot)
+            .field("sector_index", &self.sector_index)
+            .field("skipped", &self.skipped)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<P> DataSlotWitnessProvider for ExcludingSentSolutions<'_, P>
+where
+    P: DataSlotWitnessProvider + ?Sized,
+{
+    fn data_slot_witness(
+        &self,
+        sector_id: &SectorId,
+        piece_offset: PieceOffset,
+        version: u32,
+    ) -> Option<DataSlotWitness> {
+        let witness = self
+            .witnesses
+            .data_slot_witness(sector_id, piece_offset, version)?;
+        if self
+            .sent_solutions
+            .lock()
+            .contains(self.slot, self.sector_index, piece_offset)
+        {
+            self.skipped.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        Some(witness)
     }
 }
 

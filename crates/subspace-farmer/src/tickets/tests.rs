@@ -5,9 +5,9 @@ use parity_scale_codec::{Decode, Encode};
 use sp_consensus_slots::Slot;
 use sp_consensus_subspace::digests::{CompatibleDigestItem, PreDigest, PreDigestPotInfo};
 use sp_runtime::DigestItem;
-use subspace_core_primitives::{REWARD_SIGNING_CONTEXT, TICKET_SIGNING_CONTEXT};
 use subspace_core_primitives::segments::HistorySize;
 use subspace_core_primitives::solutions::LiveSetProof;
+use subspace_core_primitives::{REWARD_SIGNING_CONTEXT, TICKET_SIGNING_CONTEXT};
 use subspace_verification::check_reward_signature;
 
 type RuntimeTicket = sp_consensus_subspace::Ticket<PublicKey>;
@@ -234,4 +234,108 @@ fn recent_slots_bounded_and_ticketed_once() {
         recent.take_for_tickets(newest + 1),
         Some(slot_info(newest + 1))
     );
+}
+
+/// A sent consensus solution is found by its slot, sector and piece offset only
+#[test]
+fn sent_solutions_match_slot_sector_and_offset() {
+    let mut sent = SentSolutions::default();
+    sent.insert(10, 3, PieceOffset::from(7));
+    sent.insert(10, 3, PieceOffset::from(7));
+    sent.insert(10, 4, PieceOffset::from(1));
+    sent.insert(12, 3, PieceOffset::from(9));
+    assert!(sent.contains(10, 3, PieceOffset::from(7)));
+    assert!(sent.contains(10, 4, PieceOffset::from(1)));
+    assert!(sent.contains(12, 3, PieceOffset::from(9)));
+    // Same offset in another sector or slot, or another offset: not sent
+    assert!(!sent.contains(10, 4, PieceOffset::from(7)));
+    assert!(!sent.contains(11, 3, PieceOffset::from(7)));
+    assert!(!sent.contains(12, 3, PieceOffset::from(7)));
+    assert!(!sent.contains(10, 3, PieceOffset::from(8)));
+    // Repeats are kept once
+    assert_eq!(sent.len(), (2, 3));
+    // An older slot already kept is noted; one not kept is ignored
+    sent.insert(10, 5, PieceOffset::from(2));
+    assert!(sent.contains(10, 5, PieceOffset::from(2)));
+    sent.insert(11, 5, PieceOffset::from(2));
+    assert!(!sent.contains(11, 5, PieceOffset::from(2)));
+    assert_eq!(sent.len(), (2, 4));
+}
+
+/// At most [`RECENT_SLOTS`] slots of at most [`MAX_SENT_SOLUTIONS_PER_SLOT`] entries are kept
+#[test]
+fn sent_solutions_bounded() {
+    let mut sent = SentSolutions::default();
+    let slots = RECENT_SLOTS as u64 * 4;
+    for slot in 1..=slots {
+        for offset in 0..(MAX_SENT_SOLUTIONS_PER_SLOT as u16 * 2) {
+            sent.insert(slot, 0, PieceOffset::from(offset));
+        }
+    }
+    assert_eq!(
+        sent.len(),
+        (RECENT_SLOTS, RECENT_SLOTS * MAX_SENT_SOLUTIONS_PER_SLOT)
+    );
+    // The oldest slots fell out, the newest are kept
+    assert!(!sent.contains(1, 0, PieceOffset::from(0)));
+    assert!(!sent.contains(slots - RECENT_SLOTS as u64, 0, PieceOffset::from(0)));
+    assert!(sent.contains(slots - RECENT_SLOTS as u64 + 1, 0, PieceOffset::from(0)));
+    assert!(sent.contains(slots, 0, PieceOffset::from(0)));
+    // Beyond the per-slot cap: not kept (the runtime rejects those tickets)
+    assert!(!sent.contains(
+        slots,
+        0,
+        PieceOffset::from(MAX_SENT_SOLUTIONS_PER_SLOT as u16)
+    ));
+    // A slot older than every kept slot is ignored, the bound holds
+    sent.insert(1, 0, PieceOffset::from(0));
+    assert!(!sent.contains(1, 0, PieceOffset::from(0)));
+    assert_eq!(sent.len().0, RECENT_SLOTS);
+}
+
+/// Ticket candidates of a piece offset sent as a consensus solution in that sector and slot get
+/// no witness (dropped before proving) and are counted; all others keep theirs
+#[test]
+fn ticket_candidates_of_sent_solutions_skipped() {
+    let sector_id = SectorId::new(Default::default(), 3, HistorySize::ONE);
+    // Every data slot has a witness, but offset 13
+    let witnesses = |_: &SectorId, offset: PieceOffset, version: u32| {
+        (u16::from(offset) != 13).then(|| DataSlotWitness {
+            version,
+            live_set_len: 4,
+            live_set_proof: LiveSetProof::default(),
+            data_segment: DataSegmentIndex(0),
+        })
+    };
+    let sent_solutions = parking_lot::Mutex::new(SentSolutions::default());
+    {
+        let mut sent = sent_solutions.lock();
+        // Sector 3 at slot 10: offsets 11 and 13 were sent
+        sent.insert(10, 3, PieceOffset::from(11));
+        sent.insert(10, 3, PieceOffset::from(13));
+        // Offset 12 was sent from another sector, and at another slot
+        sent.insert(10, 4, PieceOffset::from(12));
+        sent.insert(9, 3, PieceOffset::from(12));
+    }
+    let tickets = ExcludingSentSolutions {
+        witnesses: &witnesses,
+        sent_solutions: &sent_solutions,
+        slot: 10,
+        sector_index: 3,
+        skipped: AtomicUsize::new(0),
+    };
+    for offset in 10..16_u16 {
+        let witness = tickets.data_slot_witness(&sector_id, PieceOffset::from(offset), 2);
+        if offset == 11 || offset == 13 {
+            assert_eq!(witness, None, "offset {offset}");
+        } else {
+            assert_eq!(
+                witness,
+                witnesses(&sector_id, PieceOffset::from(offset), 2),
+                "offset {offset}"
+            );
+        }
+    }
+    // Offset 13 has no witness anyway: not counted as a duplicate
+    assert_eq!(tickets.skipped.load(Ordering::Relaxed), 1);
 }

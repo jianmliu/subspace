@@ -11,9 +11,11 @@ use crate::farm::{
 use crate::node_client::NodeClient;
 use crate::single_disk_farm::Handlers;
 use crate::single_disk_farm::metrics::SingleDiskFarmMetrics;
+use crate::tickets::SentSolutions;
 use async_lock::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use futures::StreamExt;
 use futures::channel::mpsc;
+use parking_lot::Mutex;
 use rayon::ThreadPool;
 use std::collections::HashSet;
 use std::fmt;
@@ -238,6 +240,9 @@ pub(super) struct FarmingOptions<NC, PlotAudit> {
     pub(super) cutover: Option<HistorySize>,
     pub(super) history_slots: u16,
     pub(super) data_slot_witnesses: Arc<dyn DataSlotWitnessProvider + Send + Sync>,
+    /// PoC-2: consensus solutions sent, so that the storage-ticket path of this farm does not
+    /// prove them again as tickets (the runtime would reject them as duplicates)
+    pub(super) sent_solutions: Arc<Mutex<SentSolutions>>,
 }
 
 /// Starts farming process.
@@ -270,6 +275,7 @@ where
         cutover,
         history_slots,
         data_slot_witnesses,
+        sent_solutions,
     } = farming_options;
 
     let farmer_app_info = node_client
@@ -405,6 +411,7 @@ where
                         }
                     }
 
+                    let piece_offset = solution.piece_offset;
                     let response = SolutionResponse {
                         slot_number: slot,
                         solution,
@@ -431,6 +438,11 @@ where
                         );
                         break 'solutions_processing;
                     }
+                    // Noted before the global mutex is released: the ticket path of `slot` waits
+                    // for it before auditing
+                    sent_solutions
+                        .lock()
+                        .insert(slot, sector_index, piece_offset);
 
                     let time = start.elapsed();
                     if let Some(metrics) = &metrics {

@@ -11,7 +11,9 @@ use crate::node_client::NodeClient;
 use crate::single_disk_farm::direct_io_file::DirectIoFile;
 use crate::single_disk_farm::identity::Identity;
 use crate::single_disk_farm::is_post_cutover;
-use crate::tickets::{RecentSlots, Ticket, TicketWitnesses, sign_ticket};
+use crate::tickets::{
+    ExcludingSentSolutions, RecentSlots, SentSolutions, Ticket, TicketWitnesses, sign_ticket,
+};
 use async_lock::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use futures::{FutureExt, StreamExt};
 use parity_scale_codec::Encode;
@@ -22,6 +24,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 use subspace_core_primitives::hashes::{Blake3Hash, blake3_hash};
 use subspace_core_primitives::pos::PosSeed;
@@ -66,14 +69,17 @@ pub(super) struct FarmTicketsOptions<NC> {
     pub(super) read_sector_record_chunks_mode: ReadSectorRecordChunksMode,
     /// Small pool for ticket audits and proofs, apart from the farming pool
     pub(super) thread_pool: ThreadPool,
+    /// Consensus solutions the farm sent: their `(slot, sector_index, piece_offset)` are skipped
+    /// before proving, since the runtime rejects a ticket with a consensus solution's identifier
+    pub(super) sent_solutions: Arc<Mutex<SentSolutions>>,
 }
 
 /// The range whose chunks are not submitted as tickets: the voting range when votes are possible
 /// (voting range above the block range), since consensus counts those chunks as votes. When the
 /// ranges are equal (development chains) no vote exists, and a chunk within the range is a ticket
-/// unless it won the block: the farm cannot tell from the slot which of its solutions, if any,
-/// authored the slot's block, so it submits them all and the runtime rejects the winner's ticket
-/// as a duplicate (it counted the block's own solution under the same identifier).
+/// unless the farm sent it as a consensus solution: those are skipped before proving
+/// ([`SentSolutions`]), since the runtime counts a consensus solution under the same ticket
+/// identifier and would reject the ticket as a duplicate.
 fn ticket_exclusion_range(slot_info: &SlotInfo) -> Option<SolutionRange> {
     (slot_info.voting_solution_range > slot_info.solution_range)
         .then_some(slot_info.voting_solution_range)
@@ -286,6 +292,7 @@ where
         history_slots,
         read_sector_record_chunks_mode,
         thread_pool,
+        sent_solutions,
     } = options;
     let slot = slot_info.slot_number;
     let max_tickets = data_slots.max_tickets_per_slot();
@@ -302,11 +309,27 @@ where
         return;
     }
 
+    // Consensus proving of `slot` holds the global mutex until it is done, so once it is free
+    // every consensus solution this farm sent for `slot` is in `sent_solutions` (a block at `slot`
+    // means its farmer proved it already; consensus proving of `slot` still to come, as when
+    // another farmer won the block while this farm audited, is left to the runtime's
+    // deduplication)
+    drop(global_mutex.lock().await);
+
     let start = Instant::now();
     let plot = &**plot_file;
     let witnesses = TicketWitnesses {
         witnesses: &**data_slots,
         takes_tickets: |segment| data_slots.segment_takes_tickets(segment),
+    };
+    // Ticket witnesses of one sector, withheld from the piece offsets of consensus solutions sent
+    // for `slot`: those candidates are dropped before proving
+    let sector_witnesses = |sector_index| ExcludingSentSolutions {
+        witnesses: &witnesses,
+        sent_solutions,
+        slot,
+        sector_index,
+        skipped: AtomicUsize::new(0),
     };
 
     // Audit in batches of sectors, each under short-lived metadata locks, and copy the metadata
@@ -314,6 +337,9 @@ where
     // held while proving. A plotting writer waiting for the locks (they prefer writers) waits for
     // one batch at most, and so does the consensus audit queued behind it.
     let sector_count = sectors_metadata.read().await.len();
+    // Candidates skipped, never proven, for duplicating a consensus solution the farm sent: here
+    // those of sectors left with no ticket candidate (the others count when proving below)
+    let scan_duplicates = AtomicUsize::new(0);
     let audit_batch = async |range: Range<usize>| {
         let sectors_metadata = sectors_metadata.read().await;
         // Fewer sectors than when the scan started (not expected): nothing left to audit here
@@ -337,9 +363,11 @@ where
                         let sector_index = audit_result.sector_index;
                         let candidates =
                             without_consensus(audit_result.solution_candidates, exclusion_range);
-                        // Only data slots of segments that take tickets count toward the cap:
-                        // sectors with history-slot candidates only are skipped here
-                        has_ticket_candidates::<PosTable, _, _>(
+                        // Only data slots of segments that take tickets, not sent as consensus
+                        // solutions, count toward the cap: sectors with history-slot candidates
+                        // only are skipped here
+                        let witnesses = sector_witnesses(sector_index);
+                        let found = has_ticket_candidates::<PosTable, _, _>(
                             candidates,
                             reward_address,
                             kzg,
@@ -348,14 +376,19 @@ where
                             *cutover,
                             *history_slots,
                             &witnesses,
-                        )
-                        .then(|| {
-                            batch
-                                .iter()
-                                .find(|metadata| metadata.sector_index == sector_index)
-                                .cloned()
-                        })
-                        .flatten()
+                        );
+                        if !found {
+                            scan_duplicates
+                                .fetch_add(witnesses.skipped.into_inner(), Ordering::Relaxed);
+                        }
+                        found
+                            .then(|| {
+                                batch
+                                    .iter()
+                                    .find(|metadata| metadata.sector_index == sector_index)
+                                    .cloned()
+                            })
+                            .flatten()
                     })
                     .collect::<Vec<_>>(),
             )
@@ -382,6 +415,7 @@ where
     // Taken into the node's pool; rejected by the node (invalid, or refused by its pool); not
     // submitted (connection or RPC failure)
     let (mut submitted, mut rejected, mut failed) = (0_usize, 0_usize, 0_usize);
+    let mut duplicates = scan_duplicates.into_inner();
     'sectors: for (position, sector_metadata) in candidate_sectors.iter().enumerate() {
         let sector_index = sector_metadata.sector_index;
         // Spread the proofs over the sectors: a sector's share of the proofs still allowed,
@@ -411,8 +445,10 @@ where
             let candidates = without_consensus(audit_result.solution_candidates, exclusion_range);
             let table_generator =
                 PosTable::generator_for(is_post_cutover(*cutover, candidates.history_size()));
-            // Data slots of segments that take tickets only, filtered before any proving
-            candidates
+            // Data slots of segments that take tickets only, not sent as consensus solutions,
+            // filtered before any proving
+            let witnesses = sector_witnesses(sector_index);
+            let solutions = candidates
                 .into_data_slot_solutions(
                     reward_address,
                     kzg,
@@ -422,11 +458,22 @@ where
                     *history_slots,
                     &witnesses,
                 )
-                .map(Some)
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+            Ok::<_, String>(Some((solutions, witnesses.skipped.load(Ordering::Relaxed))))
         });
         let mut solutions = match solutions {
-            Ok(Some(solutions)) => solutions,
+            Ok(Some((solutions, skipped))) => {
+                if skipped > 0 {
+                    debug!(
+                        %slot,
+                        %sector_index,
+                        %skipped,
+                        "PoC-2: ticket candidates skipped, sent as consensus solutions"
+                    );
+                }
+                duplicates += skipped;
+                solutions
+            }
             Ok(None) => continue,
             Err(error) => {
                 debug!(%slot, %sector_index, %error, "PoC-2: no ticket candidates from sector");
@@ -501,6 +548,7 @@ where
             %submitted,
             %rejected,
             %failed,
+            skipped_duplicates = %duplicates,
             time = ?start.elapsed(),
             "PoC-2: storage tickets"
         );

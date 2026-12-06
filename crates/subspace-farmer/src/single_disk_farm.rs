@@ -43,6 +43,7 @@ use crate::single_disk_farm::plotting::{
 };
 use crate::single_disk_farm::reward_signing::reward_signing;
 use crate::single_disk_farm::tickets::{FarmTicketsOptions, farm_tickets};
+use crate::tickets::SentSolutions;
 use crate::utils::tokio_rayon_spawn_handler;
 use crate::{KNOWN_PEERS_CACHE_SIZE, farm};
 use async_lock::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
@@ -1222,6 +1223,10 @@ impl SingleDiskFarm {
             }));
         }
 
+        // PoC-2: consensus solutions this farm sent (blocks or votes), which its ticket path skips
+        // (same process in cluster mode too: farming and tickets both run in the farm)
+        let sent_solutions = Arc::new(Mutex::new(SentSolutions::default()));
+
         // PoC-2: storage tickets, on a chain with data slots; apart from farming (own thread and
         // thread pool, never fails the farm)
         if let Some(data_slots) = data_slots
@@ -1252,6 +1257,7 @@ impl SingleDiskFarm {
                 history_slots,
                 read_sector_record_chunks_mode,
                 thread_pool: tickets_thread_pool,
+                sent_solutions: Arc::clone(&sent_solutions),
             };
             let tickets_join_handle = task::spawn_blocking({
                 let mut start_receiver = start_sender.subscribe();
@@ -1308,6 +1314,7 @@ impl SingleDiskFarm {
             let node_client = node_client.clone();
             let span = span.clone();
             let global_mutex = Arc::clone(&global_mutex);
+            let sent_solutions = Arc::clone(&sent_solutions);
 
             move || {
                 let _span_guard = span.enter();
@@ -1338,6 +1345,7 @@ impl SingleDiskFarm {
                         cutover,
                         history_slots,
                         data_slot_witnesses,
+                        sent_solutions,
                     };
                     farming::<PosTable, _, _>(farming_options).await
                 };
