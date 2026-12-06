@@ -147,6 +147,15 @@ In networks of 16 and 32 nodes (2 segments, r_c = 4, S_e up to 4):
 
 Fixed during the runs: `GenericRequestHandler` serves one request at a time and drops beyond a queue of 50, which caused 3 false alarms at 16 nodes. Custodians now keep the extension their check computed, and samplers retry in rounds with back-off and doubling timeouts. About 0.1% of lookups missed custodians in one era; samplers now look up once more after a failed round. Deviation: a custodian's check skips the record-commitment MSM, since the batched proof-set check already binds the record to `C_row`, which brings it from 0.6 s to 0.36 s (to revisit in AIP-7 Section 5). Not done: reconstructors, churn and handover at era change, selective custodians and fork choice, networks above 32 nodes, real bandwidth limits.
 
+## 11c. Fork-choice event simulation (step 4, first part)
+
+[`fork_choice/`](./fork_choice/) simulates one contested `mark_live` block under selective availability: an adversary's share `α`, a convinced share `q` of honest power, and a time `τ` at which the blob reaches the unconvinced nodes. It ran 1,000 runs per cell over a grid of these.
+
+- **AIP-7 as written is not safe.** `T_retry < K` does not prevent an irreversible archiving split. When the side with the data is about as heavy as the rest, convinced and unconvinced nodes archive conflicting chains: 12% of runs with no adversary and `q` = 0.5, 59% with `q` = 0.6, and 42% with `α` = 0.25 and `q` = 0.4. Changing `T_retry` from 20 to 300 blocks does not change this.
+- **Proposed fix:** re-admit `B` when the blob becomes available after `T_retry`, and add an archiving guard. A node never archives past `h(B)` on a branch without `B` if it has seen the chain through `B` at archiving depth while that chain was not lighter by more than 6 blocks. It had no split in 312,000 runs, including 3 s propagation delays.
+- **Cost of the fix:** unconvinced nodes stall finality, but only when the convinced side was competitive and the data never arrives. This happens in at most 0.7% of runs when the adversary acts almost alone, and the stall ends when the data arrives.
+- **Fast verdicts are harmless:** with the verdict times measured in step 2 (8 s and 31 s), no rule ever split.
+
 ## 11. Work breakdown
 
 | Step | Content | Effort (person-weeks) |
