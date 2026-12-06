@@ -42,6 +42,8 @@ impl Default for EraParams {
 struct FeedInner {
     era: EraParams,
     segments: BTreeMap<DataIndex, SegmentAnnouncement>,
+    /// Segments whose blob a block marked `Live` (`mark_live`), and when this feed saw it
+    live: BTreeMap<DataIndex, Instant>,
 }
 
 /// The `PendingFeed` of the design (Section 3), a mock shared by all nodes of a test network:
@@ -58,6 +60,7 @@ impl PendingFeed {
             inner: RwLock::new(FeedInner {
                 era,
                 segments: BTreeMap::new(),
+                live: BTreeMap::new(),
             }),
         }
     }
@@ -82,7 +85,25 @@ impl PendingFeed {
 
     /// The segment is no longer `Pending`.
     pub fn remove(&self, data_index: DataIndex) {
-        self.inner.write().segments.remove(&data_index);
+        let mut inner = self.inner.write();
+        inner.segments.remove(&data_index);
+        inner.live.remove(&data_index);
+    }
+
+    /// A block marks the segment's blob `Live` (`mark_live`, AIP-7 Section 4). The segment stays
+    /// in the feed: nodes that have not found it available keep sampling it (the block is
+    /// pending validity for them), and reconstructors use the mark as their trigger. A mark for a
+    /// segment not in the feed is ignored.
+    pub fn mark_live(&self, data_index: DataIndex) {
+        let mut inner = self.inner.write();
+        if inner.segments.contains_key(&data_index) {
+            inner.live.entry(data_index).or_insert_with(Instant::now);
+        }
+    }
+
+    /// When the segment was marked `Live`, if it was.
+    pub fn live_since(&self, data_index: DataIndex) -> Option<Instant> {
+        self.inner.read().live.get(&data_index).copied()
     }
 
     /// A pending segment.

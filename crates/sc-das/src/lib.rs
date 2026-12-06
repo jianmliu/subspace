@@ -24,9 +24,14 @@
 //! overlap, [`node::DasConfig::handover_overlap`]), the same pull for joining nodes and repair
 //! under churn ([`custody::CustodyManager::refresh_from_lookups`]), and selective serving as an
 //! adversary model ([`node::ServePolicy`]).
+//! - [`availability`] (step 4): each node's own loop over pending segments: sampling,
+//!   re-sampling with back-off after a failed verdict, and the reconstructors' automatic
+//!   trigger (on `mark_live` with failed sampling or failing samplers' requests), with FK20
+//!   split among several reconstructors.
 //! - [`metrics`]: per-node counters for the test network.
 //! - [`testing`]: helpers for in-process test networks.
 
+pub mod availability;
 pub mod custody;
 pub mod metrics;
 pub mod node;
@@ -37,5 +42,5 @@ pub mod store;
 pub mod testing;
 pub mod writer;
 
-pub use node::{DasConfig, DasNode};
+pub use node::{DasConfig, DasNode, EarlyStart, ReconstructPolicy};
 pub use segments::{EraParams, PendingFeed, SegmentAnnouncement};

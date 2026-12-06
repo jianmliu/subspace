@@ -5,7 +5,7 @@
 use futures::future::join_all;
 use sc_das::testing::{start_node, zero_segment};
 use sc_das::writer::{load_segment, push_segment};
-use sc_das::{DasConfig, DasNode, EraParams, PendingFeed};
+use sc_das::{DasConfig, DasNode, EraParams, PendingFeed, ReconstructPolicy};
 
 use std::sync::Arc;
 
@@ -33,6 +33,15 @@ pub fn config() -> DasConfig {
         pull_parallel: 2,
         extended_cache_rows: 256,
         handover_overlap: Duration::from_secs(120),
+        // The availability loop (only `trigger.rs` starts it): short waits for a quick test.
+        resample_backoff: Duration::from_secs(3),
+        resample_backoff_max: Duration::from_secs(10),
+        reconstruct: ReconstructPolicy {
+            collect_window: Duration::from_secs(10),
+            backoff: Duration::from_secs(5),
+            max_attempts: 2,
+            ..ReconstructPolicy::default()
+        },
         ..DasConfig::default()
     }
 }

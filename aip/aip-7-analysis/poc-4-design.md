@@ -4,7 +4,7 @@
 |---|---|
 | **Covers** | [AIP-7](../aip-7-data-availability-sampling-draft.md): the 16-cell group sample protocol, row custody by stratum, samples routed to custodians, writer-computed FK20 proof sets, and the pending-validity rule |
 | **Plan** | [implementation plan](../implementation-plan.md), PoC-4: `subspace-networking`, fork choice, level L2, 4–6 person-weeks |
-| **Status** | Design, 2026-12-05. Steps 1–3 built and measured (Sections 11a, 11b, 11d, 11e); fork-choice event simulation (Section 11c) |
+| **Status** | Design, 2026-12-05. Steps 1–3 built and measured (Sections 11a, 11b, 11d, 11e); automatic reconstruction (Section 11f); fork-choice event simulation (Section 11c) |
 | **Code base** | this repository at `6cb26d4c6` |
 
 This document turns AIP-7 into a code-level plan for PoC-4: what the PoC answers, the crates and messages, how custody and sampling work on the existing DSN, a test network with adversaries, the fork-choice part, measurements, and tests. AIP-7's figures so far come from a CPU benchmark (FK20 and sample checks, `analysis/das_serving` in the research material) and a capacity model ([`custody/`](./custody/)). PoC-4 is the first test on a real network.
@@ -186,6 +186,17 @@ Both remaining false-alarm causes of step 3 were found by instrumentation and fi
 
 Adopted in AIP-7 Section 5 (*Finding custodians*).
 
+## 11f. Step 4: automatic reconstruction and healing times
+
+Step 3's stalls end only when data arrives, so reconstruction now starts on its own ([`das_testnet/step4/`](./das_testnet/step4/)). Runs used 64 nodes (16 adversaries, 48 honest, 24 favoured); `c` is the number of captured rows, those whose 4 custodians are all adversarial.
+
+- **Trigger.** A reconstructor reconstructs a segment when (a) its own sampling failed and it has not found the segment available since, or (b) at least 2 distinct peers asked it for samples of rows it does not hold. Samplers fall back to reconstructors only after every custodian of a row failed, so (b) costs no new message and also covers an adversary that serves the reconstructor itself. An attempt collects rows in passes; with ≥ 128 rows it decodes, computes FK20 for its share, re-seeds custodians and serves the recovered rows; with fewer it backs off (60 s, 120 s) and gives up after 3 attempts. One reconstruction at a time per node. Several reconstructors split the missing rows by rendezvous hashing over (segment, row, peer); a split by closeness to the custody key failed, because captured rows share custodians and their keys cluster.
+- **Re-sampling.** Every node re-samples a segment it found unavailable, with fresh draws, after 10 s, doubling to 60 s. Before this step nothing re-sampled.
+- **Healing time** (all 48 honest nodes available). With the trigger at `mark_live`: one reconstructor 141 s at `c` = 8, 315–334 s at `c` = 30–40; two reconstructors 239–240 s at `c` = 30–33, with no row computed twice; trigger (b) alone gives the same times. Without a reconstructor: not healed in 300 s at `c` = 40. Starting as soon as (a) or (b) holds, without waiting for `mark_live`: healed 139–234 s after the verdict, before any `mark_live` block can exist (≥ 600 s), so **τ = 0** for the fork-choice simulation. In one run at `c` = 40 FK20 took about 193 s of the time and 386 of 490 reconstructor core-s; healing came through the reconstructor serving samples, since re-seeding to adversarial custodians is refused.
+- **Honest network:** the trigger never fired and nobody re-sampled. **Unrecoverable data** (colluding writer): each reconstructor held 127 rows in each of 3 attempts, spent about 50 core-s, gave up, and convinced no extra node.
+- **For AIP-7.** Start reconstruction on (a) or (b) and no later than `mark_live`, rather than at `mark_live`; custodians keep proof sets until the `mark_live` block is archived; samplers fall back to reconstructors when custodians answer "don't have", not only when unreachable; AIP-7 does not yet say how samplers find reconstructors and their addresses.
+- **Not resolved:** cost of re-sampling many unrecoverable segments; two Sybil peers can force one collect-and-decode (about 120 core-s) per Live segment; reconstructors leaving mid-way and the concurrency cap untested.
+
 ## 11. Work breakdown
 
 | Step | Content | Effort (person-weeks) |
@@ -226,5 +237,5 @@ Steps 1–4 (4–4.5 person-weeks) answer questions 1–4 and the simulated half
   - 再接进节点：含 `mark_live` 而本节点尚未确认可用的区块按待定导入，不计权重、不在其上出块、不越过它归档，可用后补算权重，T_retry 后视为无效。
 - **对抗场景**：扣留数据的写入者、错误证明、不一致的校验行、选择性托管节点、沉默托管节点、节点进出。
 - **规模**：4 核云主机单进程约 32–64 个节点，几百个节点要用 Mac mini 或多台机器。这个规模下公式给出 S_e = 1，分层通过人为调高 S_e 来测，结果按主题报告以便外推。
-- **第 3 步结果**：重建者在拿到 ≥ 128 行时恢复其余行（32 节点下解码 7.7 秒，FK20 每行每核 8.7 秒、占 97%），48 秒内所有行恢复 4 个持有者；127 行时不恢复，所有节点判为不可用。64 节点：诚实抽样 128/128 可用，中位 10.6 秒，扣留全部被发现，无误报。era 交接：新托管者全部从上一 era 托管者拉行；抽样节点也问上一 era 托管者时全部 64 个节点 18 秒内通过，否则全部失败；4/64 个节点到 T_s 时尚未拿到自己的新行，AIP-7 需要交接期规则。节点进出（300 秒换掉 78%）：没有行丢失全部持有者，起初有 11% 的误报；第 3b 步查明是保管刷新堆积占满出站请求名额，修复后 254 次判定无一误报；128 节点时查找到的保管者因缺地址无法拨号，改为沿用查找结果的地址后失败请求归零。选择性托管：只有 4 个托管者全是对手的行才会分裂视图，诚实重建者能修复所有分裂；数据可恢复但只服务一半诚实节点时被说服的比例为 50–88%，与写入者合谋时为 0–17%。第二轮分叉选择仿真（逐节点、实测输入、三个争议区块）发现归档保护须按分叉点而不是 `h(B)` 判断，否则三个争议区块时 10,800 次中分叉 333 次；按分叉点则从不分叉。停顿只能靠数据到达结束，所以重建应自动触发。128 节点已到单机上限，更大规模需要多台机器。
+- **第 3 步结果**：重建者在拿到 ≥ 128 行时恢复其余行（32 节点下解码 7.7 秒，FK20 每行每核 8.7 秒、占 97%），48 秒内所有行恢复 4 个持有者；127 行时不恢复，所有节点判为不可用。64 节点：诚实抽样 128/128 可用，中位 10.6 秒，扣留全部被发现，无误报。era 交接：新托管者全部从上一 era 托管者拉行；抽样节点也问上一 era 托管者时全部 64 个节点 18 秒内通过，否则全部失败；4/64 个节点到 T_s 时尚未拿到自己的新行，AIP-7 需要交接期规则。节点进出（300 秒换掉 78%）：没有行丢失全部持有者，起初有 11% 的误报；第 3b 步查明是保管刷新堆积占满出站请求名额，修复后 254 次判定无一误报；128 节点时查找到的保管者因缺地址无法拨号，改为沿用查找结果的地址后失败请求归零。选择性托管：只有 4 个托管者全是对手的行才会分裂视图，诚实重建者能修复所有分裂；数据可恢复但只服务一半诚实节点时被说服的比例为 50–88%，与写入者合谋时为 0–17%。第二轮分叉选择仿真（逐节点、实测输入、三个争议区块）发现归档保护须按分叉点而不是 `h(B)` 判断，否则三个争议区块时 10,800 次中分叉 333 次；按分叉点则从不分叉。停顿只能靠数据到达结束，所以重建应自动触发。第 4 步实现了自动触发：重建者在自己抽样失败、或至少 2 个对等节点向它要自己没有的行的样本时开始重建，多个重建者按 rendezvous 哈希分行；不可用时所有节点每 10–60 秒用新样本重抽。在 `mark_live` 时触发，一个重建者 141–334 秒治愈（随被俘行数增长），两个 239–240 秒；不等 `mark_live` 提前开始则在裁决后 139–234 秒治愈，早于任何 `mark_live` 区块，即 τ = 0。数据不可恢复时重建者尝试 3 次后放弃，不说服任何额外节点。128 节点已到单机上限，更大规模需要多台机器。
 - **工作量**：约 5–5.5 人周；前四步 4–4.5 人周，可与 PoC-2 并行。

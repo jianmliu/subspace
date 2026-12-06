@@ -432,6 +432,12 @@ impl CustodyManager {
         self.addresses.lock().get(peer).cloned().unwrap_or_default()
     }
 
+    /// Remember addresses of a peer that lookups do not find (a reconstructor, which is a
+    /// Kademlia client), to dial it with requests.
+    pub fn remember_addresses(&self, peer: PeerId, addresses: Vec<Multiaddr>) {
+        self.addresses.lock().insert(peer, addresses);
+    }
+
     /// DHT lookups of this node in progress.
     pub fn lookups_in_flight(&self) -> usize {
         self.lookups_in_flight.load(Ordering::Relaxed)

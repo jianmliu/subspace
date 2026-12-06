@@ -50,7 +50,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
-use subspace_das::row::{ExtendedRow, Row};
 use subspace_das::{DasSetup, DataIndex, ROWS, RowIndex};
 use subspace_networking::libp2p::PeerId;
 use tokio::sync::Semaphore;
@@ -713,57 +712,6 @@ async fn churn(args: Args, segments: Vec<SegmentData>, mut out: Out) {
 
 // ---------------------------------------------------------------------------------------------
 // Selective custodians.
-
-/// Put rows into the stores of their self-assigned custodians that pass `filter`.
-/// Put rows into the stores of their self-assigned custodians that pass `filter`, with the
-/// row extensions a custodian's check would have left in its cache (computed once, shared).
-fn seed_filtered(
-    net: &Net,
-    d: DataIndex,
-    seg: &SegmentData,
-    extended: &[Arc<ExtendedRow>],
-    rows: &[u8],
-    filter: impl Fn(usize) -> bool,
-) {
-    for &r in rows {
-        let stored = seg.rows[usize::from(r)].clone();
-        for (i, n) in net.nodes.iter().enumerate() {
-            if filter(i) && n.custody.is_custodian(d, RowIndex(r)) {
-                n.store.insert((d, RowIndex(r)), stored.clone());
-                n.store
-                    .put_extended((d, RowIndex(r)), Arc::clone(&extended[usize::from(r)]));
-            }
-        }
-    }
-}
-
-/// The 256 extended rows of a segment (one FFT each, on all cores).
-fn extend_all(seg: &SegmentData) -> Vec<Arc<ExtendedRow>> {
-    let setup = DasSetup::get();
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let out: parking_lot::Mutex<Vec<Option<Arc<ExtendedRow>>>> =
-        parking_lot::Mutex::new(vec![None; ROWS]);
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    if i >= ROWS {
-                        break;
-                    }
-                    let chunks = seg.rows[i].record.as_chunks::<32>().0;
-                    let row = Row::from_chunks(&setup, chunks).expect("valid record");
-                    out.lock()[i] = Some(Arc::new(row.extend(&setup)));
-                }
-            });
-        }
-    });
-    out.into_inner()
-        .into_iter()
-        .map(|e| e.expect("all rows"))
-        .collect()
-}
 
 async fn selective(args: Args, segments: Vec<SegmentData>, mut out: Out) {
     let cpu = Arc::new(Semaphore::new(args.cpu));

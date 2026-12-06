@@ -1,0 +1,18 @@
+era 1 β 0.25: 16 adversaries, 30 captured rows
+2026-12-06T17:39:20.686155Z reconstruction: decoded and re-seeded d=1001 held=226 recovered=30 left=0 accepted=0 secs=240.186724393
+| 1 | 1 | A1 | 30 | 48 | 24 | 48 / 48 | 324 s | R1: OwnSampling, 1, 226, 30 + 0, 240 s | 82 / 20 / 289 | 25403 |
+2026-12-06T17:43:47.919708Z reconstruction: decoded and re-seeded d=1002 held=226 recovered=12 left=18 accepted=0 secs=147.892996825
+2026-12-06T17:44:12.245750Z reconstruction: decoded and re-seeded d=1002 held=226 recovered=18 left=12 accepted=0 secs=172.457447748
+| 2 | 1 | A2 | 30 | 48 | 24 | 48 / 48 | 239 s | R1: OwnSampling, 1, 226, 12 + 0, 148 s; R2: OwnSampling, 1, 226, 18 + 0, 172 s | 95 / 22 / 101; 93 / 22 / 150 | 24463 |
+2026-12-06T17:52:11.155025Z reconstruction: decoded and re-seeded d=1003 held=226 recovered=9 left=21 accepted=0 secs=140.896255536
+2026-12-06T17:53:00.453627Z reconstruction: decoded and re-seeded d=1003 held=226 recovered=21 left=9 accepted=0 secs=189.938504713
+| 3 | 1 | E2 | 30 | 48 | 24 | 48 / 48 | 0 s (234 s after the verdict point) | R1: Evidence, 1, 226, 9 + 0, 113 s; R2: Evidence, 1, 226, 21 + 0, 162 s | 100 / 23 / 75; 96 / 24 / 171 | 23523 |
+era 2 β 0.25: 16 adversaries, 33 captured rows
+2026-12-06T18:05:12.587663Z reconstruction: decoded and re-seeded d=2004 held=223 recovered=33 left=0 accepted=0 secs=232.541969126
+| 4 | 2 | A1 | 33 | 48 | 24 | 48 / 48 | 315 s | R1: OwnSampling, 1, 223, 33 + 0, 233 s | 80 / 20 / 266 | 24291 |
+2026-12-06T18:10:04.400885Z reconstruction: decoded and re-seeded d=2005 held=223 recovered=16 left=17 accepted=0 secs=173.978332515
+2026-12-06T18:10:13.191728Z reconstruction: decoded and re-seeded d=2005 held=223 recovered=17 left=16 accepted=0 secs=182.769303904
+| 5 | 2 | A2 | 33 | 48 | 24 | 48 / 48 | 240 s | R1: OwnSampling, 1, 223, 16 + 0, 174 s; R2: OwnSampling, 1, 223, 17 + 0, 183 s | 99 / 22 / 148; 99 / 21 / 158 | 23976 |
+2026-12-06T18:18:55.232006Z reconstruction: decoded and re-seeded d=2006 held=223 recovered=16 left=17 accepted=0 secs=174.414132588
+2026-12-06T18:19:02.866771Z reconstruction: decoded and re-seeded d=2006 held=223 recovered=17 left=16 accepted=0 secs=182.048963023
+| 6 | 2 | E2 | 33 | 48 | 24 | 48 / 48 | 0 s (234 s after the verdict point) | R1: Evidence, 1, 223, 17 + 0, 154 s; R2: Evidence, 1, 223, 16 + 0, 146 s | 104 / 24 / 151; 103 / 24 / 143 | 24415 |

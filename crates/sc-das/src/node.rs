@@ -1,5 +1,6 @@
 //! One node's DAS state, its request handlers, and custody intake.
 
+use crate::availability::SegmentStatus;
 use crate::custody::{CustodyManager, LookupMode};
 use crate::metrics::NodeMetrics;
 use crate::segments::{ManifestCache, PendingFeed};
@@ -7,7 +8,7 @@ use crate::store::{CustodyStore, RowKey, StoredRow};
 use futures::StreamExt;
 use parity_scale_codec::Encode;
 use parking_lot::{Mutex, RwLock};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -16,7 +17,7 @@ use subspace_das::proof_set::{PROOF_BYTES, PROOF_SET_BYTES, ProofSet, verify_pro
 use subspace_das::row::{ExtendedRow, Row};
 use subspace_das::{CheckedManifest, DasSetup, DataIndex, GroupIndex, RowIndex};
 use subspace_networking::Node;
-use subspace_networking::libp2p::PeerId;
+use subspace_networking::libp2p::{Multiaddr, PeerId};
 use subspace_networking::protocols::request_response::handlers::das::{
     DasGroupCells, DasRowOfferRequest, DasRowOfferRequestHandler, DasRowOfferResponse,
     DasRowRequest, DasRowRequestHandler, DasRowResponse, DasSampleRequest, DasSampleRequestHandler,
@@ -79,6 +80,81 @@ pub struct DasConfig {
     /// node's custody intake (row checks during a handover) does not delay its samples' checks.
     /// In a test network it stands for the cores a node would use for sampling.
     pub verify_cpu: Option<Arc<Semaphore>>,
+    /// Re-sampling a segment found unavailable ([`DasNode::start_driver`]): the wait after the
+    /// first failed verdict; it doubles with each further failed round, up to
+    /// `resample_backoff_max`, with ±20% jitter. Each round draws fresh samples.
+    pub resample_backoff: Duration,
+    /// Longest wait between sampling rounds of a segment found unavailable
+    pub resample_backoff_max: Duration,
+    /// How often the driver looks at the chain feed
+    pub driver_tick: Duration,
+    /// The automatic reconstruction trigger of a reconstructor
+    pub reconstruct: ReconstructPolicy,
+}
+
+/// When and how a reconstructor reconstructs a segment on its own ([`DasNode::start_driver`],
+/// [`crate::availability`]).
+#[derive(Debug, Clone)]
+pub struct ReconstructPolicy {
+    /// How long one attempt collects rows from custodians (and other reconstructors)
+    pub collect_window: Duration,
+    /// Wait before the next attempt after one that held fewer than 128 rows; doubles per attempt
+    pub backoff: Duration,
+    /// Attempts per segment before giving up (each one only pulls rows still missing)
+    pub max_attempts: u32,
+    /// Reconstructions a node runs at once (FK20 costs about 8.7 s per row per core)
+    pub max_concurrent: usize,
+    /// Threads for decoding and FK20 (CPU permits taken from [`DasConfig::cpu`]; must not
+    /// exceed its permits)
+    pub threads: usize,
+    /// Distinct peers whose sample requests for rows this reconstructor lacks make it start
+    /// even if its own sampling succeeded (an adversary can serve reconstructors selectively)
+    pub evidence_peers: usize,
+    /// Split FK20 among reconstructors: each computes proof sets only for its share of the missing
+    /// rows (rendezvous hashing over the known reconstructors), and covers the rest later if they
+    /// are still missing
+    pub split: bool,
+    /// Least wait before covering rows left to other reconstructors
+    pub cover_after: Duration,
+    /// FK20 time per row and thread that a reconstructor assumes for the others' share when it
+    /// decides how long to wait before covering it (measured: 8.7 s)
+    pub fk20_row_estimate: Duration,
+    /// Collection passes of one attempt: a pass that still got rows is followed by another
+    pub collect_passes: u32,
+    /// What a reconstructor does before a block marks the segment `Live`
+    /// ([`EarlyStart::No`] by default, as AIP-7 is written)
+    pub early: EarlyStart,
+}
+
+/// What a reconstructor does about a segment its own sampling found unavailable before any block
+/// marks it `Live`. `mark_live` comes at least `D_s` (100 blocks, about 600 s) after the segment
+/// became `Pending`; a verdict comes after at most `T_s` (30 s).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EarlyStart {
+    /// Nothing: wait for `mark_live` (the trigger as AIP-7 states it)
+    No,
+    /// Collect rows only (no decoding or FK20), so that the attempt at `mark_live` only decodes
+    Collect,
+    /// Reconstruct at once on the trigger's conditions, without waiting for `mark_live`
+    Reconstruct,
+}
+
+impl Default for ReconstructPolicy {
+    fn default() -> Self {
+        Self {
+            collect_window: Duration::from_secs(30),
+            backoff: Duration::from_secs(60),
+            max_attempts: 3,
+            max_concurrent: 1,
+            threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
+            evidence_peers: 2,
+            split: true,
+            cover_after: Duration::from_secs(30),
+            fk20_row_estimate: Duration::from_secs(10),
+            collect_passes: 4,
+            early: EarlyStart::No,
+        }
+    }
 }
 
 impl Default for DasConfig {
@@ -101,6 +177,10 @@ impl Default for DasConfig {
                 std::thread::available_parallelism().map_or(1, |n| n.get()),
             )),
             verify_cpu: None,
+            resample_backoff: Duration::from_secs(10),
+            resample_backoff_max: Duration::from_secs(60),
+            driver_tick: Duration::from_millis(250),
+            reconstruct: ReconstructPolicy::default(),
         }
     }
 }
@@ -173,6 +253,12 @@ pub struct DasNode {
     policy: RwLock<ServePolicy>,
     sample_previous: AtomicBool,
     pub(crate) request_log: Mutex<Option<Vec<crate::sampler::RequestRecord>>>,
+    /// Per pending segment: sampling rounds, verdicts, reconstruction ([`crate::availability`])
+    pub(crate) status: Mutex<HashMap<DataIndex, SegmentStatus>>,
+    /// At a reconstructor: peers that asked it for samples of rows it does not hold, by segment
+    pub(crate) evidence: Mutex<HashMap<DataIndex, HashSet<PeerId>>>,
+    pub(crate) reconstructions: Arc<Semaphore>,
+    pub(crate) early: Mutex<EarlyStart>,
 }
 
 impl DasNode {
@@ -199,6 +285,10 @@ impl DasNode {
             policy: RwLock::default(),
             sample_previous: AtomicBool::new(config.sample_previous_custodians),
             request_log: Mutex::default(),
+            status: Mutex::default(),
+            evidence: Mutex::default(),
+            reconstructions: Arc::new(Semaphore::new(config.reconstruct.max_concurrent.max(1))),
+            early: Mutex::new(config.reconstruct.early),
             setup,
             config,
             feed,
@@ -267,6 +357,11 @@ impl DasNode {
         self.reconstructor.store(on, Ordering::Relaxed);
     }
 
+    /// Set [`ReconstructPolicy::early`] (initially from the configuration).
+    pub fn set_early_start(&self, early: EarlyStart) {
+        *self.early.lock() = early;
+    }
+
     /// Whether this node is a reconstructor.
     pub fn is_reconstructor(&self) -> bool {
         self.reconstructor.load(Ordering::Relaxed)
@@ -307,6 +402,17 @@ impl DasNode {
     /// Nodes asked for samples when all custodians of a row fail.
     pub fn set_reconstructors(&self, peers: Vec<PeerId>) {
         *self.reconstructors.write() = peers;
+    }
+
+    /// As [`DasNode::set_reconstructors`], with the reconstructors' addresses: reconstructors are
+    /// Kademlia clients, which lookups do not return, so a node needs their addresses (as they
+    /// would advertise them) to dial them when no connection is open.
+    pub fn set_reconstructors_with_addresses(&self, peers: Vec<(PeerId, Multiaddr)>) {
+        for (peer, address) in &peers {
+            self.custody
+                .remember_addresses(*peer, vec![address.clone()]);
+        }
+        self.set_reconstructors(peers.into_iter().map(|(p, _)| p).collect());
     }
 
     pub(crate) fn reconstructors(&self) -> Vec<PeerId> {
@@ -385,6 +491,9 @@ impl DasNode {
         }
         let key = (DataIndex(request.data_index), RowIndex(request.row));
         let stored = self.store.get(&key);
+        if stored.is_none() && self.is_reconstructor() {
+            self.note_fallback_miss(key.0, peer);
+        }
         let ext = match stored {
             Some(_) => self.extended_row(key).await,
             None => None,
