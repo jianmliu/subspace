@@ -51,7 +51,8 @@ fn phi_split_and_recent_history() {
     for s in 0..200 {
         let id = sector(s);
         for o in 0..h {
-            let p = derive_history_piece(&id, PieceOffset::from(o), history_size, h, recent, fraction);
+            let p =
+                derive_history_piece(&id, PieceOffset::from(o), history_size, h, recent, fraction);
             assert!(u64::from(p) < 1508 * 256);
             if o < 100 && o % 2 == 1 {
                 assert!(u64::from(p) >= recent_start, "offset {o} must be recent");
@@ -81,7 +82,10 @@ fn data_slots_are_uniform() {
     let n = sectors * u64::from(M - h);
     let chi2 = |counts: &[u64]| {
         let e = n as f64 / counts.len() as f64;
-        counts.iter().map(|c| (*c as f64 - e).powi(2) / e).sum::<f64>()
+        counts
+            .iter()
+            .map(|c| (*c as f64 - e).powi(2) / e)
+            .sum::<f64>()
     };
     // 1% critical values: df 999 ≈ 1106.7, df 255 ≈ 310.5
     let (c1, c2) = (chi2(&seg), chi2(&pos));
@@ -100,8 +104,17 @@ fn live_set_proofs() {
         for i in [0, len / 2, len - 1] {
             let seg = ls.segments[i as usize];
             let p = ls.proof(i);
-            assert!(verify_membership(&root, len, i, seg, &p), "len {len} index {i}");
-            assert!(!verify_membership(&root, len, i, DataSegmentIndex(seg.0 + 1), &p));
+            assert!(
+                verify_membership(&root, len, i, seg, &p),
+                "len {len} index {i}"
+            );
+            assert!(!verify_membership(
+                &root,
+                len,
+                i,
+                DataSegmentIndex(seg.0 + 1),
+                &p
+            ));
             assert!(!verify_membership(&root, len + 1, i, seg, &p));
             if len > 1 {
                 assert!(!verify_membership(&root, len, (i + 1) % len, seg, &p));
@@ -110,7 +123,13 @@ fn live_set_proofs() {
                 assert!(!verify_membership(&root, len, i, seg, &bad));
             }
         }
-        assert!(!verify_membership(&root, len, len, ls.segments[0], &ls.proof(0)));
+        assert!(!verify_membership(
+            &root,
+            len,
+            len,
+            ls.segments[0],
+            &ls.proof(0)
+        ));
     }
 }
 
@@ -161,7 +180,8 @@ fn data_slot_verification() {
     let status = Cell::new(SegmentStatus::Live);
     let live_root = |v: u32| f.live.get(v as usize).map(LiveSet::root);
     let commitment = f.segment.header.segment_commitment();
-    let data_segment = |i: DataSegmentIndex| (i == DataSegmentIndex(13)).then(|| (commitment, status.get()));
+    let data_segment =
+        |i: DataSegmentIndex| (i == DataSegmentIndex(13)).then(|| (commitment, status.get()));
     let params = DataSlotCheckParams {
         history_slots: h,
         max_pieces_in_sector: M,
@@ -173,7 +193,12 @@ fn data_slot_verification() {
     // Find a (sector, offset) whose slot at version `current` points at segment 13
     let (id, offset) = (0..)
         .flat_map(|s| (h..M).map(move |o| (s, o)))
-        .find(|(s, o)| derive_data_slot(&sector(*s), PieceOffset::from(*o), current, 10).unwrap().live_index == 3)
+        .find(|(s, o)| {
+            derive_data_slot(&sector(*s), PieceOffset::from(*o), current, 10)
+                .unwrap()
+                .live_index
+                == 3
+        })
         .map(|(s, o)| (sector(s), PieceOffset::from(o)))
         .unwrap();
     let make = |version: u32| {
@@ -215,23 +240,38 @@ fn data_slot_verification() {
         status.set(s);
         assert_eq!(check(&w, pos, offset).is_ok(), ok, "{s:?}");
         if !ok {
-            assert_eq!(check(&w, pos, offset), Err(DataSlotError::SegmentNotLive(s)));
+            assert_eq!(
+                check(&w, pos, offset),
+                Err(DataSlotError::SegmentNotLive(s))
+            );
         }
     }
     status.set(SegmentStatus::Live);
 
     // Wrong position within the right segment
     let wrong_pos = (pos + 1) % 256;
-    assert_eq!(check(&w, wrong_pos, offset), Err(DataSlotError::InvalidPiece));
+    assert_eq!(
+        check(&w, wrong_pos, offset),
+        Err(DataSlotError::InvalidPiece)
+    );
     // History slot presented as a data slot; offset out of range
-    assert_eq!(check(&w, pos, PieceOffset::from(h - 1)), Err(DataSlotError::NotADataSlot));
-    assert_eq!(check(&w, pos, PieceOffset::from(M)), Err(DataSlotError::OffsetOutOfRange));
+    assert_eq!(
+        check(&w, pos, PieceOffset::from(h - 1)),
+        Err(DataSlotError::NotADataSlot)
+    );
+    assert_eq!(
+        check(&w, pos, PieceOffset::from(M)),
+        Err(DataSlotError::OffsetOutOfRange)
+    );
     // Versions: empty and future are rejected; there is no lower bound (no forced refresh)
     let mut e = w.clone();
     e.version = EMPTY_SLOT;
     assert_eq!(check(&e, pos, offset), Err(DataSlotError::EmptySlot));
     e.version = current + 1;
-    assert_eq!(check(&e, pos, offset), Err(DataSlotError::VersionFromFuture));
+    assert_eq!(
+        check(&e, pos, offset),
+        Err(DataSlotError::VersionFromFuture)
+    );
     // A wrong live-set proof, a wrong length, or another segment claimed
     let mut e = w.clone();
     e.live_set_proof[0] = Blake3Hash::default();
@@ -252,7 +292,15 @@ fn data_slot_verification() {
         data_segment: &data_segment,
     };
     assert_eq!(
-        verify_data_slot_piece(&f.kzg, &id, offset, &f.segment.record_commitments[pos], &f.segment.record_witnesses[pos], &w, &p2),
+        verify_data_slot_piece(
+            &f.kzg,
+            &id,
+            offset,
+            &f.segment.record_commitments[pos],
+            &f.segment.record_witnesses[pos],
+            &w,
+            &p2
+        ),
         Err(DataSlotError::UnknownVersion)
     );
     // Every version since 0 verifies when its slot points at segment 13, however old
@@ -263,7 +311,11 @@ fn data_slot_verification() {
             assert_eq!(check(&wv, pv, offset), Ok(()), "version {v}");
             accepted += 1;
         } else {
-            assert_eq!(check(&wv, pv, offset), Err(DataSlotError::UnknownSegment), "version {v}");
+            assert_eq!(
+                check(&wv, pv, offset),
+                Err(DataSlotError::UnknownSegment),
+                "version {v}"
+            );
         }
     }
     assert!(accepted >= 1);
@@ -279,7 +331,15 @@ fn pos_seed_data_binds_version_and_commitment() {
     assert_eq!(base, pos_seed_data(&id, o, 3, &c1));
     assert_ne!(base, pos_seed_data(&id, o, 4, &c1), "version");
     assert_ne!(base, pos_seed_data(&id, o, 3, &c2), "record commitment");
-    assert_ne!(base, pos_seed_data(&id, PieceOffset::from(701), 3, &c1), "offset");
+    assert_ne!(
+        base,
+        pos_seed_data(&id, PieceOffset::from(701), 3, &c1),
+        "offset"
+    );
     assert_ne!(base, pos_seed_data(&sector(6), o, 3, &c1), "sector");
-    assert_ne!(base, id.derive_evaluation_seed(o), "differs from the history-slot seed");
+    assert_ne!(
+        base,
+        id.derive_evaluation_seed(o),
+        "differs from the history-slot seed"
+    );
 }

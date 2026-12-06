@@ -10,7 +10,9 @@ use subspace_core_primitives::pieces::Record;
 use subspace_core_primitives::segments::{HistorySize, RecordedHistorySegment};
 use subspace_erasure_coding::ErasureCoding;
 use subspace_farmer_components::FarmerProtocolInfo;
-use subspace_farmer_components::plotting::{CpuRecordsEncoder, PlotSectorOptions, PlottedSector, plot_sector};
+use subspace_farmer_components::plotting::{
+    CpuRecordsEncoder, PlotSectorOptions, PlottedSector, plot_sector,
+};
 use subspace_kzg::Kzg;
 use subspace_proof_of_space::Table;
 use subspace_proof_of_space::chia_v2::ChiaV2Table;
@@ -44,7 +46,11 @@ pub fn history_segment(kzg: &Kzg, ec: &ErasureCoding) -> NewArchivedSegment {
         .copy_from_slice(&random_bytes(RecordedHistorySegment::SIZE, 42));
     let mut archiver = Archiver::new(kzg.clone(), ec.clone());
     archiver
-        .add_block(AsRef::<[u8]>::as_ref(input.as_ref()).to_vec(), Default::default(), true)
+        .add_block(
+            AsRef::<[u8]>::as_ref(input.as_ref()).to_vec(),
+            Default::default(),
+            true,
+        )
         .archived_segments
         .into_iter()
         .next()
@@ -71,7 +77,9 @@ pub fn plot(
     pieces_in_sector: u16,
     generators: usize,
 ) -> (PlottedSector, Vec<u8>) {
-    let mut table_generators = (0..generators).map(|_| PosTable::generator()).collect::<Vec<_>>();
+    let mut table_generators = (0..generators)
+        .map(|_| PosTable::generator())
+        .collect::<Vec<_>>();
     let mut sector = Vec::new();
     let plotted = block_on(plot_sector(PlotSectorOptions {
         public_key,
