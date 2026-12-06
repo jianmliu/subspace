@@ -1,4 +1,4 @@
-//! PoC-4 for AIP-7, step 2: the node components of data availability sampling on the DSN.
+//! PoC-4 for AIP-7, steps 2 and 3: the node components of data availability sampling on the DSN.
 //!
 //! Design: `aip/aip-7-analysis/poc-4-design.md` (Sections 3–6). This crate is a proof of
 //! concept for design validation, not production code.
@@ -15,12 +15,22 @@
 //! - [`sampler`]: sampling a pending segment (`k` = 75 secret draws, routed to custodians,
 //!   retries within `T_s`, verification against the checked manifest).
 //! - [`writer`]: the writer's push of a segment's rows to custodians.
+//! - [`reconstructor`]: reconstructors (step 3): collect rows of whole strata, recover missing
+//!   rows by erasure decoding from any 128 of 256, recompute their proof sets, and re-seed
+//!   custodians.
+//!
+//! Step 3 also added the handover at an era change ([`node::DasNode::ensure_custody`]: new
+//! custodians pull their rows from the previous era's custodians, which keep serving for an
+//! overlap, [`node::DasConfig::handover_overlap`]), the same pull for joining nodes and repair
+//! under churn ([`custody::CustodyManager::refresh_from_lookups`]), and selective serving as an
+//! adversary model ([`node::ServePolicy`]).
 //! - [`metrics`]: per-node counters for the test network.
 //! - [`testing`]: helpers for in-process test networks.
 
 pub mod custody;
 pub mod metrics;
 pub mod node;
+pub mod reconstructor;
 pub mod sampler;
 pub mod segments;
 pub mod store;

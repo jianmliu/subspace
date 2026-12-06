@@ -1,49 +1,46 @@
-//! PoC-4 step 2: an in-process test network for data availability sampling (AIP-7).
+//! PoC-4 steps 2 and 3: an in-process test network for data availability sampling (AIP-7).
 //!
 //! Starts N DSN nodes (real libp2p, TCP on localhost, Kademlia in server mode) and a writer,
 //! builds synthetic data segments with real commitments and FK20 proof sets, pushes rows to
-//! custodians, has every node sample every segment, and runs adversarial scenarios.
+//! custodians, has every node sample every segment, and runs adversarial scenarios. At each
+//! later era (step 3) custody is handed over: new custodians pull their rows from the previous
+//! era's custodians while every node samples, and the previous custodians keep serving during an
+//! overlap; the writer has left by then.
 //!
 //! ```text
 //! cargo run --release -p sc-das --example das_testnet -- \
-//!     --nodes 32 --segments 2 --strata 1,2,4 --out aip/aip-7-analysis/das_testnet
+//!     --nodes 64 --segments 2 --strata 1,2,4 --out aip/aip-7-analysis/das_testnet/step3/n64
 //! ```
 //!
-//! Options: `--nodes N` (32), `--segments 1|2` (2), `--strata LIST` (1,2,4; the first is used
-//! for the adversarial runs), `--cpu P` (3: concurrent CPU-heavy jobs over all nodes),
-//! `--lookup dht|known` (dht), `--cache DIR` (target/das_testnet_cache: segments and proof sets,
-//! built once, about 8 minutes per segment on 4 cores), `--out DIR`, `--no-adversarial`,
-//! `--seed S`.
+//! Options: `--nodes N` (32), `--segments 1|2` (2), `--strata LIST` (1,2,4: one era each; the
+//! first is used for the adversarial runs), `--cpu P` (3: concurrent CPU-heavy jobs over all
+//! nodes), `--lookup dht|known` (dht), `--cache DIR` (target/das_testnet_cache: segments and
+//! proof sets, built once, about 8 minutes per segment on 4 cores), `--out DIR`,
+//! `--no-adversarial`, `--seed S`, `--max-connections C` (raise the networking crate's limit of
+//! 100 connections each way; default `2 N` above 48 nodes), `--handover-segments K` (segments
+//! kept pending after era 0, 1: bounds memory), `--no-previous-eras LIST` (eras in which samplers
+//! do not ask the previous era's custodians during the handover).
 
+mod common;
+
+use common::*;
 use futures::future::join_all;
-use parking_lot::Mutex;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
-use rand::seq::{IndexedRandom, SliceRandom};
-use sc_das::custody::{LookupMode, closest};
+use rand::seq::SliceRandom;
+use sc_das::custody::closest;
 use sc_das::metrics::MetricsSnapshot;
-use sc_das::node::RECORD_BYTES;
 use sc_das::sampler::SamplingReport;
-use sc_das::store::StoredRow;
-use sc_das::testing::start_node;
 use sc_das::writer::{load_segment, push_segment};
-use sc_das::{DasConfig, DasNode, EraParams, PendingFeed, SegmentAnnouncement};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use sc_das::{DasConfig, EraParams};
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use subspace_core_primitives::pieces::RecordCommitment;
-use subspace_core_primitives::segments::SegmentCommitment;
 use subspace_das::custody::stratum;
-use subspace_das::proof_set::{PROOF_SET_BYTES, ProofSet};
-use subspace_das::row::Row;
 use subspace_das::{DasSetup, DataIndex, GROUPS_PER_ROW, ROWS, RowIndex};
-use subspace_data_segments::builder::{SEGMENT_SOURCE_BYTES, build_from_bytes};
-use subspace_data_segments::header::{DataSegmentIndex, DataSegmentMeta, RetentionPredicate};
-use subspace_networking::libp2p::{Multiaddr, PeerId};
+use subspace_networking::libp2p::PeerId;
 use tokio::sync::Semaphore;
 
 /// AIP-7 accounting of one sample: 8 index bytes, 16 cells, one proof.
@@ -59,6 +56,9 @@ struct Args {
     out: PathBuf,
     adversarial: bool,
     seed: u64,
+    max_connections: Option<u32>,
+    handover_segments: usize,
+    no_previous_eras: Vec<usize>,
 }
 
 fn parse_args() -> Args {
@@ -72,6 +72,9 @@ fn parse_args() -> Args {
         out: PathBuf::from("das_testnet_out"),
         adversarial: true,
         seed: 1,
+        max_connections: None,
+        handover_segments: 1,
+        no_previous_eras: Vec::new(),
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -86,311 +89,24 @@ fn parse_args() -> Args {
             "--out" => args.out = PathBuf::from(v()),
             "--seed" => args.seed = v().parse().unwrap(),
             "--no-adversarial" => args.adversarial = false,
+            "--max-connections" => args.max_connections = Some(v().parse().unwrap()),
+            "--handover-segments" => args.handover_segments = v().parse().unwrap(),
+            "--no-previous-eras" => {
+                args.no_previous_eras = v().split(',').map(|s| s.parse().unwrap()).collect()
+            }
             other => panic!("unknown option {other}"),
         }
     }
     assert!((1..=2).contains(&args.segments));
+    if args.max_connections.is_none() && args.nodes > 48 {
+        args.max_connections = Some(2 * args.nodes as u32);
+    }
     args
-}
-
-// ---------------------------------------------------------------------------------------------
-// Segments: synthetic bytes, real commitments (PoC-1's builder), FK20 proof sets, cached on disk.
-
-struct SegmentData {
-    commitment: SegmentCommitment,
-    commitments: Vec<RecordCommitment>,
-    rows: Vec<StoredRow>,
-}
-
-impl SegmentData {
-    fn announcement(&self, data_index: DataIndex) -> SegmentAnnouncement {
-        SegmentAnnouncement {
-            data_index,
-            segment_commitment: self.commitment,
-            manifest: Arc::new(self.commitments.iter().step_by(2).copied().collect()),
-        }
-    }
-}
-
-fn random_bytes(len: usize, seed: u64) -> Vec<u8> {
-    let mut x = seed | 1;
-    let mut out = Vec::with_capacity(len + 8);
-    while out.len() < len {
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        out.extend_from_slice(&x.wrapping_mul(0x2545_f491_4f6c_dd1d).to_le_bytes());
-    }
-    out.truncate(len);
-    out
-}
-
-const MAGIC: &[u8; 8] = b"DASSEG01";
-
-fn load_cached(path: &Path) -> Option<SegmentData> {
-    let mut f = std::io::BufReader::new(std::fs::File::open(path).ok()?);
-    let mut magic = [0u8; 8];
-    f.read_exact(&mut magic).ok()?;
-    if &magic != MAGIC {
-        return None;
-    }
-    let mut c = [0u8; 48];
-    f.read_exact(&mut c).ok()?;
-    let commitment = SegmentCommitment::from(c);
-    let mut commitments = Vec::with_capacity(ROWS);
-    for _ in 0..ROWS {
-        f.read_exact(&mut c).ok()?;
-        commitments.push(RecordCommitment::from(c));
-    }
-    let mut rows = Vec::with_capacity(ROWS);
-    for _ in 0..ROWS {
-        let mut record = vec![0u8; RECORD_BYTES];
-        f.read_exact(&mut record).ok()?;
-        let mut proof_set = vec![0u8; PROOF_SET_BYTES];
-        f.read_exact(&mut proof_set).ok()?;
-        rows.push(StoredRow {
-            record: Arc::new(record),
-            proof_set: Arc::new(proof_set),
-        });
-    }
-    Some(SegmentData {
-        commitment,
-        commitments,
-        rows,
-    })
-}
-
-fn save_cached(path: &Path, seg: &SegmentData) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let tmp = path.with_extension("tmp");
-    let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp).unwrap());
-    f.write_all(MAGIC).unwrap();
-    f.write_all(seg.commitment.as_ref()).unwrap();
-    for c in &seg.commitments {
-        f.write_all(c.as_ref()).unwrap();
-    }
-    for r in &seg.rows {
-        f.write_all(&r.record).unwrap();
-        f.write_all(&r.proof_set).unwrap();
-    }
-    f.flush().unwrap();
-    drop(f);
-    std::fs::rename(tmp, path).unwrap();
-}
-
-fn prepare_segment(
-    setup: &Arc<DasSetup>,
-    cache: &Path,
-    seed: u64,
-    log: &mut String,
-) -> SegmentData {
-    let path = cache.join(format!("segment-{seed}.bin"));
-    if let Some(seg) = load_cached(&path) {
-        println!("segment {seed}: loaded from {}", path.display());
-        return seg;
-    }
-    let start = Instant::now();
-    let meta = DataSegmentMeta {
-        segment_index: DataSegmentIndex(seed),
-        prev_segment_header_hash: Default::default(),
-        retention: RetentionPredicate::Never,
-        object: [1; 32],
-        owner_refund: [2; 32],
-    };
-    let bytes = random_bytes(SEGMENT_SOURCE_BYTES, 1000 + seed);
-    let (segment, pieces) =
-        build_from_bytes(&setup.kzg, &setup.erasure_coding, &bytes, meta).unwrap();
-    let build = start.elapsed();
-    let start = Instant::now();
-    setup.fk20();
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let next = AtomicUsize::new(0);
-    let proof_sets: Mutex<Vec<Option<Vec<u8>>>> = Mutex::new(vec![None; ROWS]);
-    std::thread::scope(|s| {
-        for _ in 0..threads {
-            s.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    if i >= ROWS {
-                        break;
-                    }
-                    let row = Row::from_chunks(setup, pieces[i].record().as_slice()).unwrap();
-                    let ps = ProofSet::compute(setup, &row).as_bytes().to_vec();
-                    proof_sets.lock()[i] = Some(ps);
-                    if i % 32 == 31 {
-                        println!("segment {seed}: FK20 {} / {ROWS} rows", i + 1);
-                    }
-                }
-            });
-        }
-    });
-    let fk20 = start.elapsed();
-    let rows = proof_sets
-        .into_inner()
-        .into_iter()
-        .enumerate()
-        .map(|(i, ps)| StoredRow {
-            record: Arc::new(pieces[i].record().as_slice().as_flattened().to_vec()),
-            proof_set: Arc::new(ps.unwrap()),
-        })
-        .collect();
-    let seg = SegmentData {
-        commitment: segment.header.segment_commitment(),
-        commitments: segment.record_commitments.clone(),
-        rows,
-    };
-    let line = format!(
-        "segment {seed}: built in {:.1} s (one core); FK20 proof sets of 256 rows in {:.0} s on {threads} threads ({:.2} s per row per thread, {:.2} core-hours per segment)",
-        build.as_secs_f64(),
-        fk20.as_secs_f64(),
-        fk20.as_secs_f64() * threads as f64 / ROWS as f64,
-        fk20.as_secs_f64() * threads as f64 / 3600.0
-    );
-    println!("{line}");
-    log.push_str(&line);
-    log.push('\n');
-    save_cached(&path, &seg);
-    seg
-}
-
-// ---------------------------------------------------------------------------------------------
-// Network.
-
-struct Net {
-    nodes: Vec<Arc<DasNode>>,
-    writer: Arc<DasNode>,
-    feed: Arc<PendingFeed>,
-    peers: Arc<Vec<PeerId>>,
-}
-
-async fn start_net(args: &Args, setup: &Arc<DasSetup>, cpu: &Arc<Semaphore>) -> Net {
-    let feed = Arc::new(PendingFeed::new(EraParams::default()));
-    let config = DasConfig {
-        cpu: Arc::clone(cpu),
-        extended_cache_rows: 160,
-        ..DasConfig::default()
-    };
-    let mut nodes = Vec::new();
-    let mut addresses: Vec<Multiaddr> = Vec::new();
-    let mut rng = StdRng::seed_from_u64(args.seed);
-    for i in 0..args.nodes {
-        let das = DasNode::new(Arc::clone(setup), config.clone(), Arc::clone(&feed));
-        // Bootstrap from node 0 and two random earlier nodes.
-        let mut bootstrap: Vec<Multiaddr> = addresses.first().cloned().into_iter().collect();
-        if i > 1 {
-            bootstrap.extend(addresses[1..].sample(&mut rng, 2).cloned());
-        }
-        addresses.push(start_node(&das, bootstrap, true).await);
-        nodes.push(das);
-    }
-    let writer = DasNode::new(Arc::clone(setup), config.clone(), Arc::clone(&feed));
-    start_node(&writer, addresses[..3.min(addresses.len())].to_vec(), false).await;
-
-    // Fill routing tables.
-    for _ in 0..2 {
-        join_all(nodes.iter().map(|n| async move {
-            let _ = n.node().bootstrap().await;
-        }))
-        .await;
-        tokio::time::sleep(Duration::from_secs(2)).await;
-    }
-    let _ = writer.node().bootstrap().await;
-
-    let peers: Arc<Vec<PeerId>> = Arc::new(nodes.iter().map(|n| n.id()).collect());
-    if !args.lookup_dht {
-        for n in nodes.iter().chain([&writer]) {
-            n.custody
-                .set_mode(LookupMode::KnownPeers(Arc::clone(&peers)));
-        }
-    }
-    Net {
-        nodes,
-        writer,
-        feed,
-        peers,
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Statistics.
-
-fn percentile(sorted: &[f64], p: f64) -> f64 {
-    if sorted.is_empty() {
-        return f64::NAN;
-    }
-    let i = ((sorted.len() - 1) as f64 * p).round() as usize;
-    sorted[i]
-}
-
-fn stats(mut v: Vec<f64>) -> (f64, f64, f64, f64, f64) {
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let mean = v.iter().sum::<f64>() / v.len().max(1) as f64;
-    (
-        percentile(&v, 0.0),
-        percentile(&v, 0.5),
-        mean,
-        percentile(&v, 0.9),
-        percentile(&v, 1.0),
-    )
-}
-
-fn snapshots(nodes: &[Arc<DasNode>]) -> Vec<MetricsSnapshot> {
-    nodes.iter().map(|n| n.metrics.snapshot()).collect()
 }
 
 // ---------------------------------------------------------------------------------------------
 // Custody.
 
-struct Out {
-    dir: PathBuf,
-    summary: String,
-}
-
-impl Out {
-    fn file(&self, name: &str, content: &str) {
-        std::fs::write(self.dir.join(name), content).unwrap();
-    }
-
-    fn line(&mut self, s: &str) {
-        println!("{s}");
-        self.summary.push_str(s);
-        self.summary.push('\n');
-    }
-}
-
-/// Assign custody for an era at every node (from its routing table).
-async fn assign(net: &Net, params: EraParams) -> Vec<usize> {
-    net.feed.set_era(params);
-    net.writer.custody.set_params(params);
-    join_all(net.nodes.iter().map(|n| n.custody.assign(params))).await
-}
-
-/// Wait until no node has a row in flight and stored rows stop changing.
-async fn settle(net: &Net) {
-    let mut last = u64::MAX;
-    let mut stable = 0;
-    loop {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let in_flight: usize = net.nodes.iter().map(|n| n.in_flight()).sum();
-        let stored: u64 = net
-            .nodes
-            .iter()
-            .map(|n| n.metrics.rows_stored.load(Ordering::Relaxed))
-            .sum();
-        if in_flight == 0 && stored == last {
-            stable += 1;
-            if stable >= 3 {
-                return;
-            }
-        } else {
-            stable = 0;
-        }
-        last = stored;
-    }
-}
-
-/// Push segments' rows through the network (writer offers, custodians fetch, check and
-/// replicate) and report custody.
 async fn push_round(
     net: &Net,
     label: &str,
@@ -545,64 +261,6 @@ async fn push_round(
     agreement(net, params, out);
 }
 
-/// Agreement between the custodians each node found by lookup, the self-assigned custodians,
-/// and the true `r_c` closest of all nodes.
-fn agreement(net: &Net, params: EraParams, out: &mut Out) {
-    let topic_holders: HashMap<[u8; 32], HashSet<PeerId>> = {
-        let mut m: HashMap<[u8; 32], HashSet<PeerId>> = HashMap::new();
-        for n in &net.nodes {
-            for k in n.custody.topics() {
-                m.entry(k).or_default().insert(n.id());
-            }
-        }
-        m
-    };
-    let mut lookups = 0;
-    let mut equal_self = 0;
-    let mut equal_truth = 0;
-    let mut overlap_self = 0usize;
-    let mut overlap_truth = 0usize;
-    let mut found_total = 0usize;
-    for n in &net.nodes {
-        for (key, found) in n.custody.cached_lookups() {
-            let found: HashSet<PeerId> = found.iter().copied().collect();
-            let selfs = topic_holders.get(&key).cloned().unwrap_or_default();
-            let truth: HashSet<PeerId> = closest(&key, net.peers.iter().copied(), 4)
-                .into_iter()
-                .collect();
-            lookups += 1;
-            equal_self += usize::from(found == selfs);
-            equal_truth += usize::from(found == truth);
-            overlap_self += found.intersection(&selfs).count();
-            overlap_truth += found.intersection(&truth).count();
-            found_total += found.len();
-        }
-    }
-    out.line(&format!(
-        "- agreement over {lookups} lookups (era {}): found set equals the self-assigned custodians in {:.1}% and the true r_c closest in {:.1}%; {:.1}% of custodians found are self-assigned, {:.1}% are among the true r_c closest",
-        params.era,
-        100.0 * equal_self as f64 / lookups.max(1) as f64,
-        100.0 * equal_truth as f64 / lookups.max(1) as f64,
-        100.0 * overlap_self as f64 / found_total.max(1) as f64,
-        100.0 * overlap_truth as f64 / found_total.max(1) as f64
-    ));
-}
-
-/// Put rows straight into the stores of the nodes that self-assign them (harness shortcut for
-/// the adversarial segments; no network, no checks).
-fn seed_direct(net: &Net, d: DataIndex, seg: &SegmentData, rows: &[RowIndex]) {
-    net.feed.announce(seg.announcement(d));
-    for &r in rows {
-        let stored = seg.rows[usize::from(r.0)].clone();
-        net.writer.store.insert((d, r), stored.clone());
-        for n in &net.nodes {
-            if n.custody.is_custodian(d, r) {
-                n.store.insert((d, r), stored.clone());
-            }
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // Sampling.
 
@@ -614,7 +272,7 @@ async fn sample_round(
     reconstructors: bool,
     sequential: bool,
     out: &mut Out,
-) {
+) -> Vec<(usize, SamplingReport)> {
     for n in &net.nodes {
         n.manifests.clear();
         n.set_reconstructors(if reconstructors {
@@ -647,12 +305,12 @@ async fn sample_round(
 
     // Raw per-node output.
     let mut csv = String::from(
-        "node,data_index,available,samples_ok,manifest_ok,custody_held,custody_rows,elapsed_ms,manifest_ms,verify_ms,samples,verified,rows,local_rows,first_try_rows,requests,failed_requests,timeouts,retries,fallbacks,invalid,bytes\n",
+        "node,data_index,available,samples_ok,manifest_ok,custody_held,custody_rows,elapsed_ms,manifest_ms,verify_ms,samples,verified,rows,local_rows,first_try_rows,requests,failed_requests,timeouts,retries,fallbacks,invalid,bytes,prev_era_requests,custody_missing,custody_pulled,failed_rows\n",
     );
     for (i, r) in &reports {
         let _ = writeln!(
             csv,
-            "{i},{},{},{},{},{},{},{:.1},{:.1},{:.1},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{i},{},{},{},{},{},{},{:.1},{:.1},{:.1},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             r.data_index,
             r.available(),
             r.samples_ok,
@@ -673,7 +331,11 @@ async fn sample_round(
             r.retries,
             r.fallbacks,
             r.invalid,
-            r.bytes
+            r.bytes,
+            r.previous_era_requests,
+            r.custody_missing,
+            r.custody_pulled,
+            r.failed_rows.len()
         );
     }
     out.file(&format!("{label}-sampling.csv"), &csv);
@@ -811,6 +473,253 @@ async fn sample_round(
         "- servers: {served_req} sample requests answered, {ext} row extensions by FFT ({:.0} ms each, wall incl. queueing)",
         ext_ms as f64 / 1e3 / ext.max(1) as f64
     ));
+    let prev: u64 = reports.iter().map(|(_, r)| r.previous_era_requests).sum();
+    let missing: usize = reports.iter().map(|(_, r)| r.custody_missing).sum();
+    let pulled: usize = reports.iter().map(|(_, r)| r.custody_pulled).sum();
+    if prev + missing as u64 > 0 {
+        out.line(&format!(
+            "- custody: {prev} sample requests went to custodians of the previous era; samplers lacked {missing} rows they custody at the start and pulled {pulled} while sampling"
+        ));
+    }
+    reports
+}
+
+// ---------------------------------------------------------------------------------------------
+// Handover at an era change (step 3).
+
+/// Per row of a pending segment: the new era's self-assigned custodians and the time at which
+/// the first and the last of them held it (polled every 0.5 s).
+struct RowRefill {
+    custodians: usize,
+    first: Option<Duration>,
+    all: Option<Duration>,
+}
+
+/// An era change with handover: every node computes its new topics and looks up the new
+/// custodians; new custodians pull their rows from the previous era's custodians (not the
+/// writer, which has left) while every node samples every pending segment; then, once custody
+/// is refilled, the overlap ends and nodes drop the rows they no longer custody.
+async fn handover_round(
+    net: &Net,
+    label: &str,
+    params: EraParams,
+    sample_previous: bool,
+    out: &mut Out,
+) {
+    let pending: Vec<DataIndex> = net.feed.pending().iter().map(|s| s.data_index).collect();
+    for n in &net.nodes {
+        n.set_sample_previous_custodians(sample_previous);
+    }
+    let held_before: Vec<HashSet<(DataIndex, RowIndex)>> = net
+        .nodes
+        .iter()
+        .map(|n| n.store.keys().into_iter().collect())
+        .collect();
+    let topics = assign(net, params).await;
+    let lookup_start = Instant::now();
+    join_all(net.nodes.iter().map(|n| n.custody.lookup_all(4))).await;
+    let lookup_wall = lookup_start.elapsed();
+
+    // Rows whose new custodians already held them (custodians in both eras).
+    let mut moved = 0;
+    let mut kept = 0;
+    for (i, n) in net.nodes.iter().enumerate() {
+        for d in &pending {
+            for r in 0..=u8::MAX {
+                if n.custody.is_custodian(*d, RowIndex(r)) {
+                    if held_before[i].contains(&(*d, RowIndex(r))) {
+                        kept += 1;
+                    } else {
+                        moved += 1;
+                    }
+                }
+            }
+        }
+    }
+    out.line(&format!(
+        "\n### Handover: {label} (era {}, S_e = {}, samplers ask the previous custodians: {sample_previous})\n",
+        params.era, params.strata
+    ));
+    let (mn, med, mean, p90, mx) = stats(topics.iter().map(|&t| t as f64).collect());
+    out.line(&format!(
+        "- topics custodied per node: min {mn:.0}, median {med:.0}, mean {mean:.1}, p90 {p90:.0}, max {mx:.0}; lookups of all {} topics by every node: {:.1} s wall",
+        256 * params.strata,
+        lookup_wall.as_secs_f64()
+    ));
+    out.line(&format!(
+        "- custody rows of {} pending segment(s) in the new era: {} (self-assigned), {moved} to be pulled, {kept} already held by a custodian of both eras",
+        pending.len(),
+        moved + kept
+    ));
+
+    let before = snapshots(&net.nodes);
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(1500);
+    let all: Vec<usize> = (0..net.nodes.len()).collect();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let pulls = join_all(net.nodes.iter().flat_map(|n| {
+        pending
+            .iter()
+            .map(move |d| async move { n.ensure_custody(*d, deadline).await })
+    }));
+    let monitor = async {
+        let mut refill: BTreeMap<(DataIndex, u8), RowRefill> = BTreeMap::new();
+        for d in &pending {
+            for r in 0..=u8::MAX {
+                let custodians = net
+                    .nodes
+                    .iter()
+                    .filter(|n| n.custody.is_custodian(*d, RowIndex(r)))
+                    .count();
+                refill.insert(
+                    (*d, r),
+                    RowRefill {
+                        custodians,
+                        first: None,
+                        all: None,
+                    },
+                );
+            }
+        }
+        loop {
+            let now = start.elapsed();
+            let mut complete = true;
+            for ((d, r), row) in refill.iter_mut() {
+                if row.all.is_some() {
+                    continue;
+                }
+                let held = net
+                    .nodes
+                    .iter()
+                    .filter(|n| {
+                        n.custody.is_custodian(*d, RowIndex(*r))
+                            && n.store.contains(&(*d, RowIndex(*r)))
+                    })
+                    .count();
+                if held > 0 && row.first.is_none() {
+                    row.first = Some(now);
+                }
+                if held == row.custodians {
+                    row.all = Some(now);
+                } else {
+                    complete = false;
+                }
+            }
+            if complete
+                || Instant::now() >= deadline
+                || done.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return refill;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    };
+    let during = format!("{label}-during");
+    let sampling = sample_round(net, &during, &pending, &all, false, false, out);
+    let pulls_done = async {
+        let reports = pulls.await;
+        // Let the monitor see the last rows.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        reports
+    };
+    let (reports, refill, samples) = futures::join!(pulls_done, monitor, sampling);
+    let elapsed = start.elapsed();
+    let after = snapshots(&net.nodes);
+    let delta: Vec<MetricsSnapshot> = after.iter().zip(&before).map(|(a, b)| a.since(b)).collect();
+
+    let missing: usize = reports.iter().map(|r| r.missing).sum();
+    let failed: usize = reports.iter().map(|r| r.failed).sum();
+    let pulled: u64 = delta.iter().map(|d| d.custody_pulled).sum();
+    let pulled_prev: u64 = delta.iter().map(|d| d.custody_pulled_prev_era).sum();
+    let rejected: u64 = delta.iter().map(|d| d.rows_rejected).sum();
+    let fetch_failed: u64 = delta.iter().map(|d| d.row_fetches_failed).sum();
+    let check: u64 = delta.iter().map(|d| d.row_check_micros).sum();
+    let stored: u64 = delta.iter().map(|d| d.rows_stored).sum();
+    let received: f64 =
+        delta.iter().map(|d| d.row_bytes_received).sum::<u64>() as f64 / (1 << 20) as f64;
+    out.line(&format!(
+        "- handover: {pulled} rows pulled ({pulled_prev} from custodians of the previous era), {failed} of {missing} missing at the start still missing at the end, {fetch_failed} fetch attempts without the row, {rejected} rejected; {stored} row checks ({:.0} ms each, wall incl. queueing); {received:.0} MiB received; all pulls done in {:.1} s",
+        check as f64 / 1e3 / stored.max(1) as f64,
+        elapsed.as_secs_f64()
+    ));
+    let first: Vec<f64> = refill
+        .values()
+        .filter_map(|r| r.first)
+        .map(|t| t.as_secs_f64())
+        .collect();
+    let full: Vec<f64> = refill
+        .values()
+        .filter_map(|r| r.all)
+        .map(|t| t.as_secs_f64())
+        .collect();
+    let never = refill.values().filter(|r| r.all.is_none()).count();
+    let (_, f50, _, f90, fmax) = stats(first);
+    let (_, a50, _, a90, amax) = stats(full);
+    out.line(&format!(
+        "- refill per row (time after the era change): first new custodian holds it median {f50:.1} / p90 {f90:.1} / max {fmax:.1} s; all new custodians hold it median {a50:.1} / p90 {a90:.1} / max {amax:.1} s; rows never complete: {never} of {}",
+        refill.len()
+    ));
+    let mut csv = String::from("data_index,row,custodians,first_s,all_s\n");
+    for ((d, r), row) in &refill {
+        let _ = writeln!(
+            csv,
+            "{d},{r},{},{},{}",
+            row.custodians,
+            row.first
+                .map_or(String::new(), |t| format!("{:.2}", t.as_secs_f64())),
+            row.all
+                .map_or(String::new(), |t| format!("{:.2}", t.as_secs_f64()))
+        );
+    }
+    out.file(&format!("{label}-refill.csv"), &csv);
+    let unavailable = samples.iter().filter(|(_, r)| !r.available()).count();
+    let samples_ok = samples.iter().filter(|(_, r)| r.samples_ok).count();
+    let (_, s50, _, s90, smax) = stats(
+        samples
+            .iter()
+            .map(|(_, r)| r.samples_time.as_secs_f64())
+            .collect(),
+    );
+    let missing_at_verdict = samples.iter().filter(|(_, r)| !r.custody_held).count();
+    out.line(&format!(
+        "- samples alone during the handover: all 75 verified in {samples_ok} of {} node-segments, done after median {s50:.1} / p90 {s90:.1} / max {smax:.1} s; {missing_at_verdict} node-segments did not yet hold all the rows they custody at T_s",
+        samples.len()
+    ));
+    let failed_requests: u64 = samples.iter().map(|(_, r)| r.failed_requests).sum();
+    let prev_requests: u64 = samples.iter().map(|(_, r)| r.previous_era_requests).sum();
+    let requests: u64 = samples.iter().map(|(_, r)| r.requests).sum();
+    out.line(&format!(
+        "- sampling during the handover: {} of {} node-segments available ({unavailable} false alarms); {requests} requests, {failed_requests} failed, {prev_requests} to custodians of the previous era",
+        samples.len() - unavailable,
+        samples.len()
+    ));
+
+    // End of the overlap: drop rows no longer custodied.
+    let held_total: usize = net.nodes.iter().map(|n| n.store.len()).sum();
+    let mut pruned = 0;
+    for n in &net.nodes {
+        n.custody.end_overlap();
+        pruned += n.prune();
+    }
+    for d in &pending {
+        let mut hist = BTreeMap::new();
+        for r in 0..=u8::MAX {
+            let h = net
+                .nodes
+                .iter()
+                .filter(|n| n.store.contains(&(*d, RowIndex(r))))
+                .count();
+            *hist.entry(h).or_insert(0) += 1;
+        }
+        out.line(&format!(
+            "- segment {d} after the overlap: holders per row (holders: rows) {hist:?}"
+        ));
+    }
+    out.line(&format!(
+        "- overlap ended: {pruned} of {held_total} rows held were dropped by nodes that no longer custody them"
+    ));
+    agreement(net, params, out);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -840,17 +749,36 @@ fn main() {
     runtime.block_on(run(args, setup, segments, out));
 }
 
-async fn run(args: Args, setup: Arc<DasSetup>, segments: Vec<SegmentData>, mut out: Out) {
+async fn run(args: Args, _setup: Arc<DasSetup>, segments: Vec<SegmentData>, mut out: Out) {
     let cpu = Arc::new(Semaphore::new(args.cpu));
     let start = Instant::now();
-    let net = start_net(&args, &setup, &cpu).await;
+    let config = DasConfig {
+        cpu: Arc::clone(&cpu),
+        // Sample checks have their own permits, so that the custody intake of a handover
+        // (hundreds of row checks on the shared cores) does not queue every node's samples.
+        verify_cpu: Some(Arc::new(Semaphore::new(args.cpu))),
+        extended_cache_rows: 160,
+        // Long enough for the CPU-bound handover of the test network; the harness ends the
+        // overlap once custody is refilled.
+        handover_overlap: Duration::from_secs(1800),
+        ..DasConfig::default()
+    };
+    let net = start_net(
+        args.nodes,
+        args.seed,
+        config,
+        args.lookup_dht,
+        args.max_connections,
+    )
+    .await;
     out.line(&format!(
-        "# DAS test network: {} nodes + writer, {} segment(s), lookup {}, {} shared CPU permits, {} threads\n\nnetwork up in {:.1} s",
+        "# DAS test network: {} nodes + writer, {} segment(s), lookup {}, {} shared CPU permits, {} threads, connection limit {}\n\nnetwork up in {:.1} s",
         args.nodes,
         args.segments,
         if args.lookup_dht { "Kademlia get_closest_peers" } else { "known peer set" },
         args.cpu,
         std::thread::available_parallelism().map_or(1, |n| n.get()),
+        args.max_connections.map_or("default (100)".to_string(), |c| c.to_string()),
         start.elapsed().as_secs_f64()
     ));
     let all: Vec<usize> = (0..net.nodes.len()).collect();
@@ -868,7 +796,21 @@ async fn run(args: Args, setup: Arc<DasSetup>, segments: Vec<SegmentData>, mut o
             strata,
         };
         let label = format!("honest-s{strata}");
-        push_round(&net, &label, &data, params, &mut out).await;
+        let pending: Vec<DataIndex> = net.feed.pending().iter().map(|s| s.data_index).collect();
+        if era == 0 {
+            push_round(&net, &label, &data, params, &mut out).await;
+        } else {
+            let previous = !args.no_previous_eras.contains(&era);
+            handover_round(
+                &net,
+                &format!("handover-s{strata}"),
+                params,
+                previous,
+                &mut out,
+            )
+            .await;
+        }
+        let indices: Vec<DataIndex> = if era == 0 { indices.clone() } else { pending };
         sample_round(&net, &label, &indices, &all, false, false, &mut out).await;
         if era == 0 {
             // Uncontended latency: 8 nodes sample one after another.
@@ -885,6 +827,10 @@ async fn run(args: Args, setup: Arc<DasSetup>, segments: Vec<SegmentData>, mut o
         }
 
         if era == 0 && args.adversarial {
+            // Bound memory: the adversarial segments below are served from new extensions.
+            for n in &net.nodes {
+                n.store.clear_extended();
+            }
             // Silent custodians: a quarter of the nodes answer no sample request.
             let mut order = all.clone();
             order.shuffle(&mut rng);
@@ -1004,6 +950,18 @@ async fn run(args: Args, setup: Arc<DasSetup>, segments: Vec<SegmentData>, mut o
                 net.feed.remove(d);
                 for n in net.nodes.iter().chain([&net.writer]) {
                     n.store.remove_segment(d);
+                }
+            }
+        }
+        if era == 0 {
+            // The writer leaves (from now on custody is handed over between custodians), and
+            // segments beyond `--handover-segments` become `Live` (dropped), which bounds the
+            // memory of two eras' custody during the overlap.
+            net.writer.store.clear();
+            for (d, _) in data.iter().skip(args.handover_segments) {
+                net.feed.remove(*d);
+                for n in &net.nodes {
+                    n.store.remove_segment(*d);
                 }
             }
         }

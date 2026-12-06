@@ -19,6 +19,7 @@ rand = { workspace = true, features = ["std", "std_rng", "thread_rng"] }
 schnellru.workspace = true
 subspace-core-primitives = { workspace = true, features = ["std"] }
 subspace-das = { path = "../subspace-das" }
+subspace-kzg = { workspace = true, features = ["std"] }
 subspace-networking.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true

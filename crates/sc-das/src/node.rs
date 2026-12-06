@@ -4,6 +4,7 @@ use crate::custody::{CustodyManager, LookupMode};
 use crate::metrics::NodeMetrics;
 use crate::segments::{ManifestCache, PendingFeed};
 use crate::store::{CustodyStore, RowKey, StoredRow};
+use futures::StreamExt;
 use parity_scale_codec::Encode;
 use parking_lot::{Mutex, RwLock};
 use std::collections::HashSet;
@@ -53,9 +54,22 @@ pub struct DasConfig {
     pub extended_cache_rows: u32,
     /// How a node finds custodians
     pub lookup: LookupMode,
+    /// The handover overlap after an era change: custodians of the previous era keep its rows
+    /// and serve them for this long, while new custodians pull them (PoC-4 step 3; AIP-7 does
+    /// not define it yet)
+    pub handover_overlap: Duration,
+    /// Whether a sampler, during the overlap, asks the previous era's custodians of a row after
+    /// the current ones and before reconstructors
+    pub sample_previous_custodians: bool,
+    /// Custody rows a node pulls in parallel (handover, joining, repair)
+    pub pull_parallel: usize,
     /// Limits concurrent CPU-heavy jobs (row checks, sample verification, extensions). In a
     /// test network all nodes share one machine, so the harness shares one semaphore.
     pub cpu: Arc<Semaphore>,
+    /// If set, sample verification takes its permits here instead of from `cpu`, so that a
+    /// node's custody intake (row checks during a handover) does not delay its samples' checks.
+    /// In a test network it stands for the cores a node would use for sampling.
+    pub verify_cpu: Option<Arc<Semaphore>>,
 }
 
 impl Default for DasConfig {
@@ -69,9 +83,13 @@ impl Default for DasConfig {
             check_record_commitment: false,
             extended_cache_rows: 32,
             lookup: LookupMode::Dht,
+            handover_overlap: Duration::from_secs(60),
+            sample_previous_custodians: true,
+            pull_parallel: 4,
             cpu: Arc::new(Semaphore::new(
                 std::thread::available_parallelism().map_or(1, |n| n.get()),
             )),
+            verify_cpu: None,
         }
     }
 }
@@ -87,6 +105,37 @@ pub enum RowCheckError {
     Commitment,
     /// The batched proof-set check failed
     ProofSet,
+}
+
+/// The outcome of pulling a node's missing custody rows of a segment
+/// ([`DasNode::ensure_custody`]).
+#[derive(Debug, Clone, Default)]
+pub struct PullReport {
+    /// Rows the node custodies of the segment
+    pub custodied: usize,
+    /// Of those, rows it did not hold at the start
+    pub missing: usize,
+    /// Rows pulled and stored
+    pub pulled: usize,
+    /// Of those, rows pulled from a custodian of the previous era
+    pub from_previous_era: usize,
+    /// Rows that arrived otherwise meanwhile (an offer)
+    pub arrived: usize,
+    /// Rows still missing at the deadline
+    pub failed: usize,
+    /// Time until the last row was held (or the deadline)
+    pub elapsed: Duration,
+    /// Per pulled row, the time it was stored after the start
+    pub row_times: Vec<Duration>,
+}
+
+/// Which peers a node answers (adversary model: selective custodians).
+#[derive(Debug, Clone, Default)]
+pub struct ServePolicy {
+    /// Answer sample requests only from these peers (others get no groups); `None`: everyone
+    pub samples_to: Option<Arc<HashSet<PeerId>>>,
+    /// Answer row requests only from these peers; `None`: everyone
+    pub rows_to: Option<Arc<HashSet<PeerId>>>,
 }
 
 /// One node's data availability sampling: custody store and manager, server, sampler.
@@ -109,6 +158,9 @@ pub struct DasNode {
     silent: AtomicBool,
     in_flight: Mutex<HashSet<RowKey>>,
     reconstructors: RwLock<Vec<PeerId>>,
+    reconstructor: AtomicBool,
+    policy: RwLock<ServePolicy>,
+    sample_previous: AtomicBool,
 }
 
 impl DasNode {
@@ -116,22 +168,27 @@ impl DasNode {
     /// constructing it with [`DasNode::request_handlers`].
     pub fn new(setup: Arc<DasSetup>, config: DasConfig, feed: Arc<PendingFeed>) -> Arc<Self> {
         let metrics = Arc::new(NodeMetrics::default());
+        let custody = CustodyManager::new(
+            config.custodians_per_row,
+            config.lookup.clone(),
+            Arc::clone(&metrics),
+        );
+        custody.set_overlap(config.handover_overlap);
         Arc::new(Self {
             store: CustodyStore::new(config.extended_cache_rows),
             manifests: ManifestCache::new(Arc::clone(&setup)),
-            custody: CustodyManager::new(
-                config.custodians_per_row,
-                config.lookup.clone(),
-                Arc::clone(&metrics),
-            ),
-            setup,
-            config,
-            feed,
-            metrics,
+            custody,
             node: OnceLock::new(),
             silent: AtomicBool::new(false),
             in_flight: Mutex::default(),
             reconstructors: RwLock::default(),
+            reconstructor: AtomicBool::new(false),
+            policy: RwLock::default(),
+            sample_previous: AtomicBool::new(config.sample_previous_custodians),
+            setup,
+            config,
+            feed,
+            metrics,
         })
     }
 
@@ -143,13 +200,13 @@ impl DasNode {
         let row = Arc::downgrade(self);
         let offer = Arc::downgrade(self);
         vec![
-            DasSampleRequestHandler::create(move |_peer, request: DasSampleRequest| {
+            DasSampleRequestHandler::create(move |peer, request: DasSampleRequest| {
                 let das = sample.upgrade();
-                async move { das?.handle_sample(request).await }
+                async move { das?.handle_sample(peer, request).await }
             }),
-            DasRowRequestHandler::create(move |_peer, request: DasRowRequest| {
+            DasRowRequestHandler::create(move |peer, request: DasRowRequest| {
                 let das = row.upgrade();
-                async move { das?.handle_row(request).await }
+                async move { das?.handle_row(peer, request).await }
             }),
             DasRowOfferRequestHandler::create(move |peer, request: DasRowOfferRequest| {
                 let das = offer.upgrade();
@@ -183,6 +240,38 @@ impl DasNode {
     /// Whether the node is silent.
     pub fn is_silent(&self) -> bool {
         self.silent.load(Ordering::Relaxed)
+    }
+
+    /// Adversary model: answer only some peers ([`ServePolicy`]).
+    pub fn set_policy(&self, policy: ServePolicy) {
+        *self.policy.write() = policy;
+    }
+
+    /// Make this node a reconstructor (AIP-7 Section 5): it custodies whole strata, so it
+    /// accepts every row offered of a pending segment, and keeps rows across eras.
+    pub fn set_reconstructor(&self, on: bool) {
+        self.reconstructor.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether this node is a reconstructor.
+    pub fn is_reconstructor(&self) -> bool {
+        self.reconstructor.load(Ordering::Relaxed)
+    }
+
+    /// Whether this node wants a row of a pending segment: it custodies it this era, or it is a
+    /// reconstructor.
+    pub fn wants_row(&self, data_index: DataIndex, row: RowIndex) -> bool {
+        self.is_reconstructor() || self.custody.is_custodian(data_index, row)
+    }
+
+    /// Whether the sampler asks the previous era's custodians during the handover overlap
+    /// (initially [`DasConfig::sample_previous_custodians`]).
+    pub fn set_sample_previous_custodians(&self, on: bool) {
+        self.sample_previous.store(on, Ordering::Relaxed);
+    }
+
+    pub(crate) fn samples_previous_custodians(&self) -> bool {
+        self.sample_previous.load(Ordering::Relaxed)
     }
 
     /// Nodes asked for samples when all custodians of a row fail.
@@ -238,7 +327,11 @@ impl DasNode {
         Some(ext)
     }
 
-    async fn handle_sample(&self, request: DasSampleRequest) -> Option<DasSampleResponse> {
+    async fn handle_sample(
+        &self,
+        peer: PeerId,
+        request: DasSampleRequest,
+    ) -> Option<DasSampleResponse> {
         if self.is_silent() {
             while self.is_silent() {
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -247,6 +340,18 @@ impl DasNode {
         }
         if request.groups.len() > DasSampleRequest::MAX_GROUPS {
             return None;
+        }
+        let refused = self
+            .policy
+            .read()
+            .samples_to
+            .as_ref()
+            .is_some_and(|allowed| !allowed.contains(&peer));
+        if refused {
+            self.metrics.samples_refused.fetch_add(1, Ordering::Relaxed);
+            return Some(DasSampleResponse {
+                groups: vec![None; request.groups.len()],
+            });
         }
         let key = (DataIndex(request.data_index), RowIndex(request.row));
         let stored = self.store.get(&key);
@@ -287,9 +392,18 @@ impl DasNode {
         Some(response)
     }
 
-    async fn handle_row(&self, request: DasRowRequest) -> Option<DasRowResponse> {
+    async fn handle_row(&self, peer: PeerId, request: DasRowRequest) -> Option<DasRowResponse> {
         let key = (DataIndex(request.data_index), RowIndex(request.row));
-        let response = match self.store.get(&key) {
+        let refused = self
+            .policy
+            .read()
+            .rows_to
+            .as_ref()
+            .is_some_and(|allowed| !allowed.contains(&peer));
+        if refused {
+            self.metrics.rows_refused.fetch_add(1, Ordering::Relaxed);
+        }
+        let response = match self.store.get(&key).filter(|_| !refused) {
             Some(stored) => DasRowResponse {
                 record: Some(stored.record.as_ref().clone()),
                 proof_set: Some(stored.proof_set.as_ref().clone()),
@@ -318,7 +432,7 @@ impl DasNode {
         let mut accepted = Vec::new();
         for &r in &request.rows {
             let key = (data_index, RowIndex(r));
-            let wanted = self.custody.is_custodian(data_index, RowIndex(r))
+            let wanted = self.wants_row(data_index, RowIndex(r))
                 && !self.store.contains(&key)
                 && self.in_flight.lock().insert(key);
             if wanted {
@@ -346,7 +460,7 @@ impl DasNode {
     }
 
     /// Fetch a row from a peer, check it, and store it. Returns whether it was stored.
-    async fn fetch_row(&self, from: PeerId, key: RowKey) -> bool {
+    pub(crate) async fn fetch_row(&self, from: PeerId, key: RowKey) -> bool {
         let Some(segment) = self.feed.get(key.0) else {
             return false;
         };
@@ -484,6 +598,172 @@ impl DasNode {
         }
     }
 
+    /// Rows of a segment this node custodies this era but does not hold.
+    pub fn missing_custody_rows(&self, data_index: DataIndex) -> Vec<RowIndex> {
+        (0..=u8::MAX)
+            .map(RowIndex)
+            .filter(|&row| {
+                self.custody.is_custodian(data_index, row)
+                    && !self.store.contains(&(data_index, row))
+            })
+            .collect()
+    }
+
+    /// Pull the rows of a pending segment that this node custodies this era but does not hold
+    /// (PoC-4 step 3: handover at an era change, a node that joined or moved into the `r_c`
+    /// closest, repair). Sources, in order: the row's custodians of the previous era during the
+    /// handover overlap (they hold it), its other custodians this era, then reconstructors. The
+    /// writer is not asked. Each row is checked as on the push. Retries in rounds with back-off
+    /// until `deadline`, with one re-lookup of the custodians after the first failed round.
+    pub async fn ensure_custody(
+        self: &Arc<Self>,
+        data_index: DataIndex,
+        deadline: Instant,
+    ) -> PullReport {
+        let custodied = (0..=u8::MAX)
+            .filter(|&r| self.custody.is_custodian(data_index, RowIndex(r)))
+            .count();
+        let missing = self.missing_custody_rows(data_index);
+        let mut report = self
+            .pull_rows(data_index, missing, deadline, self.config.pull_parallel)
+            .await;
+        report.custodied = custodied;
+        report
+    }
+
+    /// Pull rows of a pending segment from their custodians (previous era first during the
+    /// overlap), then reconstructors, `parallel` rows at a time, until `deadline` (each row is
+    /// tried at least once); see [`DasNode::ensure_custody`].
+    pub async fn pull_rows(
+        self: &Arc<Self>,
+        data_index: DataIndex,
+        missing: Vec<RowIndex>,
+        deadline: Instant,
+        parallel: usize,
+    ) -> PullReport {
+        let start = Instant::now();
+        let mut report = PullReport {
+            missing: missing.len(),
+            ..PullReport::default()
+        };
+        if missing.is_empty() || self.feed.get(data_index).is_none() {
+            report.failed = missing.len();
+            return report;
+        }
+        let outcomes: Vec<PullOutcome> = futures::stream::iter(missing)
+            .map(|row| {
+                let das = Arc::clone(self);
+                async move { das.pull_row((data_index, row), deadline, start).await }
+            })
+            .buffer_unordered(parallel.max(1))
+            .collect()
+            .await;
+        for outcome in outcomes {
+            match outcome {
+                PullOutcome::Pulled { previous_era, at } => {
+                    report.pulled += 1;
+                    report.from_previous_era += usize::from(previous_era);
+                    report.row_times.push(at);
+                }
+                PullOutcome::Arrived => report.arrived += 1,
+                PullOutcome::Failed => report.failed += 1,
+            }
+        }
+        report.elapsed = start.elapsed();
+        report
+    }
+
+    async fn pull_row(&self, key: RowKey, deadline: Instant, start: Instant) -> PullOutcome {
+        let me = self.id();
+        let mut round = 0u32;
+        loop {
+            if self.store.contains(&key) {
+                return PullOutcome::Arrived;
+            }
+            if round > 0 && Instant::now() >= deadline {
+                return PullOutcome::Failed;
+            }
+            // A row being fetched after an offer: wait for it.
+            if !self.in_flight.lock().insert(key) {
+                if Instant::now() >= deadline {
+                    return PullOutcome::Failed;
+                }
+                tokio::time::sleep(
+                    Duration::from_millis(200)
+                        .min(deadline.saturating_duration_since(Instant::now())),
+                )
+                .await;
+                continue;
+            }
+            if round == 1 {
+                // Look the custodians up again once (lookups can miss custodians).
+                self.custody.forget(&self.custody.key(key.0, key.1));
+                if let Some(previous) = self.custody.previous_key(key.0, key.1) {
+                    self.custody.forget(&previous);
+                }
+            }
+            let previous: Vec<PeerId> = self
+                .custody
+                .previous_custodians(key.0, key.1)
+                .await
+                .map(|p| p.iter().copied().filter(|&p| p != me).collect())
+                .unwrap_or_default();
+            let current = self
+                .custody
+                .custodians(self.custody.key(key.0, key.1))
+                .await;
+            let mut candidates: Vec<(PeerId, bool)> = previous.iter().map(|&p| (p, true)).collect();
+            for &p in current.iter().chain(self.reconstructors().iter()) {
+                if p != me && !candidates.iter().any(|(c, _)| *c == p) {
+                    candidates.push((p, false));
+                }
+            }
+            for (peer, from_previous) in candidates {
+                if round > 0 && Instant::now() >= deadline {
+                    break;
+                }
+                if self.fetch_row(peer, key).await {
+                    self.in_flight.lock().remove(&key);
+                    self.metrics.custody_pulled.fetch_add(1, Ordering::Relaxed);
+                    if from_previous {
+                        self.metrics
+                            .custody_pulled_prev_era
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                    return PullOutcome::Pulled {
+                        previous_era: from_previous,
+                        at: start.elapsed(),
+                    };
+                }
+            }
+            self.in_flight.lock().remove(&key);
+            let backoff = Duration::from_secs(1) * 2u32.pow(round.min(4));
+            tokio::time::sleep(backoff.min(deadline.saturating_duration_since(Instant::now())))
+                .await;
+            round += 1;
+        }
+    }
+
+    /// After the handover overlap: drop the rows this node no longer custodies (a
+    /// reconstructor keeps everything). Returns the rows dropped.
+    pub fn prune(&self) -> usize {
+        if self.is_reconstructor() || !self.custody.overlap_ended() {
+            return 0;
+        }
+        let mut dropped = 0;
+        for key in self.store.keys() {
+            let pending = self.feed.get(key.0).is_some();
+            if !pending || !self.custody.is_custodian(key.0, key.1) {
+                self.store.remove(&key);
+                dropped += 1;
+            }
+        }
+        self.metrics
+            .rows_pruned
+            .fetch_add(dropped as u64, Ordering::Relaxed);
+        dropped
+    }
+
     /// Replication among custodians: offer a newly stored row to the other custodians of its
     /// topic that this node finds by lookup.
     async fn replicate(&self, key: RowKey, source: PeerId) {
@@ -499,4 +779,10 @@ impl DasNode {
             self.offer_rows(peer, key.0, vec![key.1.0]).await;
         }
     }
+}
+
+enum PullOutcome {
+    Pulled { previous_era: bool, at: Duration },
+    Arrived,
+    Failed,
 }
