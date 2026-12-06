@@ -1439,3 +1439,34 @@ fn recoverable_needs_distinct_positions() {
         }
     });
 }
+
+/// Re-review finding 4: a blob released between its test and the promotion of its segments gets
+/// no promotion and no `BlobPlotted` / `BlobRecoverable` event.
+#[test]
+fn released_blob_is_not_promoted() {
+    new_test_ext(allow_all_pot_extension()).execute_with(|| {
+        let keypair = Keypair::generate();
+        let segments = blob_with_expectation(&keypair, 2, 130.0, 100.0);
+        let mut id = 0;
+        for segment in &segments {
+            add_tickets(*segment, 130, &mut id);
+        }
+        Subspace::test_blob(BLOB);
+        assert_eq!(pallet::TicketPromotionBounds::<Test>::get(), (0, 1, 0));
+
+        // The predicate fires before the promotion is applied
+        pallet::Blobs::<Test>::mutate(BLOB, |blob| blob.as_mut().unwrap().released = true);
+        Subspace::clear_blob_tickets(BLOB, &segments);
+        System::reset_events();
+
+        Subspace::process_promotions(100);
+        assert_eq!(pallet::TicketPromotionBounds::<Test>::get(), (1, 1, 0));
+        for segment in &segments {
+            assert_eq!(status(*segment), DataSegmentStatus::Live);
+        }
+        assert!(System::events().iter().all(|record| !matches!(
+            record.event,
+            RuntimeEvent::Subspace(Event::BlobPlotted { .. } | Event::BlobRecoverable { .. })
+        )));
+    });
+}

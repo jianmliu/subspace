@@ -1321,12 +1321,20 @@ impl<T: Config> Pallet<T> {
             let entry = TicketPromotions::<T>::get(head);
             let blob = entry.and_then(|(blob_id, ..)| Blobs::<T>::get(blob_id));
             entries += 1;
+            // A blob released (or dropped) since it was queued is not promoted: its predicate fired,
+            // its ticket counting is gone, and no promotion event may be emitted for it
             let (Some((blob_id, target, from_live)), Some(blob)) = (entry, blob) else {
                 TicketPromotions::<T>::remove(head);
                 head += 1;
                 next = 0;
                 continue;
             };
+            if blob.released || !BlobTickets::<T>::contains_key(blob_id) {
+                TicketPromotions::<T>::remove(head);
+                head += 1;
+                next = 0;
+                continue;
+            }
             while (next as usize) < blob.data_segments.len()
                 && budget > 0
                 && weight_budget.admits(weight_of(promoted + 1, entries))
@@ -1351,8 +1359,15 @@ impl<T: Config> Pallet<T> {
             if (next as usize) < blob.data_segments.len() {
                 break;
             }
-            // The blob is done
-            let state = BlobTickets::<T>::get(blob_id);
+            // The blob is done. Its ticket state is gone if it was released in the meantime; then
+            // nothing was promoted for it and no event is emitted
+            let Some(state) = BlobTickets::<T>::get(blob_id) else {
+                TicketPromotions::<T>::remove(head);
+                head += 1;
+                next = 0;
+                continue;
+            };
+            let state = Some(state);
             if from_live {
                 let tickets = state.as_ref().map_or(0, |state| state.tickets);
                 Self::deposit_event(Event::BlobPlotted {
