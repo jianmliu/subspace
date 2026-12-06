@@ -197,6 +197,8 @@ Step 3's stalls end only when data arrives, so reconstruction now starts on its 
 - **For AIP-7.** Start reconstruction on (a) or (b) and no later than `mark_live`, rather than at `mark_live`; custodians keep proof sets until the `mark_live` block is archived; samplers fall back to reconstructors when custodians answer "don't have", not only when unreachable; AIP-7 does not yet say how samplers find reconstructors and their addresses.
 - **Not resolved:** cost of re-sampling many unrecoverable segments; two Sybil peers can force one collect-and-decode (about 120 core-s) per Live segment; reconstructors leaving mid-way and the concurrency cap untested.
 
+Adopted in AIP-7 Section 3 (*Where*, *Re-sampling*), Section 5 (*Reconstructors*, *Proof sets are temporary*), Security considerations, Costs and Open question 3.
+
 ## 11. Work breakdown
 
 | Step | Content | Effort (person-weeks) |
