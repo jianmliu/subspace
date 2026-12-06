@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DATA_INDEX_BITS","GROUP_CELL_BYTES","INDEX_BYTES","SAMPLE_BYTES"],"enum":["SampleError"],"struct":["Sample"]};

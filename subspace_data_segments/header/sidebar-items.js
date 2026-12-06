@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["DataSegmentHeader","RetentionPredicate"],"struct":["DataSegmentIndex","DataSegmentMeta"],"type":["SourceId"]};

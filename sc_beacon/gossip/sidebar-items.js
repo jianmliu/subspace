@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["MESSAGE_SIZE"],"enum":["PeerReport","Verdict"],"fn":["decode","encode"],"mod":["memory"],"struct":["BeaconGossip","GossipConfig","PeerStats"],"trait":["GossipTransport"]};

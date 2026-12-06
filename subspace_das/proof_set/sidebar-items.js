@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["BATCH_DOMAIN","PROOF_BYTES","PROOF_SET_BYTES"],"fn":["group_proof","verify_group","verify_proof_set"],"struct":["ProofSet"]};

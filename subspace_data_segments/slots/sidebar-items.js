@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["EMPTY_SLOT","PIECES_PER_DATA_SEGMENT"],"enum":["SlotKind"],"fn":["data_slot_hash","derive_data_slot","derive_history_piece","history_slots","pos_seed_data","slot_kind"],"struct":["DataSlotTarget"]};

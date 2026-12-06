@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["bond_less","bond_more","cancel_expired","challenge_answer","challenge_commit","challenge_dispute_key","challenge_dispute_value","challenge_publish","challenge_resolve","claim","create","migrate","publish_answer","publish_open","publish_resolve","receipt","register","release","request_exit","update","withdraw"]};

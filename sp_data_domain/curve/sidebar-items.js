@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["GT_BYTES"],"fn":["fr_decode","fr_from_be_bytes_mod_r","g1_decode","g2_decode","g2_encode","hash_to_fr","in_power_of_two_subgroup","pairing"],"type":["Fr"]};

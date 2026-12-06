@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["ANCHOR_CONFIRMATIONS","ANCHOR_LAG_SECS","COMMITMENT_MAGIC","MTP_SPAN"],"enum":["AnchorError","AnchorLookup","HeaderError"],"fn":["anchor_height","check_anchor","median_time_past","median_times_past","merkle_root_from_branch","sha256d","target_from_bits"],"struct":["AnchorRef","BlockHash","BtcHeader","MtpWindow","TimestampCommitment"]};

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["G1_IDENTITY"],"fn":["start_node","start_node_with","zero_segment"]};

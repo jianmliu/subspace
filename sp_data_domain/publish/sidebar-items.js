@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["POINT_TAG"],"enum":["PublishError"],"fn":["answer","evaluate_barycentric","point","verify"]};

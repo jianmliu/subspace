@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["PIECES","SEGMENT_SOURCE_BYTES","SOURCE_RECORDS"],"fn":["build_from_bytes","build_from_commitments","record_commitment","split_blob"],"struct":["DataSegment"]};
