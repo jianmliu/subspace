@@ -51,6 +51,7 @@ The AES design does these jobs at a high cost:
 - **Round time:** drand emits round `r` at `1692803367 + 3 · (r − 1)` (round 1 at genesis). Below, `T(r) = 1692803367 + 3 · r` denotes the start of the first slot that uses round `r` (Section 2), three seconds after its emission.
 - **Validity of an entry:** `e(σ_r, g2) = e(H(SHA-256(r as 8 bytes big-endian)), pk)`, with `H` the RFC 9380 hash to G1 (DST `BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_`).
 - **Distribution:** nodes fetch entries **by round number** from at least five relays and re-gossip them on an Autonomys topic. An entry is self-authenticating. Nodes do not rely on the `latest` endpoint, which has served stale rounds. Asked by round number on four public relays, every one of 600 rounds was verified by the node client within 0.55 s of emission (median at most 0.33 s), leaving at least 2.45 s before the first slot that uses it ([`aip-2-analysis/beacon_client`](./aip-2-analysis/beacon_client/)).
+  - **Gossip rules.** A node forwards an entry only after it verifies, and only the first entry for each round. It drops rounds too far ahead of or behind its clock, rate-limits each peer, and bans a peer after 3 invalid entries. In a 6-node test network where one node could reach drand, every node received all 300 rounds, and forged or conflicting entries went no further than the first node ([PoC-3 step 2](./aip-2-analysis/poc-3-fork-design.md#12-step-1-results-library-crates)).
 - **Outages and beacon changes.**
   - drand never skips a round. After a halt it signs the missed rounds in order, one about every 2 s for quicknet, until it is current. A late round is indistinguishable from an on-time one, so no rule may depend on when a round was received.
   - **During an outage the chain halts.** No block can be built without the slot's round. This is Filecoin's behaviour.
@@ -85,6 +86,11 @@ Nodes follow **the most-work Bitcoin chain that is valid under Bitcoin Core's co
   - A split reaches anchors only about `Δ` after it starts, since until then anchors lie below the fork point. Nodes keep following their own valid branch, raise an alarm, and stop authoring once the split could reach anchors.
   - Governance chooses a branch by recording a Bitcoin checkpoint (height and hash) in the runtime; followers then follow the most-work valid chain through it. Operators can set the same checkpoint on the command line in an emergency.
   - No automatic choice: nodes running different Bitcoin Core versions would disagree, splitting Autonomys along Bitcoin's line. A pause keeps one chain, as for a drand outage. Uncontentious soft forks need nothing, since old and new versions follow the same chain.
+- **Follower, as built** (`sc-bitcoin-follower`, [`aip-2-analysis/bitcoin_follower`](./aip-2-analysis/bitcoin_follower/)).
+  - Every header a source serves is re-checked locally: linkage, proof of work, retargeting with the 4× clamp, a timestamp above MTP and at most 2 h ahead. Competing branches are kept, so splits and reorganizations are visible.
+  - Sources: Bitcoin Core's RPC (the only one that validates blocks), an Esplora server, and recorded headers for tests. Without Core the client refuses to author unless `--unsafe-bitcoin-header-only` is set; `--bitcoin-checkpoint` sets the emergency checkpoint.
+  - On 2,067 real mainnet headers every hash and MTP matched Bitcoin Core, and a difficulty retarget was recomputed correctly. Over 10,337 drand rounds every anchor matched the reference rule.
+  - Followed live on mainnet for 30 minutes through Esplora: new tips were seen 11–43 s after their timestamp (a 30 s poll), the current round's anchor was 15–21 blocks deep, and there was no reorganization, split or rejected header. A new tip therefore arrives minutes before any anchor could need it.
 
 ```text
 MTP(h)    = median of the timestamps of Bitcoin blocks h−10 .. h
@@ -259,13 +265,14 @@ This replaces the PoT-derived global challenge. Everything downstream is unchang
 A code-level design of the fork, with the affected crates and functions, activation, anchor checkpoints, the timestamp relayer, and a test plan, is in [`aip-2-analysis/poc-3-fork-design.md`](./aip-2-analysis/poc-3-fork-design.md).
 
 1. Prototype in a fork of `autonomys/subspace` (shipped as a standalone consensus hard fork before data-segment changes):
-   - beacon client and gossip;
+   - beacon client and gossip (`sp-beacon`, `sc-beacon`, built; gossip runs on an in-memory transport until it is connected to the node's network);
    - challenge derivation and `1 / solution_range` fork weight in `subspace-verification`;
    - pre-digest changes in `sp-consensus-subspace`;
    - slot worker on wall-clock slots and bounded deferred-validation queue in `sc-consensus-subspace`;
-   - Bitcoin header follower and anchor rule;
+   - Bitcoin header follower and anchor rule (`sc-bitcoin-follower`, built: header checks, branches, the anchor service, the split policy and the authoring guard);
    - votes and domain bundle election proofs on beacon challenges;
    - timestamp pallet with a runtime Bitcoin header relay (`pallet-bitcoin-timestamps`, built: implementation plan, Section 7), and the relayer.
+   - **Status:** steps 1 and 2 of the [PoC-3 design](./aip-2-analysis/poc-3-fork-design.md#12-step-1-results-library-crates) are built and tested. Not yet done: the Bitcoin Core backend and its reorganization and invalid-block scenarios against a real `bitcoind` (tested only against a mock server), ZMQ notifications, the stale-anchor proof (Section 3), and the consensus changes themselves.
 2. Local testnet: liveness under drand delays, slow Bitcoin intervals, shallow Bitcoin reorgs, and clock skew; era difficulty transition across the hard-fork block.
 3. Public testnet, then an audit, then mainnet activation.
 
@@ -312,4 +319,8 @@ A code-level design of the fork, with the affected crates and functions, activat
 - **影子模式实测（真实数据）**：drand 四个中继一小时内无缺失、无分歧，每个轮次在需要它的 slot 开始前至少 1.69 秒就可获得；锚点规则在 60 天真实比特币区块头上回放，Δ = 4 h 时深度中位数 19、合谋最多提前 3.92 小时、无需等待锚点出现；时间戳在 S = 6 h 下每个 era 至少有 24 个比特币区块可收录。
 - **drand 停摆**：2020 年 7 月以来 League of Entropy 主网没有停止出值的记录，事故都在中继层面。drand 从不跳过轮次，恢复后按约每 2 秒一轮补签。停摆期间链停止出块；恢复后出块者按顺序为过去的 slot 补出块，链随 drand 一起恢复。信标参数按 slot 编排进计划表；紧急更换走客户端发布（停摆的链无法链上治理）；不设自动回退。quicknet 上线时门限为 22 中 12，此后成员变动过，当前门限未公布。
 - **时间戳费用**：承诺交易 237 vB（把奖励付给找零输出的密钥可降到 194 vB）。用 2017、2021、2023、2024 年的费用高峰和最近 60 天的真实区块数据逐个 era 定价：平时每笔约 570 sats；不设费用上限时 S = 6 h 在所有时期都没有错过截止，3 h 在 2023 年 5 月错过过；费用上限比 S 更关键，中继软件需愿意出到约 1,500 sat/vB。S 保持 6 h；奖励约每 era 2 万 sats 等值的 AI3，每年约 0.5 BTC。诚实 era 因审查或长时间 drand 停摆而不及时，由随后的客户端发布移动新节点的可信检查点。
+- **参考实现进展（PoC-3 第 2 步）**：
+  - drand 客户端和信标 gossip 已完成：条目验证通过后才转发，每轮只转发一次，按轮次范围过滤、按节点限速，3 次无效即封禁。6 个节点中只有 1 个能连 drand 时，所有节点都收到了全部 300 轮，伪造条目没有传出第一个节点。gossip 目前跑在内存传输上，尚未接入节点网络。
+  - 比特币跟随器 `sc-bitcoin-follower` 已完成：本地复核每个区块头（工作量、难度调整、时间戳），保留竞争分支，实现锚点服务、分裂检测（≥ 6 块深且工作量 ≥ 1/4 即判为分裂，随后停止出块，由检查点解除）和出块保护（没有 Bitcoin Core 时须显式加 `--unsafe-bitcoin-header-only`）。2,067 个真实主网区块头的哈希和 MTP 全部一致，10,337 轮的锚点与参考规则完全相同；在主网实时跟随 30 分钟，新区块在其时间戳后 11–43 秒被看到，当前轮次的锚点深 15–21 块，无重组、无分裂。
+  - 尚未完成：在真实 `bitcoind` 上测试 Core 后端及其重组和无效区块场景、ZMQ、陈旧锚点证明，以及共识本身的改动。
 - **待定**：quicknet 当前门限和补签速度的实测；治理如何设定奖励的 AI3 汇率。（已解决：k、S、停摆策略、出块者使用验证型比特币节点、有争议分裂的处理。）
