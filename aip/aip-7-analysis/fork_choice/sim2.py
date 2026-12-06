@@ -14,14 +14,21 @@ Differences from sim.py (two classes of identical honest nodes):
 Model: blocks are Poisson (mean 6 s). The adversary (share alpha) authors the contested blocks
 B_1..B_M. Honest power is split equally among N nodes. A block's signature is the set of
 contested blocks among its ancestors. A node's head is the highest block it has seen whose
-signature contains only contested blocks it accepts and every contested block it has archived.
-Archiving: once a node's head is K = 100 blocks above h(B_j), the node is locked on whether
-B_j is in its chain. A split for B_j is two honest nodes locked on different sides.
+signature contains only contested blocks it accepts and which shares the chain it has archived.
+A node archives K = 100 blocks below its head, subject to the rules below.
 
 Rules (as in sim.py):
   R0  AIP-7 as first written: B_j is invalid for good after T_retry = 60 blocks unless available
       before; never archive past a pending block.
-  R2  AIP-7 Section 4 now: re-admission after T_retry, the archiving guard with margin m = 6.
+  R2  AIP-7 Section 4 now: re-admission after T_retry, the archiving guard with margin m = 6,
+      worded as "never archive past h(B) on a branch without B".
+  R3  R2 with the guard keyed to the fork point: never archive a block that excludes a chain
+      through B (that is, past the last block it shares with that chain).
+With one contested block R2 and R3 coincide.
+
+Archiving is modelled per node as (signature, height): the node has archived the chain with that
+signature up to that height, and from then on follows only chains that share it. A split is two
+nodes whose archived chains conflict below both archived heights.
 """
 import bisect
 import csv
@@ -87,14 +94,22 @@ def run(rng, rule, alpha, q, tau, n_nodes=64, strategy='static', m_blocks=1, lay
         k = bisect.bisect_right(ts, t) - 1
         return sig_pmax[sig][k] if k >= 0 else -1
 
-    lock = [[None] * m_blocks for _ in range(N)]
-    guard = [[False] * m_blocks for _ in range(N)]
+    # archiving state per node: the signature of the chain it archived and the archived height
+    arch_sig = [0] * N
+    arch_h = [0] * N
+    guard = [dict() for _ in range(N)]  # sig -> True once the guard fired against that chain
     head_sig = [0] * N
     head_h = [0] * N
+    guard_at_fork = rule == 'R3'
+
+    def fork(a, b):
+        """Height of the last block two chains share (their signatures differ in contested blocks)."""
+        d = a ^ b
+        if not d:
+            return math.inf
+        return min(h_b[k] for k in range(created) if d >> k & 1) - 1
 
     def accepts(i, j, t):
-        if lock[i][j] is not None:
-            return lock[i][j]
         if t >= avail[i][j]:
             if rule == 'R0':
                 return avail[i][j] - t_create[j] < deadline
@@ -104,41 +119,45 @@ def run(rng, rule, alpha, q, tau, n_nodes=64, strategy='static', m_blocks=1, lay
     def update(i, t):
         tv = t - delay[i]
         acc = 0
-        must = 0
         for j in range(created):
             if accepts(i, j, t):
                 acc |= 1 << j
-            if lock[i][j]:
-                must |= 1 << j
         best_h, best_s = -1, head_sig[i]
+        vis = {}
         for sig in sig_times:
-            if sig & ~acc or (sig & must) != must:
-                continue
             h = seen(sig, tv)
+            if h < 0:
+                continue
+            vis[sig] = h
+            if sig & ~acc or fork(sig, arch_sig[i]) < arch_h[i]:
+                continue
             if h > best_h or (h == best_h and sig == head_sig[i]):
                 best_h, best_s = h, sig
         head_sig[i], head_h[i] = best_s, best_h
-        for j in range(created):
-            if lock[i][j] is not None:
-                continue
-            bit = 1 << j
-            hbj = max((seen(s, tv) for s in sig_times if s & bit), default=-1)
-            if hbj - K >= h_b[j] and hbj + margin >= best_h:
-                guard[i][j] = True
-            if best_h - K < h_b[j]:
-                continue
-            if best_s & bit:
-                lock[i][j] = True
-                continue
-            # archiving past h(B_j) on a branch without B_j
-            if not accepts(i, j, t) and t < t_create[j] + deadline and t < avail[i][j]:
-                continue  # never archive past a pending block
-            if rule == 'R2':
-                if guard[i][j]:
-                    continue
-                if not accepts(i, j, t) and best_h < hbj + margin:
-                    continue
-            lock[i][j] = False
+        target = best_h - K
+        limit = target
+        for sig, h in vis.items():
+            if sig == best_s or fork(sig, arch_sig[i]) < arch_h[i]:
+                continue  # same chain, or a chain this node has already archived against
+            rejected = [k for k in range(created) if (sig & ~best_s) >> k & 1 and not acc >> k & 1]
+            if not rejected:
+                continue  # a valid lighter chain: ordinary fork choice
+            # the height from which archiving on best_s would exclude that chain
+            if guard_at_fork:
+                block_at = fork(sig, best_s) + 1
+            else:  # AIP-7 as worded: never archive past h(B) on a branch without B
+                block_at = min(h_b[k] for k in rejected)
+            if rule != 'R0' and h - K >= block_at and h + margin >= best_h:
+                guard[i][sig] = True
+            pending = any(t < t_create[k] + deadline and t < avail[i][k] for k in rejected)
+            blocked = pending
+            if rule != 'R0' and (guard[i].get(sig) or best_h < h + margin):
+                blocked = True
+            if blocked:
+                limit = min(limit, block_at - 1)
+        if limit > arch_h[i]:
+            arch_h[i] = limit
+            arch_sig[i] = best_s
 
     t = 0.0
     nblocks = 0
@@ -178,31 +197,30 @@ def run(rng, rule, alpha, q, tau, n_nodes=64, strategy='static', m_blocks=1, lay
         else:
             i = rng.randrange(N)
             add_block(t, head_sig[i], head_h[i] + 1)
-        if created == m_blocks and all(lock[i][j] is not None for i in range(N) for j in range(m_blocks)):
+        if created == m_blocks and min(arch_h) >= max(h_b):
             break
-    splits = sum(1 for j in range(m_blocks)
-                 if any(lock[i][j] is True for i in range(N)) and any(lock[i][j] is False for i in range(N)))
-    stalled = any(lock[i][j] is None for i in range(N) for j in range(m_blocks))
-    stalled_nodes = sum(1 for i in range(N) if any(lock[i][j] is None for j in range(m_blocks)))
-    return splits, stalled, stalled_nodes
+    sigs = sorted(set(zip(arch_sig, arch_h)))
+    split = any(fork(a[0], b[0]) < min(a[1], b[1]) for x, a in enumerate(sigs) for b in sigs[x + 1:])
+    top = max(h_b)
+    stalled_nodes = sum(1 for i in range(N) if arch_h[i] < top)
+    return int(split), stalled_nodes > 0, stalled_nodes
 
 
 HEADER = ['table', 'rule', 'strategy', 'alpha', 'q', 'tau_s', 'm', 'layout', 'correlated', 'nodes', 'runs',
-          'runs_split', 'contested_split', 'runs_stalled', 'stalled_node_share']
+          'runs_split', 'runs_stalled', 'stalled_node_share']
 
 
 def cell(w, rng, runs, table, rule, alpha, q, tau, strategy='static', m_blocks=1, layout='chain',
          correlated=False, n_nodes=64):
-    rs = rst = cs = 0
+    rs = rst = 0
     sn = 0
     for _ in range(runs):
         s, st, n_st = run(rng, rule, alpha, q, tau, n_nodes, strategy, m_blocks, layout, correlated=correlated)
         rs += s > 0
-        cs += s
         rst += st
         sn += n_st
     w.writerow([table, rule, strategy, alpha, q, 'inf' if tau == math.inf else tau, m_blocks, layout,
-                correlated, n_nodes, runs, rs, cs, rst, round(sn / (runs * n_nodes), 4)])
+                correlated, n_nodes, runs, rs, rst, round(sn / (runs * n_nodes), 4)])
     sys.stdout.flush()
 
 
@@ -224,7 +242,8 @@ def main():
                         for tau in (60, 300, 1200, math.inf):
                             cell(w, rng, runs, table, rule, alpha, q, tau, strategy)
     elif table == 'multi':
-        for rule in ('R0', 'R2'):
+        rules = sys.argv[3].split(',') if len(sys.argv) > 3 else ('R0', 'R2', 'R3')
+        for rule in rules:
             for layout in ('chain', 'parallel'):
                 for correlated in (False, True):
                     for alpha in (0.1, 0.25, 0.33):
