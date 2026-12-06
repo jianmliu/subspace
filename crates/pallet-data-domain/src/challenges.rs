@@ -630,7 +630,8 @@ impl<T: Config> Pallet<T> {
         let j = j as usize;
         ensure!(j < alphas.len(), Error::<T>::DisputeRejected);
         let beta = curve::fr_decode(&beta).ok_or(Error::<T>::DisputeRejected)?;
-        let proof = curve::g1_decode(&proof).ok_or(Error::<T>::DisputeRejected)?;
+        // The identity is a valid opening of an all-zero (or constant) record.
+        let proof = curve::g1_decode_or_identity(&proof).ok_or(Error::<T>::DisputeRejected)?;
         ensure!(
             ch::dispute_d1(&Verifier::new(), &checked, &alphas[j], j, &beta, &proof),
             Error::<T>::DisputeRejected
@@ -649,7 +650,7 @@ impl<T: Config> Pallet<T> {
         let (checked, alphas) = Self::checked_and_alphas(&c, p)?;
         let proofs = proofs
             .iter()
-            .map(curve::g1_decode)
+            .map(curve::g1_decode_or_identity)
             .collect::<Option<Vec<_>>>()
             .ok_or(Error::<T>::DisputeRejected)?;
         match ch::dispute_d2(
