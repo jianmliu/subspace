@@ -205,3 +205,45 @@ fn none_until_window_is_full_and_window_rolls() {
         assert!(Subspace::plotting_rate_estimate().unwrap() > 0);
     });
 }
+
+/// Review: the space estimate `S_i` is the one at each solution, so a solution range that varies
+/// across eras weighs each era's solutions by its own `S`: `R̂ = N / Σ τ_i / S_i`, not `N S / Σ τ_i`
+/// at any single `S`.
+#[test]
+fn estimate_with_solution_range_varying_across_eras() {
+    new_test_ext(allow_all_pot_extension()).execute_with(|| {
+        let keypair = Keypair::generate();
+        let era = u64::from(<Test as Config>::EraDuration::get());
+        let full = era * u64::from(K_R);
+        let pieces_in_sector = f64::from(<<Test as Config>::MaxPiecesInSector as Get<u16>>::get());
+        // Era e's solution range: the mock's, times 1, 2 or 3 (S falls as the range widens)
+        let range_of = |block: u64| INITIAL_SOLUTION_RANGE * (1 + (block - 1) / era % 3);
+        let sectors_of = |block: u64| {
+            pieces_from_solution_range(range_of(block), SLOT_PROBABILITY) as f64 / pieces_in_sector
+        };
+        // Every solution new (history size 1 = h0, reached at block 1): τ_i = t_i − 1
+        for n in 1..=full + 1 {
+            start_block(&keypair, n, 1);
+            // Counted in this block's `on_finalize`, at the range set after `on_initialize`
+            pallet::SolutionRanges::<Test>::mutate(|ranges| ranges.current = range_of(n));
+        }
+        let estimate = Subspace::plotting_rate_estimate().expect("K_R complete eras") as f64;
+        let d: f64 = (1..=full).map(|t| (t - 1) as f64 / sectors_of(t)).sum();
+        let expected = full as f64 / d * BLOCKS_PER_DAY as f64;
+        // Rounded down to whole sectors a day
+        assert!(
+            (0.0..1.0).contains(&(expected - estimate)),
+            "{estimate} {expected}"
+        );
+        // Differs from any single era's S
+        for era_index in 0..3 {
+            let s = sectors_of(1 + era_index * era);
+            let single = full as f64 * s / (1..=full).map(|t| (t - 1) as f64).sum::<f64>()
+                * BLOCKS_PER_DAY as f64;
+            assert!(
+                (estimate / single - 1.0).abs() > 0.01,
+                "{estimate} {single}"
+            );
+        }
+    });
+}

@@ -277,6 +277,62 @@ pub struct SignedTicket<RewardAddress> {
     pub signature: RewardSignature,
 }
 
+/// PoC-2: why a storage ticket is invalid (AIP-6 Section 5.4.1).
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Encode, Decode, TypeInfo)]
+pub enum TicketError {
+    /// Not from a data slot (`Solution::data_slot` is `None`)
+    NotDataSlot,
+    /// `T_blk` tickets are already in the block
+    BlockFull,
+    /// The slot has no block on this chain, or the PoT output does not match its block
+    UnknownTicketSlot,
+    /// More than `W_t` eras after its slot
+    OutsideWindow,
+    /// Counted before
+    Duplicate,
+    /// The segment's blob is not `Live` or `Plotted`, or the segment belongs to no blob
+    NotCandidate,
+    /// The slot is not after the blob became `Live`
+    SlotBeforeLive,
+    /// Bad ticket signature
+    BadSignature,
+    /// The solution does not verify at the ticket range (version, witness, proofs, range)
+    InvalidSolution,
+    /// The sector's history size or the witness's live-set version is newer than the ticket
+    /// slot's block: the data was plotted after the slot
+    PlottedAfterSlot,
+}
+
+impl From<TicketError> for sp_runtime::transaction_validity::TransactionValidityError {
+    fn from(error: TicketError) -> Self {
+        use sp_runtime::transaction_validity::InvalidTransaction;
+        Self::Invalid(match error {
+            TicketError::NotDataSlot => InvalidTransaction::Call,
+            TicketError::BlockFull => InvalidTransaction::ExhaustsResources,
+            TicketError::UnknownTicketSlot => InvalidTransaction::Future,
+            TicketError::OutsideWindow => InvalidTransaction::Stale,
+            TicketError::Duplicate => InvalidTransaction::Stale,
+            TicketError::NotCandidate => InvalidTransaction::Stale,
+            TicketError::SlotBeforeLive => InvalidTransaction::Call,
+            TicketError::BadSignature => InvalidTransaction::BadProof,
+            TicketError::InvalidSolution => InvalidTransaction::BadProof,
+            TicketError::PlottedAfterSlot => InvalidTransaction::BadProof,
+        })
+    }
+}
+
+/// PoC-2: why a node did not put a storage ticket into its transaction pool
+/// (`SubspaceApi::submit_ticket_extrinsic`).
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Encode, Decode, TypeInfo)]
+pub enum TicketSubmissionError {
+    /// Invalid at the node's best block
+    Invalid(TicketError),
+    /// Valid at the node's best block, but the transaction pool refused it: already in the pool,
+    /// the farmer's pool quota slot taken by another of its tickets, the pool full, or invalid
+    /// in the pool's own validation (for the block after the best block). The node logs why.
+    RefusedByPool,
+}
+
 /// Signed farmer vote.
 #[derive(Debug, Clone, Eq, PartialEq, Encode, Decode, TypeInfo, DecodeWithMemTracking)]
 pub struct SignedVote<Number, Hash, RewardAddress> {
@@ -768,8 +824,14 @@ sp_api::decl_runtime_apis! {
         fn data_segment_count() -> u64;
 
         /// PoC-2: submit a storage ticket as an unsigned extrinsic (AIP-6 Section 5.4.4, stage
-        /// E1). Only useful in an offchain context.
-        fn submit_ticket_extrinsic(signed_ticket: SignedTicket<RewardAddress>);
+        /// E1). Only useful in an offchain context. The ticket is first checked at this block,
+        /// so that a rejection says why; then the transaction pool validates it again.
+        ///
+        /// Changed in place (it returned `()`) without a version bump: like every PoC-2 method
+        /// here it is new in `api_version(3)`, which no deployed chain has.
+        fn submit_ticket_extrinsic(
+            signed_ticket: SignedTicket<RewardAddress>,
+        ) -> Result<(), TicketSubmissionError>;
 
         /// PoC-2: the ticket range `r_t` of the current era (AIP-6 Section 5.4.1), `None` while
         /// it cannot be computed yet.

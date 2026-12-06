@@ -205,7 +205,9 @@ sp_api::impl_runtime_apis! {
             unreachable!()
         }
 
-        fn submit_ticket_extrinsic(_signed_ticket: sp_consensus_subspace::SignedTicket<PublicKey>) {
+        fn submit_ticket_extrinsic(
+            _signed_ticket: sp_consensus_subspace::SignedTicket<PublicKey>,
+        ) -> Result<(), sp_consensus_subspace::TicketSubmissionError> {
             unreachable!()
         }
 

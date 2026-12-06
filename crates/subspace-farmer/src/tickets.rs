@@ -84,14 +84,15 @@ impl Ticket {
 pub struct SignedTicket {
     /// The ticket
     pub ticket: Ticket,
-    /// Reward signature over `ticket.hash()`
+    /// Signature with the reward key, in the ticket signing context, over `ticket.hash()`
     pub signature: RewardSignature,
 }
 
-/// Sign `ticket` with the farm's reward key: the schnorrkel signature with the reward signing
-/// context (`REWARD_SIGNING_CONTEXT`, as for block and vote seals) over [`Ticket::hash`]
+/// Sign `ticket` with the farm's reward key: the schnorrkel signature with the ticket signing
+/// context (`TICKET_SIGNING_CONTEXT`, not the reward context of block and vote seals) over
+/// [`Ticket::hash`]
 pub fn sign_ticket(identity: &Identity, ticket: Ticket) -> SignedTicket {
-    let signature = identity.sign_reward_hash(&ticket.hash());
+    let signature = identity.sign_ticket_hash(&ticket.hash());
     SignedTicket {
         ticket,
         signature: RewardSignature::from(signature.to_bytes()),

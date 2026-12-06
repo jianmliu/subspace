@@ -39,7 +39,7 @@ use subspace_farmer_components::sector::{SectorMetadataChecksummed, sector_size}
 use subspace_kzg::Kzg;
 use subspace_process::AsyncJoinOnDrop;
 use subspace_proof_of_space::{Table, TableGenerator};
-use subspace_rpc_primitives::SlotInfo;
+use subspace_rpc_primitives::{SlotInfo, TicketSubmission};
 use tracing::{debug, error, info, warn};
 
 /// Sectors with ticket candidates whose metadata is copied per block slot at most (about 128 KiB
@@ -379,7 +379,9 @@ where
 
     // Proofs attempted, whether or not the node takes the ticket: bounds the work per slot
     let mut proven = 0_usize;
-    let mut submitted = 0_usize;
+    // Taken into the node's pool; rejected by the node (invalid, or refused by its pool); not
+    // submitted (connection or RPC failure)
+    let (mut submitted, mut rejected, mut failed) = (0_usize, 0_usize, 0_usize);
     'sectors: for (position, sector_metadata) in candidate_sectors.iter().enumerate() {
         let sector_index = sector_metadata.sector_index;
         // Spread the proofs over the sectors: a sector's share of the proofs still allowed,
@@ -464,28 +466,41 @@ where
             );
             let piece_offset = signed_ticket.ticket.solution().piece_offset;
             match node_client.submit_ticket(signed_ticket.encode()).await {
-                Ok(()) => {
+                Ok(TicketSubmission::Submitted) => {
                     submitted += 1;
                     debug!(%slot, %sector_index, %piece_offset, "PoC-2: ticket submitted");
                 }
+                Ok(TicketSubmission::Rejected(reason)) => {
+                    rejected += 1;
+                    warn!(
+                        %slot,
+                        %sector_index,
+                        %piece_offset,
+                        %reason,
+                        "PoC-2: ticket rejected by the node"
+                    );
+                }
                 Err(error) => {
+                    failed += 1;
                     warn!(
                         %slot,
                         %sector_index,
                         %piece_offset,
                         %error,
-                        "PoC-2: ticket rejected by the node"
+                        "PoC-2: failed to submit ticket"
                     );
                 }
             }
         }
     }
 
-    if submitted > 0 || !candidate_sectors.is_empty() {
+    if submitted > 0 || rejected > 0 || failed > 0 || !candidate_sectors.is_empty() {
         info!(
             %slot,
             candidate_sectors = %candidate_sectors.len(),
             %submitted,
+            %rejected,
+            %failed,
             time = ?start.elapsed(),
             "PoC-2: storage tickets"
         );

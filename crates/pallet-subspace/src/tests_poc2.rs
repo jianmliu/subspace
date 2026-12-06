@@ -973,7 +973,7 @@ fn equivocating_data_slot_votes_add_no_hits() {
             *vote.vote.slot(),
             Some(solution.reward_address),
         ));
-        pallet::PendingBlockDataSlotHit::<Test>::put(witness);
+        pallet::PendingBlockDataSlotHit::<Test>::put((witness, 0));
 
         Subspace::pre_dispatch_vote(&vote).unwrap();
         assert_ok!(Subspace::do_vote(vote));
@@ -1003,7 +1003,7 @@ fn equivocating_data_slot_votes_add_no_hits() {
             *vote.vote.slot(),
             Some(solution.reward_address),
         ));
-        pallet::PendingBlockDataSlotHit::<Test>::put(witness);
+        pallet::PendingBlockDataSlotHit::<Test>::put((witness, 0));
         <Subspace as Hooks<u64>>::on_finalize(5);
         assert_eq!(pallet::DataSlotSolutionsPerVersion::<Test>::get(1), 1);
     });

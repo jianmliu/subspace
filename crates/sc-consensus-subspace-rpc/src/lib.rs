@@ -27,7 +27,7 @@ use sp_api::{ApiError, ApiExt, ProvideRuntimeApi};
 use sp_blockchain::HeaderBackend;
 use sp_consensus::SyncOracle;
 use sc_transaction_pool_api::OffchainTransactionPoolFactory;
-use sp_consensus_subspace::{ChainConstants, SignedTicket, SubspaceApi};
+use sp_consensus_subspace::{ChainConstants, SignedTicket, SubspaceApi, TicketSubmissionError};
 use parity_scale_codec::Decode;
 use sp_core::{Bytes, H256};
 use sp_objects::ObjectsApi;
@@ -54,7 +54,7 @@ use subspace_networking::libp2p::Multiaddr;
 use subspace_rpc_primitives::{
     DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership,
     MAX_LIVE_SET_MEMBERSHIPS_PER_REQUEST, MAX_SEGMENT_HEADERS_PER_REQUEST, ObjectMappingResponse, RewardSignatureResponse,
-    RewardSigningInfo, SlotInfo, SolutionResponse,
+    RewardSigningInfo, SlotInfo, SolutionResponse, TICKET_REJECTED_ERROR_CODE,
 };
 use tracing::{debug, error, warn};
 
@@ -88,6 +88,9 @@ pub enum Error {
     /// Call to an unsafe RPC was denied.
     #[error(transparent)]
     UnsafeRpcCalled(#[from] UnsafeRpcError),
+    /// PoC-2: the node rejected a storage ticket ([`TICKET_REJECTED_ERROR_CODE`])
+    #[error("Ticket rejected: {0}")]
+    TicketRejected(String),
 }
 
 /// PoC-2: a membership as the runtime returns it, with the version and its length.
@@ -121,7 +124,29 @@ impl From<Error> for ErrorObjectOwned {
         match error {
             Error::StringError(e) => ErrorObject::owned(SUBSPACE_ERROR + 1, e, None::<()>),
             Error::UnsafeRpcCalled(e) => e.into(),
+            Error::TicketRejected(e) => {
+                ErrorObject::owned(TICKET_REJECTED_ERROR_CODE, e, None::<()>)
+            }
         }
+    }
+}
+
+/// PoC-2: the RPC result of `subspace_submitTicket` from the runtime API's: a rejection becomes
+/// [`Error::TicketRejected`] with its reason, so that the farmer can tell it from other failures.
+fn ticket_submission_result(
+    result: Result<Result<(), TicketSubmissionError>, ApiError>,
+) -> Result<(), Error> {
+    match result {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(TicketSubmissionError::Invalid(error))) => {
+            Err(Error::TicketRejected(format!("invalid: {error:?}")))
+        }
+        Ok(Err(TicketSubmissionError::RefusedByPool)) => Err(Error::TicketRejected(
+            "refused by the transaction pool (already in it, the farmer's pool quota slot taken, \
+             the pool full, or invalid for the next block)"
+                .to_string(),
+        )),
+        Err(error) => Err(runtime_api_error(error)),
     }
 }
 
@@ -257,7 +282,9 @@ pub trait SubspaceRpcApi {
 
     /// PoC-2: submit a storage ticket (AIP-6 Section 5.4.4, stage E1) to the transaction pool as
     /// an unsigned extrinsic. Unsafe: a farmer submits through its own node. The parameter is a
-    /// SCALE-encoded `SignedTicket<PublicKey>`, so the consensus types need no serde.
+    /// SCALE-encoded `SignedTicket<PublicKey>`, so the consensus types need no serde. A ticket the
+    /// node rejects (invalid at its best block, or refused by its pool) is an error with code
+    /// [`TICKET_REJECTED_ERROR_CODE`] and the reason as message.
     #[method(name = "subspace_submitTicket", with_extensions)]
     fn submit_ticket(&self, signed_ticket: Bytes) -> Result<(), Error>;
 
@@ -1104,9 +1131,7 @@ where
             self.offchain_tx_pool_factory
                 .offchain_transaction_pool(best_hash),
         );
-        runtime_api
-            .submit_ticket_extrinsic(best_hash, signed_ticket)
-            .map_err(runtime_api_error)
+        ticket_submission_result(runtime_api.submit_ticket_extrinsic(best_hash, signed_ticket))
     }
 
     fn live_set_version_info(
@@ -1271,5 +1296,39 @@ mod poc2_tests {
             ));
         }
         assert!(live_set_membership(7, 5, 5, None).is_none());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sp_consensus_subspace::TicketError;
+
+    /// PoC-2: a rejected ticket reaches the farmer as an RPC error with its own code and reason;
+    /// an accepted one is `Ok`; a runtime API failure is not a rejection.
+    #[test]
+    fn ticket_rejection_is_an_error_with_its_code() {
+        assert!(ticket_submission_result(Ok(Ok(()))).is_ok());
+
+        for (rejection, reason) in [
+            (
+                TicketSubmissionError::Invalid(TicketError::Duplicate),
+                "Duplicate",
+            ),
+            (TicketSubmissionError::RefusedByPool, "transaction pool"),
+        ] {
+            let error = ticket_submission_result(Ok(Err(rejection))).unwrap_err();
+            assert!(matches!(error, Error::TicketRejected(_)));
+            let object = ErrorObjectOwned::from(error);
+            assert_eq!(object.code(), TICKET_REJECTED_ERROR_CODE);
+            assert!(object.message().contains(reason), "{}", object.message());
+        }
+
+        let error = ticket_submission_result(Err(ApiError::UsingSameInstanceForDifferentBlocks))
+            .unwrap_err();
+        assert_ne!(
+            ErrorObjectOwned::from(error).code(),
+            TICKET_REJECTED_ERROR_CODE
+        );
     }
 }

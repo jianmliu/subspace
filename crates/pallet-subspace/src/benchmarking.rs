@@ -111,6 +111,7 @@ mod benchmarks {
             recoverable: false,
             promotion: None,
             rate_at_active: None,
+            covered_segments: 0,
         }
     }
 
@@ -542,6 +543,8 @@ mod benchmarks {
         state.tickets = 2_000_000_000;
         state.slot_tickets = 2_000_000_000;
         state.min_segment_tickets = T::TicketParams::get().histogram_cap();
+        // Every segment covers enough positions: the `Recoverable` bound is evaluated
+        state.covered_segments = s;
         BlobTickets::<T>::insert(id, state);
         insert_live_set_version::<T>(live_version, Default::default(), 1);
         TicketRateAtActivation::<T>::insert(live_version + 15, 0);
@@ -592,6 +595,7 @@ mod benchmarks {
             SegmentTickets::<T>::insert(segment, K_MAX_TERMS_AT_1_2E8);
             let mut state = ticket_state::<T>(1, Some(1));
             state.min_segment_tickets = T::TicketParams::get().histogram_cap();
+            state.covered_segments = 1;
             BlobTickets::<T>::insert(id, state);
             TicketTestQueue::<T>::insert(u64::from(i), id);
         }
@@ -725,6 +729,7 @@ mod benchmarks {
                 PieceOffset::from(0),
                 Slot::from(100),
                 &witness,
+                0,
             );
         }
 

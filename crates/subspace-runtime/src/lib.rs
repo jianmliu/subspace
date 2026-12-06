@@ -1629,7 +1629,7 @@ impl_runtime_apis! {
 
         fn submit_ticket_extrinsic(
             signed_ticket: sp_consensus_subspace::SignedTicket<PublicKey>,
-        ) {
+        ) -> Result<(), sp_consensus_subspace::TicketSubmissionError> {
             let sp_consensus_subspace::SignedTicket { ticket, signature } = signed_ticket;
             let sp_consensus_subspace::Ticket::V0 {
                 slot,
@@ -1643,7 +1643,7 @@ impl_runtime_apis! {
                     proof_of_time,
                 },
                 signature,
-            });
+            })
         }
 
         fn ticket_range() -> Option<subspace_core_primitives::solutions::SolutionRange> {
@@ -2155,6 +2155,29 @@ mod poc2_weight_bounds {
             assert!(
                 weight.all_lte(normal),
                 "{call} declares {weight:?}, more than {normal:?}"
+            );
+        }
+    }
+
+    /// Storage tickets rank below every signed transaction in the pool: `ChargeTransactionPayment`
+    /// gives even the largest untipped transaction a priority of at least 1.
+    #[test]
+    fn poc2_ticket_priority_below_normal_transactions() {
+        use frame_support::dispatch::DispatchInfo;
+        let max_block = SubspaceBlockWeights::get().max_block;
+        for (weight, len) in [(Weight::from_parts(1, 1), 1), (max_block, usize::MAX / 2)] {
+            let info = DispatchInfo {
+                call_weight: weight,
+                class: DispatchClass::Normal,
+                ..Default::default()
+            };
+            let priority =
+                pallet_transaction_payment::ChargeTransactionPayment::<Runtime>::get_priority(
+                    &info, len, 0, 0,
+                );
+            assert!(
+                pallet_subspace::tickets::TICKET_PRIORITY < priority,
+                "a ticket's priority is not below {priority}"
             );
         }
     }

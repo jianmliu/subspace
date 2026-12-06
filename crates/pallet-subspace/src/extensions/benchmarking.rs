@@ -133,6 +133,7 @@ fn setup_data_slot_state<T: Config>(fixture: &Fixture) {
             recoverable: false,
             promotion: None,
             rate_at_active: None,
+            covered_segments: 0,
         },
     );
     LiveSetVersions::<T>::insert(
@@ -359,13 +360,13 @@ mod fixture_generation {
     use sp_consensus_subspace::{Ticket, Vote};
     use sp_runtime::AccountId32;
     use sp_runtime::testing::H256;
-    use subspace_core_primitives::REWARD_SIGNING_CONTEXT;
+    use subspace_core_primitives::{REWARD_SIGNING_CONTEXT, TICKET_SIGNING_CONTEXT};
     use subspace_core_primitives::solutions::{DataSlotWitness, Solution};
 
-    fn sign(keypair: &Keypair, hash: &[u8]) -> RewardSignature {
+    fn sign(keypair: &Keypair, context: &[u8], hash: &[u8]) -> RewardSignature {
         RewardSignature::from(
             keypair
-                .sign(schnorrkel::signing_context(REWARD_SIGNING_CONTEXT).bytes(hash))
+                .sign(schnorrkel::signing_context(context).bytes(hash))
                 .to_bytes(),
         )
     }
@@ -392,7 +393,7 @@ mod fixture_generation {
             solution,
             proof_of_time: PotOutput::default(),
         };
-        let signature = sign(keypair, ticket.hash().as_ref());
+        let signature = sign(keypair, TICKET_SIGNING_CONTEXT, ticket.hash().as_ref());
         SignedTicket { ticket, signature }
     }
 
@@ -409,7 +410,7 @@ mod fixture_generation {
             proof_of_time: PotOutput::default(),
             future_proof_of_time: PotOutput::default(),
         };
-        let signature = sign(keypair, vote.hash().as_ref());
+        let signature = sign(keypair, REWARD_SIGNING_CONTEXT, vote.hash().as_ref());
         SignedVote { vote, signature }
     }
 

@@ -164,6 +164,20 @@ pub struct ObjectMappingResponse {
 /// than the data slots of one sector at `M = 1000`, `φ = 0.5`.
 pub const MAX_LIVE_SET_MEMBERSHIPS_PER_REQUEST: usize = 1024;
 
+/// PoC-2: JSON-RPC error code of `subspace_submitTicket` when the node rejects the ticket: invalid
+/// at its best block, or refused by its transaction pool. The message says why. Other failures
+/// (a bad encoding, the unsafe call denied, a runtime API failure) have other codes.
+pub const TICKET_REJECTED_ERROR_CODE: i32 = 9002;
+
+/// PoC-2: what became of a storage ticket submitted to a node (`subspace_submitTicket`)
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum TicketSubmission {
+    /// In the node's transaction pool
+    Submitted,
+    /// Rejected by the node ([`TICKET_REJECTED_ERROR_CODE`]), with its reason
+    Rejected(String),
+}
+
 /// PoC-2: what a farmer needs to plot data slots (AIP-3 Section 5), at the node's best block.
 ///
 /// Farmers fill data slots only at `active_live_set_version` (a newer version fails

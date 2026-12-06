@@ -5,7 +5,7 @@ use parity_scale_codec::{Decode, Encode};
 use sp_consensus_slots::Slot;
 use sp_consensus_subspace::digests::{CompatibleDigestItem, PreDigest, PreDigestPotInfo};
 use sp_runtime::DigestItem;
-use subspace_core_primitives::REWARD_SIGNING_CONTEXT;
+use subspace_core_primitives::{REWARD_SIGNING_CONTEXT, TICKET_SIGNING_CONTEXT};
 use subspace_core_primitives::segments::HistorySize;
 use subspace_core_primitives::solutions::LiveSetProof;
 use subspace_verification::check_reward_signature;
@@ -76,8 +76,9 @@ fn signed_ticket_matches_runtime_encoding_hash_and_signature() {
     );
     assert_eq!(runtime.ticket.hash().as_bytes(), &signed.ticket.hash());
 
-    // The reward signature over the runtime's hash verifies with the farm's key
-    let context = schnorrkel::signing_context(REWARD_SIGNING_CONTEXT);
+    // The signature over the runtime's hash verifies with the farm's key in the ticket signing
+    // context, as the runtime checks it, and not in the reward context of seals and votes
+    let context = schnorrkel::signing_context(TICKET_SIGNING_CONTEXT);
     check_reward_signature(
         runtime.ticket.hash().as_bytes(),
         &runtime.signature,
@@ -85,6 +86,15 @@ fn signed_ticket_matches_runtime_encoding_hash_and_signature() {
         &context,
     )
     .unwrap();
+    assert!(
+        check_reward_signature(
+            runtime.ticket.hash().as_bytes(),
+            &runtime.signature,
+            &public_key,
+            &schnorrkel::signing_context(REWARD_SIGNING_CONTEXT),
+        )
+        .is_err()
+    );
 
     // Any change to the ticket breaks the signature
     let mut other = ticket(public_key);

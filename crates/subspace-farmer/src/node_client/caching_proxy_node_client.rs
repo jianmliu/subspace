@@ -19,7 +19,7 @@ use subspace_process::AsyncJoinOnDrop;
 use subspace_rpc_primitives::{
     DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership, LiveSetVersionInfo,
     MAX_SEGMENT_HEADERS_PER_REQUEST, RewardSignatureResponse, RewardSigningInfo, SlotInfo,
-    SolutionResponse,
+    SolutionResponse, TicketSubmission,
 };
 use tokio::sync::watch;
 use tokio_stream::wrappers::WatchStream;
@@ -490,7 +490,7 @@ where
         self.inner.data_segment(index, at).await
     }
 
-    async fn submit_ticket(&self, signed_ticket: Vec<u8>) -> anyhow::Result<()> {
+    async fn submit_ticket(&self, signed_ticket: Vec<u8>) -> anyhow::Result<TicketSubmission> {
         self.inner.submit_ticket(signed_ticket).await
     }
 

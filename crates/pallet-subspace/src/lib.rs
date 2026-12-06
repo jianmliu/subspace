@@ -822,19 +822,22 @@ pub mod pallet {
     pub(super) type DataSlotSolutionsPerVersion<T> =
         StorageMap<_, Twox64Concat, u32, u64, ValueQuery>;
 
-    /// PoC-2: the data-slot witness of this block's own solution, counted for `Plotted` in
-    /// `on_finalize` only if the block author's reward was not revoked for equivocation.
+    /// PoC-2: the data-slot witness of this block's own solution and its piece's position in the
+    /// segment, counted for `Plotted` in `on_finalize` only if the block author's reward was not
+    /// revoked for equivocation.
     #[pallet::storage]
-    pub(super) type PendingBlockDataSlotHit<T> = StorageValue<_, DataSlotWitness, OptionQuery>;
+    pub(super) type PendingBlockDataSlotHit<T> =
+        StorageValue<_, (DataSlotWitness, u16), OptionQuery>;
 
-    /// PoC-2: data-slot witnesses of this block's votes, one per solution, counted for `Plotted`
+    /// PoC-2: data-slot witnesses of this block's votes and their pieces' positions in their
+    /// segments, one per solution, counted for `Plotted`
     /// in `on_finalize` only if the voter's reward was not revoked for equivocation. Votes that
     /// re-sign the same solution, or repeat the block's own solution, therefore add no hits: the
     /// same rule as rewards (AIP-6 Section 5.4).
     #[pallet::storage]
     pub(super) type PendingDataSlotHits<T> = StorageValue<
         _,
-        BTreeMap<(PublicKey, SectorIndex, PieceOffset, ScalarBytes, Slot), DataSlotWitness>,
+        BTreeMap<(PublicKey, SectorIndex, PieceOffset, ScalarBytes, Slot), (DataSlotWitness, u16)>,
         ValueQuery,
     >;
 
@@ -901,6 +904,13 @@ pub mod pallet {
     #[pallet::storage]
     pub(super) type SegmentTickets<T> =
         StorageMap<_, Twox64Concat, DataSegmentIndex, u32, ValueQuery>;
+
+    /// PoC-2: piece positions of a data segment that its tickets cover, one bit per position
+    /// (bit `p % 8` of byte `p / 8`), until its blob is `Recoverable`. `Recoverable` needs
+    /// [`crate::tickets::MIN_SEGMENT_POSITIONS`] of them for every segment.
+    #[pallet::storage]
+    pub(super) type SegmentTicketPositions<T> =
+        StorageMap<_, Twox64Concat, DataSegmentIndex, [u8; 32], ValueQuery>;
 
     /// PoC-2: blobs queued for a test (AIP-6 Section 5.7), by position.
     #[pallet::storage]
@@ -973,7 +983,7 @@ pub mod pallet {
                 &mut budget,
             ));
             // PoC-2: this block's own data-slot hit, counted in `on_finalize`
-            if let Some(witness) = PendingBlockDataSlotHit::<T>::get() {
+            if let Some((witness, _position)) = PendingBlockDataSlotHit::<T>::get() {
                 weight.saturating_accrue(Self::data_slot_hit_weight(&witness));
             }
             // PoC-2 plotting-rate estimator (AIP-6 §6): counting in `on_finalize`
@@ -1489,7 +1499,10 @@ impl<T: Config> Pallet<T> {
         // equivocation (AIP-6 Section 5.4)
         PendingDataSlotHits::<T>::kill();
         match &pre_digest.solution().data_slot {
-            Some(witness) => PendingBlockDataSlotHit::<T>::put(witness.clone()),
+            Some(witness) => PendingBlockDataSlotHit::<T>::put((
+                witness.clone(),
+                crate::tickets::data_slot_position(pre_digest.solution()),
+            )),
             None => PendingBlockDataSlotHit::<T>::kill(),
         }
         // `PendingDataSlotHits` and `PendingBlockDataSlotHit` here, and both taken in
@@ -1669,14 +1682,21 @@ impl<T: Config> Pallet<T> {
 
         // PoC-2: count this block's data-slot solutions for `Plotted`, each solution once, and only
         // those whose reward survived equivocation checks (AIP-6 Section 5.4)
-        if let Some(witness) = PendingBlockDataSlotHit::<T>::take()
+        if let Some((witness, position)) = PendingBlockDataSlotHit::<T>::take()
             && let Some((public_key, sector_index, piece_offset, _chunk, slot, Some(_))) =
                 CurrentBlockAuthorInfo::<T>::get()
         {
-            Self::note_data_slot_solution(public_key, sector_index, piece_offset, slot, &witness);
+            Self::note_data_slot_solution(
+                public_key,
+                sector_index,
+                piece_offset,
+                slot,
+                &witness,
+                position,
+            );
         }
         let voters = CurrentBlockVoters::<T>::get().unwrap_or_default();
-        for (key, witness) in PendingDataSlotHits::<T>::take() {
+        for (key, (witness, position)) in PendingDataSlotHits::<T>::take() {
             if voters
                 .get(&key)
                 .is_some_and(|(reward_address, _signature)| reward_address.is_some())
@@ -1688,6 +1708,7 @@ impl<T: Config> Pallet<T> {
                     piece_offset,
                     slot,
                     &witness,
+                    position,
                 );
             }
         }
@@ -1804,8 +1825,9 @@ impl<T: Config> Pallet<T> {
                 solution.chunk,
                 slot,
             );
+            let position = crate::tickets::data_slot_position(&solution);
             PendingDataSlotHits::<T>::mutate(|hits| {
-                hits.insert(key, witness.clone());
+                hits.insert(key, (witness.clone(), position));
             });
             // Counting it in `on_finalize` is charged now, to the block
             frame_system::Pallet::<T>::register_extra_weight_unchecked(

@@ -18,7 +18,7 @@ use crate::pallet::{
     SoftExpiryCursor,
 };
 // PoC-2: the soft release in progress and the ticket state it deletes
-use crate::pallet::{BlobTickets, SegmentTickets, SoftReleaseInProgress};
+use crate::pallet::{BlobTickets, SegmentTicketPositions, SegmentTickets, SoftReleaseInProgress};
 #[cfg(not(feature = "std"))]
 use alloc::{vec, vec::Vec};
 use frame_support::dispatch::DispatchResult;
@@ -677,13 +677,16 @@ const SOFT_EXPIRY_SEGMENT_READS_WRITES: (u64, u64) = (
 const SOFT_RELEASE_BLOB_READS_WRITES: (u64, u64) = (1, 1);
 
 /// Weight of soft-expiring one segment of an `AtHeight` release: its storage as counted
-/// ([`SOFT_EXPIRY_SEGMENT_READS_WRITES`] and its ticket counter deleted), or as measured
-/// (benchmark `process_soft_expiry`, per segment), whichever is more.
+/// ([`SOFT_EXPIRY_SEGMENT_READS_WRITES`] and its ticket counter and position bitmap deleted), or
+/// as measured (benchmark `process_soft_expiry`, per segment, which predates the bitmap: its
+/// deletion is added), whichever is more.
 pub fn soft_expiry_segment_weight<T: Config>() -> Weight {
     let (r, w) = SOFT_EXPIRY_SEGMENT_READS_WRITES;
+    let db = T::DbWeight::get();
     let measured =
         T::WeightInfo::process_soft_expiry(1).saturating_sub(T::WeightInfo::process_soft_expiry(0));
-    T::DbWeight::get().reads_writes(r, w + 1).max(measured)
+    db.reads_writes(r, w + 2)
+        .max(measured.saturating_add(db.writes(1)))
 }
 
 /// Weight of starting the release of a blob of `segments` data segments when its `AtHeight`
@@ -1313,6 +1316,7 @@ impl<T: Config> Pallet<T> {
             }
             weight.saturating_accrue(segment_weight);
             SegmentTickets::<T>::remove(*next);
+            SegmentTicketPositions::<T>::remove(*next);
             Self::soft_expire_data_segment(*next, *blob_id);
             next.0 += 1;
             *segments += 1;

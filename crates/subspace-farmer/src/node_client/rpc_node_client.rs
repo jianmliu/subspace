@@ -17,6 +17,7 @@ use subspace_core_primitives::{BlockHash, SlotNumber};
 use subspace_rpc_primitives::{
     DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership, LiveSetVersionInfo,
     RewardSignatureResponse, RewardSigningInfo, SlotInfo, SolutionResponse,
+    TICKET_REJECTED_ERROR_CODE, TicketSubmission,
 };
 
 /// TODO: Node is having a hard time responding for many piece requests, specifically this results
@@ -234,15 +235,23 @@ impl NodeClient for RpcNodeClient {
     }
 
     // PoC-2: `subspace_submitTicket` is an unsafe RPC (allowed on localhost by default,
-    // `--rpc-methods unsafe` otherwise); its parameter is `sp_core::Bytes`, hex with `0x`
-    async fn submit_ticket(&self, signed_ticket: Vec<u8>) -> anyhow::Result<()> {
-        Ok(self
+    // `--rpc-methods unsafe` otherwise); its parameter is `sp_core::Bytes`, hex with `0x`.
+    // A rejection is an error with its own code; any other error is a failure to submit.
+    async fn submit_ticket(&self, signed_ticket: Vec<u8>) -> anyhow::Result<TicketSubmission> {
+        match self
             .client
-            .request(
+            .request::<(), _>(
                 "subspace_submitTicket",
                 rpc_params![format!("0x{}", hex::encode(signed_ticket))],
             )
-            .await?)
+            .await
+        {
+            Ok(()) => Ok(TicketSubmission::Submitted),
+            Err(JsonError::Call(error)) if error.code() == TICKET_REJECTED_ERROR_CODE => {
+                Ok(TicketSubmission::Rejected(error.message().to_string()))
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     // PoC-2: the standard `chain_subscribeNewHeads` (new best blocks); the slot is read from the

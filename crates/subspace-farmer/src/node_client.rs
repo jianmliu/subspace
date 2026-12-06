@@ -21,7 +21,7 @@ use subspace_core_primitives::segments::{DataSegmentIndex, SegmentHeader, Segmen
 use subspace_core_primitives::{BlockHash, SlotNumber};
 use subspace_rpc_primitives::{
     DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership, LiveSetVersionInfo,
-    RewardSignatureResponse, RewardSigningInfo, SlotInfo, SolutionResponse,
+    RewardSignatureResponse, RewardSigningInfo, SlotInfo, SolutionResponse, TicketSubmission,
 };
 
 /// Abstraction of the Node Client
@@ -122,9 +122,11 @@ pub trait NodeClient: fmt::Debug + Send + Sync + 'static {
 
     /// PoC-2: `subspace_submitTicket`, submit a storage ticket (AIP-6 Section 5.4.4, stage E1):
     /// `signed_ticket` is the SCALE encoding of `sp_consensus_subspace::SignedTicket<PublicKey>`
-    /// (see [`crate::tickets`]). The node puts it in its transaction pool as an unsigned
-    /// extrinsic; an error means the node or the pool rejected it. Unsafe RPC.
-    async fn submit_ticket(&self, _signed_ticket: Vec<u8>) -> anyhow::Result<()> {
+    /// (see [`crate::tickets`]). The node checks it at its best block and puts it in its
+    /// transaction pool as an unsigned extrinsic. A ticket the node rejected (invalid, or refused
+    /// by the pool) is [`TicketSubmission::Rejected`] with the node's reason; an error means it
+    /// could not be submitted (connection, encoding, RPC not allowed). Unsafe RPC.
+    async fn submit_ticket(&self, _signed_ticket: Vec<u8>) -> anyhow::Result<TicketSubmission> {
         Err(anyhow!(
             "Storage tickets are not supported by this node client (PoC-2)"
         ))

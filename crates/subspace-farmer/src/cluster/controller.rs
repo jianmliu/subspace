@@ -39,7 +39,7 @@ use subspace_core_primitives::{BlockHash, SlotNumber};
 use subspace_data_retrieval::piece_getter::PieceGetter;
 use subspace_rpc_primitives::{
     DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership, LiveSetVersionInfo,
-    RewardSignatureResponse, RewardSigningInfo, SlotInfo, SolutionResponse,
+    RewardSignatureResponse, RewardSigningInfo, SlotInfo, SolutionResponse, TicketSubmission,
 };
 use tracing::{debug, error, trace, warn};
 
@@ -207,7 +207,7 @@ enum ClusterControllerDataSlotsResponse {
     LiveSetVersionInfo(Option<LiveSetVersionInfo>),
     LiveSetMemberships(Option<Vec<Option<LiveSetMembership>>>),
     DataSegment(Option<DataSegmentState>),
-    TicketSubmitted,
+    TicketSubmitted(TicketSubmission),
 }
 
 impl GenericRequest for ClusterControllerDataSlotsRequest {
@@ -760,12 +760,12 @@ impl NodeClient for ClusterNodeClient {
         }
     }
 
-    async fn submit_ticket(&self, signed_ticket: Vec<u8>) -> anyhow::Result<()> {
+    async fn submit_ticket(&self, signed_ticket: Vec<u8>) -> anyhow::Result<TicketSubmission> {
         match self
             .data_slots_request(ClusterControllerDataSlotsRequest::SubmitTicket { signed_ticket })
             .await?
         {
-            ClusterControllerDataSlotsResponse::TicketSubmitted => Ok(()),
+            ClusterControllerDataSlotsResponse::TicketSubmitted(submission) => Ok(submission),
             response => Err(anyhow!("Unexpected data slots response {response:?}")),
         }
     }
@@ -1260,7 +1260,7 @@ where
                         node_client
                             .submit_ticket(signed_ticket)
                             .await
-                            .map(|()| ClusterControllerDataSlotsResponse::TicketSubmitted)
+                            .map(ClusterControllerDataSlotsResponse::TicketSubmitted)
                     }
                 };
                 Some(response.map_err(|error| error.to_string()))
