@@ -295,7 +295,7 @@ Storage tickets (AIP-6 Section 5.4) and the plotting-rate estimator (AIP-6 Secti
 
 ### 5.5 Runtime benchmarks and the per-block budget
 
-PoC-2's runtime work was benchmarked with FRAME's benchmarking in wasm through the node (compiled execution, 20 steps, 10 repeats, Mac mini M4, `ParityDbWeight`), and the measured weights replaced the estimates: commit `d29479b8f`. The unbounded queues were bounded in the same commit, and a shared per-block budget followed in `7a379c920`. Rerun: `target/poc2-bench/run.sh` (about 8.5 minutes; the commands are in the commit and the script).
+PoC-2's runtime work was benchmarked with FRAME's benchmarking in wasm through the node (compiled execution, 20 steps, 10 repeats, Mac mini M4, `ParityDbWeight`), and the measured weights replaced the estimates: commit `d29479b8f`. The unbounded queues were bounded in the same commit, and a shared per-block budget followed in `7a379c920`. Rerun: build the node with `--features runtime-benchmarks`, copy it and the runtime wasm to `target/poc2-bench/`, and run [`scripts/poc2-runtime-benchmark.sh`](../scripts/poc2-runtime-benchmark.sh) (about 8.5 minutes; instructions at the top of the script).
 
 | Work (worst case) | Estimate | Measured |
 |---|---|---|
