@@ -336,6 +336,11 @@ where
     if to_refill == 0 {
         return Ok(SectorRefill::Unchanged);
     }
+    // The slots refilled below are written at the context's version: keep its live list even if
+    // the active version moves on during the pass (otherwise a pass that started at `v` and ended
+    // after `v + 2` became active would prune `v` right after filling slots at it). Recorded
+    // before writing, so a failed write keeps more, never less.
+    versions_in_use.insert(context.version());
 
     // Take mutex briefly to make sure encoding is allowed right now
     global_mutex.lock().await;
