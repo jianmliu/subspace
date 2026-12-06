@@ -55,8 +55,9 @@ and without the feature).
 | `HardExpiryRatePermille` `x` | 100 | 100 (unchanged) |
 | `MaxBlobSegments` | 4096 | 4096 (unchanged) |
 
-Why the era: hard expiry is processed only at era boundaries (`process_hard_expiry_queue` when
-`block_number % EraDuration == 0`), at most `max(1, x · counting segments)` segments per era. With
+Why the era: hard expiry is budgeted at era boundaries (`process_hard_expiry_queue` when
+`block_number % EraDuration == 0`): at most `max(1, x · counting segments)` segments per era, of
+those eligible at the boundary, spent over the era's first blocks (at most 1024 per block). With
 the default era that is hours; with 20 blocks a segment hard-expires at most `G + 20` = 30 blocks
 after release, and with fewer than 10 counting segments one segment per era (a 2-segment blob
 takes two eras).

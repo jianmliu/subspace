@@ -635,15 +635,29 @@ impl Node {
             .unwrap_or_default())
     }
 
-    /// Soft-expired data segments queued for hard expiry, with the block they become eligible
+    /// Soft-expired data segments queued for hard expiry, with the block they become eligible: the
+    /// entries `head..tail` of the `HardExpiryQueue` map, read one by one
     pub async fn hard_expiry_queue(
         &self,
         at: Option<H256>,
     ) -> anyhow::Result<Vec<(DataSegmentIndex, BlockNumber)>> {
-        Ok(self
-            .storage(&value_key(SUBSPACE_PALLET, "HardExpiryQueue"), at)
+        let (head, tail): (u64, u64) = self
+            .storage(&value_key(SUBSPACE_PALLET, "HardExpiryQueueBounds"), at)
             .await?
-            .unwrap_or_default())
+            .unwrap_or_default();
+        let mut queue = Vec::new();
+        for position in head..tail {
+            if let Some(entry) = self
+                .storage(
+                    &twox64_map_key(SUBSPACE_PALLET, "HardExpiryQueue", &position),
+                    at,
+                )
+                .await?
+            {
+                queue.push(entry);
+            }
+        }
+        Ok(queue)
     }
 
     /// Number of data segments that count for solutions

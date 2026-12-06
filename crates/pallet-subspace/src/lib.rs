@@ -16,6 +16,9 @@ mod tests;
 mod tests_live_sum_tree;
 #[cfg(test)]
 mod tests_poc2;
+// PoC-2: bounds of the per-block expiry work and of the active-version lookup
+#[cfg(test)]
+mod tests_expiry;
 // PoC-2 plotting-rate estimator (AIP-6 §6)
 #[cfg(test)]
 mod tests_plotting_rate;
@@ -768,15 +771,37 @@ pub mod pallet {
     pub(super) type Blobs<T: Config> =
         StorageMap<_, Blake2_128Concat, BlobId, BlobInfo<T::AccountId, BlockNumberFor<T>>>;
 
-    /// PoC-2: blobs whose `AtHeight` predicate fires at a height (AIP-3 Section 2).
+    /// PoC-2: blobs whose `AtHeight` predicate fires at a height (AIP-3 Section 2), by height and
+    /// position of registration: one entry each, so that no height's list is read or written
+    /// whole. Fired from `SoftExpiryCursor` under a per-block budget.
     #[pallet::storage]
-    pub(super) type SoftExpiryAt<T> = StorageMap<_, Twox64Concat, u64, Vec<BlobId>, ValueQuery>;
+    pub(super) type SoftExpiryAt<T> =
+        StorageDoubleMap<_, Twox64Concat, u64, Twox64Concat, u64, BlobId>;
+
+    /// PoC-2: number of blobs registered in `SoftExpiryAt` at a height.
+    #[pallet::storage]
+    pub(super) type SoftExpiryCount<T> = StorageMap<_, Twox64Concat, u64, u64, ValueQuery>;
+
+    /// PoC-2: next `(height, position)` of `SoftExpiryAt` to fire; never after the next block.
+    #[pallet::storage]
+    pub(super) type SoftExpiryCursor<T> = StorageValue<_, (u64, u64), ValueQuery>;
 
     /// PoC-2: soft-expired data segments with the block from which they may hard-expire, first
-    /// in, first out (AIP-3 Section 4).
+    /// in, first out (AIP-3 Section 4), by position in the queue; see `HardExpiryQueueBounds`.
     #[pallet::storage]
     pub(super) type HardExpiryQueue<T: Config> =
-        StorageValue<_, Vec<(DataSegmentIndex, BlockNumberFor<T>)>, ValueQuery>;
+        StorageMap<_, Twox64Concat, u64, (DataSegmentIndex, BlockNumberFor<T>)>;
+
+    /// PoC-2: `(head, tail)` of `HardExpiryQueue`: its entries are at positions `head..tail`.
+    #[pallet::storage]
+    pub(super) type HardExpiryQueueBounds<T> = StorageValue<_, (u64, u64), ValueQuery>;
+
+    /// PoC-2: `(allowance, cutoff)`: hard expiries the current era may still do, of segments
+    /// eligible by `cutoff`, its boundary. Its rate-limit budget, set at the boundary and spent
+    /// over the era's blocks under a per-block cap (AIP-3 Section 4).
+    #[pallet::storage]
+    pub(super) type HardExpiryAllowance<T: Config> =
+        StorageValue<_, (u64, BlockNumberFor<T>), ValueQuery>;
 
     /// PoC-2: number of data segments that count for solutions (`Live`, `Plotted`,
     /// `SoftExpired`), for the hard-expiry rate limit.
@@ -985,7 +1010,8 @@ pub mod pallet {
 
         /// Farmer vote, currently only used for extra rewards to farmers.
         #[pallet::call_index(2)]
-        #[pallet::weight((< T as Config >::WeightInfo::vote(), DispatchClass::Operational))]
+        // PoC-2: with its share of the plotting-rate estimator's counting in `on_finalize`
+        #[pallet::weight((< T as Config >::WeightInfo::vote().saturating_add(Pallet::<T>::plotting_rate_vote_weight()), DispatchClass::Operational))]
         // Suppression because the custom syntax will also generate an enum and we need enum to have
         // boxed value.
         #[allow(clippy::boxed_local)]
@@ -1151,7 +1177,7 @@ pub mod pallet {
         /// PoC-2: the 128 source record commitments of one segment of an open blob. The chain
         /// derives the segment's commitment from them (AIP-6 Section 3).
         #[pallet::call_index(12)]
-        #[pallet::weight(Weight::from_parts(20_000_000_000, 0).saturating_add(T::DbWeight::get().reads_writes(1, 1)))]
+        #[pallet::weight(< T as Config >::WeightInfo::add_records())]
         pub fn add_records(
             origin: OriginFor<T>,
             blob_id: BlobId,
@@ -1165,19 +1191,25 @@ pub mod pallet {
         /// PoC-2: close a blob whose segments all have their commitments; its data segments are
         /// registered as `Pending`.
         #[pallet::call_index(13)]
-        #[pallet::weight(T::DbWeight::get().reads_writes(2, 2).saturating_add(T::DbWeight::get().reads_writes(1, 1).saturating_mul(T::MaxBlobSegments::get().into())))]
-        pub fn close_blob(origin: OriginFor<T>, blob_id: BlobId) -> DispatchResult {
+        // Declares the largest blob, refunds down to the blob's segments
+        #[pallet::weight(< T as Config >::WeightInfo::close_blob(T::MaxBlobSegments::get()))]
+        pub fn close_blob(origin: OriginFor<T>, blob_id: BlobId) -> DispatchResultWithPostInfo {
             let who = ensure_signed(origin)?;
-            Self::do_close_blob(who, blob_id)
+            let segments = Self::blob_segments(&blob_id);
+            Self::do_close_blob(who, blob_id)?;
+            Ok(Some(T::WeightInfo::close_blob(segments)).into())
         }
 
         /// PoC-2: confirm a closed blob's availability, setting all its data segments `Live`, in
         /// place of the attestation of AIP-6 Section 5.2.
         #[pallet::call_index(14)]
-        #[pallet::weight(T::DbWeight::get().reads_writes(2, 2).saturating_mul(T::MaxBlobSegments::get().into()))]
-        pub fn set_blob_live(origin: OriginFor<T>, blob_id: BlobId) -> DispatchResult {
+        // Declares the largest blob, refunds down to the blob's segments
+        #[pallet::weight(< T as Config >::WeightInfo::set_blob_live(T::MaxBlobSegments::get()))]
+        pub fn set_blob_live(origin: OriginFor<T>, blob_id: BlobId) -> DispatchResultWithPostInfo {
             ensure_root(origin)?;
-            Self::do_set_blob_live(blob_id)
+            let segments = Self::blob_segments(&blob_id);
+            Self::do_set_blob_live(blob_id)?;
+            Ok(Some(T::WeightInfo::set_blob_live(segments)).into())
         }
 
         /// PoC-2: remove a blob that was not closed within `T_open`. Anyone may call it.
@@ -1191,10 +1223,13 @@ pub mod pallet {
         /// PoC-2: release a blob whose predicate is `OnRelease` by its owner (source 0): soft
         /// expiry now, hard expiry after the grace period and through the rate limiter.
         #[pallet::call_index(16)]
-        #[pallet::weight(T::DbWeight::get().reads_writes(3, 3).saturating_mul(T::MaxBlobSegments::get().into()))]
-        pub fn release_blob(origin: OriginFor<T>, blob_id: BlobId) -> DispatchResult {
+        // Declares the largest blob, refunds down to the blob's segments
+        #[pallet::weight(< T as Config >::WeightInfo::release_blob(T::MaxBlobSegments::get()))]
+        pub fn release_blob(origin: OriginFor<T>, blob_id: BlobId) -> DispatchResultWithPostInfo {
             let who = ensure_signed(origin)?;
-            Self::do_release_blob(who, blob_id)
+            let segments = Self::blob_segments(&blob_id);
+            Self::do_release_blob(who, blob_id)?;
+            Ok(Some(T::WeightInfo::release_blob(segments)).into())
         }
 
         /// PoC-2: a storage ticket (AIP-6 Section 5.4.4, stage E1), verified by

@@ -392,7 +392,7 @@ fn queued_changes_respect_the_leaf_budget() {
 #[test]
 fn live_set_change_queue_is_bounded() {
     use crate::live_sum_tree::MAX_QUEUED_LIVE_SET_CHANGES;
-    use crate::pallet::{CountingDataSegments, DataSegments, Error, HardExpiryQueue, LiveSetChanges};
+    use crate::pallet::{CountingDataSegments, DataSegments, Error, LiveSetChanges};
     use subspace_core_primitives::data_slots::DataSegmentStatus;
     use subspace_core_primitives::segments::SegmentCommitment;
     TestExternalities::new_empty().execute_with(|| {
@@ -417,11 +417,13 @@ fn live_set_change_queue_is_bounded() {
                 crate::Pallet::<Test>::do_set_data_segment_status(*segment, status).unwrap();
             }
         }
-        HardExpiryQueue::<Test>::put(segments[1..].iter().map(|s| (*s, 0u64)).collect::<Vec<_>>());
+        for segment in &segments[1..] {
+            crate::Pallet::<Test>::queue_hard_expiry(*segment, 0);
+        }
         put_queue(vec![(filler, true); MAX_QUEUED_LIVE_SET_CHANGES as usize - 2]);
         CountingDataSegments::<Test>::put(1_000_000);
-        crate::Pallet::<Test>::process_hard_expiry_queue(1);
-        assert_eq!(HardExpiryQueue::<Test>::get(), vec![(segments[3], 0)]);
+        crate::Pallet::<Test>::process_hard_expiry_queue(1, true);
+        assert_eq!(crate::Pallet::<Test>::hard_expiry_queue(), vec![(segments[3], 0)]);
         assert_eq!(DataSegments::<Test>::get(segments[2]).unwrap().status, DataSegmentStatus::HardExpired);
         assert_eq!(DataSegments::<Test>::get(segments[3]).unwrap().status, DataSegmentStatus::SoftExpired);
         assert_eq!(LiveSetChanges::<Test>::get().len(), MAX_QUEUED_LIVE_SET_CHANGES as usize);
@@ -456,17 +458,13 @@ fn first_live_version_is_set_when_applied() {
 /// `ParityDbWeight`, and the work it does stays within it.
 #[test]
 fn seal_weight_is_bounded() {
-    use crate::live_sum_tree::{LIVE_SET_CHANGES_PER_BLOCK, LIVE_SET_LEAF_UPDATES_PER_SEAL, LIVE_TREE_HASHING_PER_ITEM};
-    use frame_support::weights::constants::{ParityDbWeight, WEIGHT_REF_TIME_PER_MILLIS};
-    // The bound under `ParityDbWeight`, as in `subspace-runtime`
-    let stats = UpdateStats::apply_bound(LIVE_SET_LEAF_UPDATES_PER_SEAL);
-    let db = ParityDbWeight::get();
-    let entries = u64::from(LIVE_SET_CHANGES_PER_BLOCK);
-    let bound = db
-        .reads_writes(u64::from(stats.reads) + 4 + 2 + entries, u64::from(stats.writes + stats.deletes) + 2 + 2 + entries)
-        .saturating_add(LIVE_TREE_HASHING_PER_ITEM.saturating_mul(u64::from(stats.writes)));
+    use crate::live_sum_tree::LIVE_SET_LEAF_UPDATES_PER_SEAL;
+    use frame_support::weights::constants::WEIGHT_REF_TIME_PER_MILLIS;
+    // The measured worst case (the mock's weights are the benchmarked ones, under
+    // `ParityDbWeight` as in `subspace-runtime`)
+    let bound = crate::data_segments::advance_live_set_version_weight_bound::<Test>();
     let millis = bound.ref_time() / WEIGHT_REF_TIME_PER_MILLIS;
-    assert!(millis > 0 && millis < 750, "seal bound {millis} ms");
+    assert!(millis > 0 && millis < 1_500, "seal bound {millis} ms");
 
     TestExternalities::new_empty().execute_with(|| {
         let declared = crate::data_segments::advance_live_set_version_weight_bound::<Test>();

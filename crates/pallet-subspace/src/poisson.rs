@@ -137,6 +137,17 @@ pub fn poisson_tail_at_most(k: u32, lambda: u128, epsilon: u128) -> bool {
 /// [`poisson_tail_at_most`] and the number of tail terms it summed (at most
 /// [`MAX_TAIL_TERMS`]), for weighing.
 pub fn poisson_tail_at_most_counted(k: u32, lambda: u128, epsilon: u128) -> (bool, u64) {
+    poisson_tail_at_most_limited(k, lambda, epsilon, MAX_TAIL_TERMS)
+}
+
+/// [`poisson_tail_at_most_counted`] summing at most `max_terms` tail terms (the benchmark of the
+/// per-term cost runs it with fewer than [`MAX_TAIL_TERMS`]).
+pub(crate) fn poisson_tail_at_most_limited(
+    k: u32,
+    lambda: u128,
+    epsilon: u128,
+    max_terms: u64,
+) -> (bool, u64) {
     if k == 0 {
         // P(X ≥ 0) = 1
         return (epsilon >= ONE, 0);
@@ -156,7 +167,7 @@ pub fn poisson_tail_at_most_counted(k: u32, lambda: u128, epsilon: u128) -> (boo
     // The first term's error (from ln and exp) is far below 2^-30 relative; add that margin
     term = term.saturating_add((term >> 30) + 1);
     let mut sum = 0u128;
-    for (terms, i) in (1..).zip((u64::from(k)..).take(MAX_TAIL_TERMS as usize)) {
+    for (terms, i) in (1..).zip((u64::from(k)..).take(max_terms as usize)) {
         sum = sum.saturating_add(term);
         if sum > epsilon {
             return (false, terms);
@@ -170,7 +181,7 @@ pub fn poisson_tail_at_most_counted(k: u32, lambda: u128, epsilon: u128) -> (boo
         }
         term = mul_div(term, lambda, next_index, Rounding::Up);
     }
-    (false, MAX_TAIL_TERMS)
+    (false, max_terms)
 }
 
 /// Whether the lower `1 − ε` confidence bound of a relative rate `count / mean` is at least

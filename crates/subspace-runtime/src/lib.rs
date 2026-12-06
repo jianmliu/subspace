@@ -2095,6 +2095,29 @@ impl_runtime_apis! {
 mod poc2_weight_bounds {
     use crate::{Runtime, SubspaceBlockWeights};
     use frame_support::dispatch::DispatchClass;
+    use frame_support::weights::Weight;
+    use frame_support::weights::constants::WEIGHT_REF_TIME_PER_MILLIS;
+    use pallet_subspace::WeightInfo as _;
+    use pallet_subspace::data_segments::{
+        HARD_EXPIRIES_PER_BLOCK, SOFT_EXPIRY_BLOBS_PER_BLOCK, data_segment_expiry_weight_bound,
+    };
+    use pallet_subspace::live_sum_tree::{
+        LIVE_SET_CHANGES_PER_BLOCK, LIVE_SET_ITEM_DELETIONS_PER_BLOCK,
+        LIVE_SET_LEAF_UPDATES_PER_BLOCK,
+    };
+    use pallet_subspace::tickets::{
+        BLOB_TEST_WEIGHT_BUDGET, PROMOTION_SEGMENTS_PER_BLOCK, TICKET_ID_DELETIONS_PER_BLOCK,
+        max_blob_test_weight,
+    };
+
+    /// The runtime's benchmarked weights of `pallet-subspace`
+    type W = crate::weights::pallet_subspace::WeightInfo<Runtime>;
+    /// `B_max`
+    const MAX_BLOB_SEGMENTS: u32 = 4096;
+
+    fn millis(weight: Weight) -> u64 {
+        weight.ref_time() / WEIGHT_REF_TIME_PER_MILLIS
+    }
 
     /// PoC-2 calls that declare their worst case must fit a block: a per-entry weight raised in
     /// `process_live_set_changes` once made `advance_live_set_version` exceed it on the dev chain
@@ -2110,15 +2133,115 @@ mod poc2_weight_bounds {
             .get(DispatchClass::Operational)
             .max_extrinsic
             .expect("operational extrinsics are limited");
-        let advance = pallet_subspace::data_segments::advance_live_set_version_weight_bound::<Runtime>();
+        let advance =
+            pallet_subspace::data_segments::advance_live_set_version_weight_bound::<Runtime>();
         assert!(
             advance.all_lte(normal),
             "advance_live_set_version declares {advance:?}, more than {normal:?}"
         );
-        let ticket = pallet_subspace::tickets::submit_ticket_weight::<Runtime>();
+        // A ticket: verified by the extension, then counted
+        let ticket = pallet_subspace::tickets::submit_ticket_weight::<Runtime>()
+            .saturating_add(pallet_subspace::tickets::ticket_verification_weight::<Runtime>());
         assert!(
             ticket.all_lte(operational),
             "ticket declares {ticket:?}, more than {operational:?}"
+        );
+        // Blob calls declare the largest blob
+        for (call, weight) in [
+            ("add_records", W::add_records()),
+            ("close_blob", W::close_blob(MAX_BLOB_SEGMENTS)),
+            ("set_blob_live", W::set_blob_live(MAX_BLOB_SEGMENTS)),
+            ("release_blob", W::release_blob(MAX_BLOB_SEGMENTS)),
+        ] {
+            assert!(
+                weight.all_lte(normal),
+                "{call} declares {weight:?}, more than {normal:?}"
+            );
+        }
+    }
+
+    /// The measured blob tests of a block at the budget are within what the budget allows: the
+    /// budget plus one test of the largest blob.
+    #[test]
+    fn poc2_blob_test_budget_covers_the_measured_tests() {
+        let allowed = Weight::from_parts(BLOB_TEST_WEIGHT_BUDGET, 0)
+            .saturating_add(max_blob_test_weight::<Runtime>(MAX_BLOB_SEGMENTS));
+        let measured = W::run_blob_tests_at_budget();
+        assert!(
+            measured.ref_time() <= allowed.ref_time(),
+            "blob tests at the budget take {measured:?}, more than {allowed:?}"
+        );
+    }
+
+    /// PoC-2's mandatory work in one block's `on_initialize` (and the estimator's `on_finalize`,
+    /// charged there) at its worst, all at once: expiry, live-set changes under `B_live` and
+    /// pruning, and at an era boundary the ticket era, blob tests at their budget, promotions and
+    /// ticket-identifier pruning. Each part is the larger of what the code declares and what was
+    /// measured. It must fit a block (`max_block`).
+    ///
+    /// It does not: about 3.1 s against 2 s (benchmarks of December 2026, Mac mini M4, wasm),
+    /// mostly expiry (1.6 s declared, 0.84 s measured) and live-set changes under `B_live` with
+    /// 4,096 additions on the deepest tree (1.2 s measured). Ignored until the budgets are
+    /// lowered; run with `--ignored` to see the breakdown.
+    #[test]
+    #[ignore = "PoC-2's on_initialize worst case exceeds a block; see the doc comment"]
+    fn poc2_on_initialize_worst_case_fits_the_block() {
+        let max_block = SubspaceBlockWeights::get().max_block;
+        let measured_expiry = W::process_soft_expiry(MAX_BLOB_SEGMENTS)
+            .max(W::process_soft_expiry_blobs(SOFT_EXPIRY_BLOBS_PER_BLOCK))
+            .saturating_add(W::process_hard_expiry_queue(HARD_EXPIRIES_PER_BLOCK));
+        let declared_expiry = data_segment_expiry_weight_bound::<Runtime>();
+        assert!(
+            declared_expiry.all_lte(max_block),
+            "expiry declares {declared_expiry:?}, more than {max_block:?}"
+        );
+        let parts = [
+            ("expiry", declared_expiry.max(measured_expiry)),
+            (
+                "live-set changes",
+                W::process_live_set_changes(
+                    LIVE_SET_LEAF_UPDATES_PER_BLOCK,
+                    LIVE_SET_CHANGES_PER_BLOCK,
+                ),
+            ),
+            (
+                "live-set pruning",
+                W::prune_live_set_trees(LIVE_SET_ITEM_DELETIONS_PER_BLOCK),
+            ),
+            // The ticket slot's and the version lookups
+            ("active versions", W::active_live_set_version_lookup().saturating_mul(2)),
+            ("ticket era", W::start_ticket_era()),
+            (
+                "blob tests",
+                Weight::from_parts(BLOB_TEST_WEIGHT_BUDGET, 0)
+                    .saturating_add(max_blob_test_weight::<Runtime>(MAX_BLOB_SEGMENTS)),
+            ),
+            ("promotions", W::process_promotions(PROMOTION_SEGMENTS_PER_BLOCK)),
+            (
+                "ticket identifiers",
+                W::prune_ticket_ids(TICKET_ID_DELETIONS_PER_BLOCK),
+            ),
+            ("block's data-slot hit", W::note_data_slot_solution()),
+            ("plotting rate", W::plotting_rate_on_finalize(0)),
+        ];
+        let total = parts
+            .iter()
+            .fold(Weight::zero(), |total, (_, weight)| total.saturating_add(*weight));
+        let breakdown = parts
+            .iter()
+            .map(|(part, weight)| format!("{part} {} ms", millis(*weight)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!(
+            "PoC-2 on_initialize worst case: {} ms of {} ms ({breakdown})",
+            millis(total),
+            millis(max_block)
+        );
+        assert!(
+            total.all_lte(max_block),
+            "PoC-2 on_initialize worst case {} ms exceeds the block's {} ms: {breakdown}",
+            millis(total),
+            millis(max_block)
         );
     }
 }

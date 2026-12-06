@@ -61,11 +61,6 @@ pub const LIVE_SET_LEAF_UPDATES_PER_SEAL: u32 = 128;
 /// block's `on_initialize` stays within about 150 KB. It holds four of the largest blobs.
 pub const MAX_QUEUED_LIVE_SET_CHANGES: u32 = 16_384;
 
-/// Compute charged per item stored or retired, for its hashing: up to 31 BLAKE3 hashes of at most
-/// 80 bytes (16 word nodes and 15 parents). Native runs measured about 7 µs per item (implementation
-/// plan, Section 5.1); this allows for wasm.
-pub const LIVE_TREE_HASHING_PER_ITEM: Weight = Weight::from_parts(40_000_000, 0);
-
 /// Retired items deleted per block. At 100 times today's live set the whole tree is about 22,500
 /// items, so even a version that replaced all of them is pruned in 44 blocks.
 pub const LIVE_SET_ITEM_DELETIONS_PER_BLOCK: u32 = 512;
@@ -152,14 +147,16 @@ pub struct UpdateStats {
 
 impl UpdateStats {
     /// Weight of this storage traffic: database reads and writes (a delete is a write) under the
-    /// runtime's `DbWeight`, and hashing for every item written.
+    /// runtime's `DbWeight`, and the compute of every item written or retired (benchmark
+    /// `live_tree_item_hashing`: an item decoded, hashed and encoded, in wasm).
     pub fn weight<T: Config>(&self) -> Weight {
+        use crate::weights::WeightInfo;
         T::DbWeight::get()
             .reads_writes(
                 u64::from(self.reads),
                 u64::from(self.writes).saturating_add(u64::from(self.deletes)),
             )
-            .saturating_add(LIVE_TREE_HASHING_PER_ITEM.saturating_mul(u64::from(self.writes)))
+            .saturating_add(T::WeightInfo::live_tree_item_hashing(self.writes))
     }
 
     /// Most traffic [`apply_leaf_changes`] can cause for `leaves` distinct leaves: each leaf

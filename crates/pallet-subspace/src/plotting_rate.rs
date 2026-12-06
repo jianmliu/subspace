@@ -74,6 +74,7 @@ use scale_info::TypeInfo;
 use sp_consensus_slots::Slot;
 use sp_consensus_subspace::digests::CompatibleDigestItem;
 use sp_runtime::traits::{ConstU32, UniqueSaturatedInto};
+use crate::weights::WeightInfo as _;
 use sp_runtime::{BoundedVec, Weight};
 use subspace_core_primitives::solutions::{Solution, SolutionRange, solution_range_to_pieces};
 
@@ -231,11 +232,19 @@ impl PlottingRateWindow {
 }
 
 impl<T: Config> Pallet<T> {
-    /// Weight of the estimator's per-block work in `on_finalize`: the digest, solution ranges,
-    /// author and voters, pending votes, the era accumulator and history size read; the era
-    /// accumulator written and pending votes taken; the window read and written at era ends.
+    /// Weight of the estimator's per-block work in `on_finalize`, charged in `on_initialize`: the
+    /// benchmark `plotting_rate_on_finalize` without votes, which counts the block's author and
+    /// closes an era into a full window (the most work of any block). Each vote's share is
+    /// charged with the vote ([`Self::plotting_rate_vote_weight`]).
     pub(crate) fn plotting_rate_weight() -> Weight {
-        T::DbWeight::get().reads_writes(8, 4)
+        T::WeightInfo::plotting_rate_on_finalize(0)
+    }
+
+    /// Weight of counting one vote in `on_finalize`, charged with the vote: the per-vote part of
+    /// the benchmark `plotting_rate_on_finalize`.
+    pub fn plotting_rate_vote_weight() -> Weight {
+        T::WeightInfo::plotting_rate_on_finalize(1)
+            .saturating_sub(T::WeightInfo::plotting_rate_on_finalize(0))
     }
 
     /// Notes a vote's solution, counted in `on_finalize` if its reward is not revoked. Re-signed

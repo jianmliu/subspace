@@ -13,8 +13,9 @@
 
 use crate::pallet::{
     Blobs, Config, CountingDataSegments, CurrentLiveSetVersion, DataSegments, Error, Event,
-    HardExpiryQueue, HistorySlots, LiveSetChanges, LiveSetVersions, LiveTreeKeptFrom,
-    LiveWorkingTree, NextDataSegmentIndex, Pallet, SoftExpiryAt,
+    HardExpiryAllowance, HardExpiryQueue, HardExpiryQueueBounds, HistorySlots, LiveSetChanges, LiveSetVersions, LiveTreeKeptFrom,
+    LiveWorkingTree, NextDataSegmentIndex, Pallet, SoftExpiryAt, SoftExpiryCount,
+    SoftExpiryCursor,
 };
 #[cfg(not(feature = "std"))]
 use alloc::{vec, vec::Vec};
@@ -30,9 +31,10 @@ use sp_runtime::{SaturatedConversion, Saturating};
 use subspace_core_primitives::data_slots::{
     DataSegmentStatus, LIVE_SET_LEAF_BITS, live_set_commitment,
 };
+use crate::weights::WeightInfo as _;
 use crate::live_sum_tree::{
     LIVE_SET_CHANGES_PER_BLOCK, LIVE_SET_LEAF_UPDATES_PER_SEAL, LiveTreeRoot,
-    MAX_QUEUED_LIVE_SET_CHANGES, UpdateStats,
+    MAX_QUEUED_LIVE_SET_CHANGES,
 };
 use subspace_core_primitives::solutions::LiveSetProof;
 use subspace_core_primitives::hashes::Blake3Hash;
@@ -97,19 +99,63 @@ impl<T: Config> Pallet<T> {
 
     /// Latest live-set version active for verification at `block_number`: created at least
     /// `D_v` blocks before it (AIP-3 Section 4).
+    ///
+    /// Reads `CurrentLiveSetVersion` and at most [`ACTIVE_VERSION_LOOKUP_MAX_READS`] versions,
+    /// however many versions were created within `D_v` blocks: see
+    /// [`Self::find_active_live_set_version`].
     pub fn active_live_set_version_at(block_number: BlockNumberFor<T>) -> Option<u32> {
-        let mut version = CurrentLiveSetVersion::<T>::get()?;
-        loop {
-            let info = LiveSetVersions::<T>::get(version)?;
-            if info
-                .created_at
-                .saturating_add(T::LiveSetActivationDelay::get())
-                <= block_number
-            {
-                return Some(version);
+        Self::find_active_live_set_version(block_number).0
+    }
+
+    /// [`Self::active_live_set_version_at`] and the number of versions it read.
+    ///
+    /// Versions are created in order, so their creation blocks never decrease and the active ones
+    /// are a prefix `1..=a`. The newest [`ACTIVE_VERSION_LINEAR_LOOKBACK`] versions are checked one
+    /// by one (in the steady state, with one version per era, the current or the previous one is
+    /// active), then the older ones are bisected: at most 32 more reads for `u32` versions, so the
+    /// lookup is bounded even if many versions were sealed within `D_v` blocks. `None` if no
+    /// version is active, or if a version it reads is missing (never pruned in the PoC).
+    pub(crate) fn find_active_live_set_version(
+        block_number: BlockNumberFor<T>,
+    ) -> (Option<u32>, u64) {
+        let Some(current) = CurrentLiveSetVersion::<T>::get() else {
+            return (None, 0);
+        };
+        let delay = T::LiveSetActivationDelay::get();
+        let is_active = |version: u32| {
+            LiveSetVersions::<T>::get(version)
+                .map(|info| info.created_at.saturating_add(delay) <= block_number)
+        };
+        let mut reads = 0u64;
+        // Every version after `newest` is known not to be active yet
+        let mut newest = current;
+        for _ in 0..ACTIVE_VERSION_LINEAR_LOOKBACK {
+            if newest == 0 {
+                return (None, reads);
             }
-            version = version.checked_sub(1)?;
+            reads += 1;
+            match is_active(newest) {
+                None => return (None, reads),
+                Some(true) => return (Some(newest), reads),
+                Some(false) => newest -= 1,
+            }
         }
+        // Bisect `1..=newest` for the last active version
+        let (mut low, mut high, mut found) = (1u32, newest, None);
+        while low <= high {
+            let middle = low + (high - low) / 2;
+            reads += 1;
+            match is_active(middle) {
+                None => return (None, reads),
+                Some(true) => {
+                    found = Some(middle);
+                    low = middle + 1;
+                }
+                // `middle >= 1`
+                Some(false) => high = middle - 1,
+            }
+        }
+        (found, reads)
     }
 
     /// Latest live-set version active for verification at the current block.
@@ -221,11 +267,15 @@ impl<T: Config> Pallet<T> {
     /// [`Self::prune_live_set_trees`] and its weight: the deletions, the versions read to find the
     /// active one, and the window and cursor.
     pub(crate) fn prune_live_set_trees_weighed(max_deletions: u32) -> Weight {
-        let current = CurrentLiveSetVersion::<T>::get().unwrap_or(0);
-        let active = Self::active_live_set_version().unwrap_or(0);
-        let versions_read = u64::from(current.saturating_sub(active)).saturating_add(1);
+        let (_, versions_read) =
+            Self::find_active_live_set_version(frame_system::Pallet::<T>::block_number());
         let stats = Self::prune_live_set_trees(max_deletions);
-        stats.weight::<T>().saturating_add(
+        // The deletions as counted, or as measured (benchmark `prune_live_set_trees`, with the
+        // compute of each deletion), whichever is more
+        let deletions = stats
+            .weight::<T>()
+            .max(T::WeightInfo::prune_live_set_trees(stats.deletes / 2));
+        deletions.saturating_add(
             T::DbWeight::get()
                 // `CurrentLiveSetVersion`, versions, `LiveTreeKeptFrom`, `LiveTreePruneCursor`
                 .reads_writes(versions_read.saturating_add(3), 2),
@@ -294,10 +344,13 @@ impl<T: Config> Pallet<T> {
         )
     }
 
-    /// Most weight of [`Self::process_live_set_changes`] for these budgets, whatever the tree.
+    /// Most weight of [`Self::process_live_set_changes`] for these budgets, whatever the tree, as
+    /// it counts its storage operations (tests; the measured worst case is the benchmark
+    /// `process_live_set_changes`).
+    #[cfg(test)]
     pub(crate) fn process_live_set_changes_weight_bound(max_leaves: u32, max_entries: u32) -> Weight {
         let db = T::DbWeight::get();
-        UpdateStats::apply_bound(max_leaves)
+        crate::live_sum_tree::UpdateStats::apply_bound(max_leaves)
             .weight::<T>()
             .saturating_add(db.reads_writes(4, 2))
             .saturating_add(db.reads_writes(3, 3).saturating_mul(u64::from(max_entries)))
@@ -442,20 +495,93 @@ fn seal_weight<T: Config>() -> Weight {
     T::DbWeight::get().reads_writes(2, 2)
 }
 
-/// Declared weight of `advance_live_set_version`: its worst case, the change budget of
-/// [`Pallet::do_advance_live_set_version`] on a tree of the most bands, and the seal. With
-/// `ParityDbWeight` about 0.5 s; the call refunds down to the work it did.
+/// Declared weight of `advance_live_set_version`: its worst case, measured (benchmark
+/// `advance_live_set_version`): the change budget of [`Pallet::do_advance_live_set_version`] on
+/// the deepest tree right after a seal, and the seal. The call refunds down to the work it did,
+/// counted as [`Pallet::process_live_set_changes`] counts it.
 pub fn advance_live_set_version_weight_bound<T: Config>() -> Weight {
-    Pallet::<T>::process_live_set_changes_weight_bound(
+    use crate::weights::WeightInfo;
+    T::WeightInfo::advance_live_set_version(
         LIVE_SET_LEAF_UPDATES_PER_SEAL,
         LIVE_SET_CHANGES_PER_BLOCK,
     )
-    .saturating_add(seal_weight::<T>())
 }
 
 /// Most storage reads and writes of one [`Pallet::do_set_data_segment_status`]: the segment,
 /// `CountingDataSegments`, and the live-set change queue (its length, then the append).
 pub const STATUS_CHANGE_READS_WRITES: (u64, u64) = (3, 3);
+
+/// Newest live-set versions [`Pallet::active_live_set_version_at`] checks one by one before it
+/// bisects the older ones.
+pub const ACTIVE_VERSION_LINEAR_LOOKBACK: u32 = 2;
+
+/// Most live-set versions one [`Pallet::active_live_set_version_at`] reads: the linear ones, then
+/// a bisection of at most `u32::MAX` versions.
+pub const ACTIVE_VERSION_LOOKUP_MAX_READS: u64 = ACTIVE_VERSION_LINEAR_LOOKBACK as u64 + 32;
+
+/// Most blobs whose `AtHeight` predicate fires in one block; the rest fire in later blocks, in
+/// order of height and registration.
+pub const SOFT_EXPIRY_BLOBS_PER_BLOCK: u32 = 64;
+
+/// Segment budget of the `AtHeight` predicates fired in one block: whole blobs fire until their
+/// segments would exceed it, and the first always fires, so a block soft-expires at most
+/// `max(SOFT_EXPIRY_SEGMENTS_PER_BLOCK, B_max)` segments, as much as one `release_blob`.
+pub const SOFT_EXPIRY_SEGMENTS_PER_BLOCK: u32 = 1_024;
+
+/// Heights whose `AtHeight` predicates one block visits: more than one, so that after a backlog
+/// (or on a chain that starts firing late) the cursor catches up with the chain.
+pub const SOFT_EXPIRY_HEIGHTS_PER_BLOCK: u32 = 8;
+
+/// Most hard expiries in one block; an era's rate-limit budget is spent over its first blocks.
+pub const HARD_EXPIRIES_PER_BLOCK: u32 = 1_024;
+
+/// Storage reads and writes of soft-expiring one segment of a blob: its status read and changed
+/// ([`STATUS_CHANGE_READS_WRITES`]), and the hard-expiry queue's bounds read and written and its
+/// entry written. Its ticket counter is deleted besides (`clear_blob_tickets`).
+const SOFT_EXPIRY_SEGMENT_READS_WRITES: (u64, u64) = (
+    STATUS_CHANGE_READS_WRITES.0 + 1,
+    STATUS_CHANGE_READS_WRITES.1 + 2,
+);
+
+/// Storage reads and writes of one blob's soft release besides its segments: the blob read and
+/// written. Its ticket state is deleted besides (`clear_blob_tickets`).
+const SOFT_RELEASE_BLOB_READS_WRITES: (u64, u64) = (1, 1);
+
+/// Most weight of [`Pallet::process_data_segment_expiry`] in one block: the `AtHeight` predicates
+/// it fires ([`SOFT_EXPIRY_HEIGHTS_PER_BLOCK`] heights, [`SOFT_EXPIRY_BLOBS_PER_BLOCK`] blobs and
+/// `max(SOFT_EXPIRY_SEGMENTS_PER_BLOCK, B_max)` segments) and the hard expiries
+/// ([`HARD_EXPIRIES_PER_BLOCK`]).
+pub fn data_segment_expiry_weight_bound<T: Config>() -> Weight {
+    let db = T::DbWeight::get();
+    let segments = SOFT_EXPIRY_SEGMENTS_PER_BLOCK.max(T::MaxBlobSegments::get());
+    // Each plus one write for the ticket state `clear_blob_tickets` deletes
+    let (sr, sw) = SOFT_EXPIRY_SEGMENT_READS_WRITES;
+    let (sr, sw) = (sr, sw + 1);
+    let (br, bw) = SOFT_RELEASE_BLOB_READS_WRITES;
+    let (br, bw) = (br, bw + 1);
+    let (r, w) = STATUS_CHANGE_READS_WRITES;
+    // Cursor; per height its count read and deleted; per blob its entry read and deleted
+    let soft = db
+        .reads_writes(1, 1)
+        .saturating_add(
+            db.reads_writes(1, 1)
+                .saturating_mul(SOFT_EXPIRY_HEIGHTS_PER_BLOCK.into()),
+        )
+        .saturating_add(
+            db.reads_writes(1 + br, 1 + bw)
+                .saturating_mul(SOFT_EXPIRY_BLOBS_PER_BLOCK.into()),
+        )
+        // The blob that did not fit the budget, read and left for the next block
+        .saturating_add(db.reads(2))
+        .saturating_add(db.reads_writes(sr, sw).saturating_mul(segments.into()));
+    // Allowance, `CountingDataSegments`, the change queue's length, the bounds; per expiry its
+    // entry read and deleted and its status change, and the entry that stops the scan
+    let hard = db.reads_writes(5, 2).saturating_add(
+        db.reads_writes(1 + r, 1 + w)
+            .saturating_mul(HARD_EXPIRIES_PER_BLOCK.into()),
+    );
+    soft.saturating_add(hard)
+}
 
 /// PoC-2: identifier of a blob, chosen by its writer (AIP-6 Section 2).
 pub type BlobId = [u8; 32];
@@ -634,6 +760,11 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
+    /// Segments of a blob, for its calls' weights (0 if unknown).
+    pub(crate) fn blob_segments(blob_id: &BlobId) -> u32 {
+        Blobs::<T>::get(blob_id).map_or(0, |blob| blob.segments)
+    }
+
     pub(crate) fn do_close_blob(who: T::AccountId, blob_id: BlobId) -> DispatchResult {
         let mut blob = Self::ensure_open_blob_of(&who, &blob_id)?;
         let commitments = blob
@@ -661,7 +792,10 @@ impl<T: Config> Pallet<T> {
             if height <= now {
                 Self::soft_release_blob(blob_id);
             } else {
-                SoftExpiryAt::<T>::append(height, blob_id);
+                // Registered at a height after this block, so never behind `SoftExpiryCursor`
+                let position = SoftExpiryCount::<T>::get(height);
+                SoftExpiryAt::<T>::insert(height, position, blob_id);
+                SoftExpiryCount::<T>::insert(height, position.saturating_add(1));
             }
         }
         Ok(())
@@ -705,13 +839,22 @@ impl<T: Config> Pallet<T> {
     /// become `SoftExpired` and queue for hard expiry after the grace period. Monotone: a blob
     /// released while `Pending` soft-expires as soon as it becomes `Live`.
     ///
-    /// Returns its weight: the blob read and written, and per segment its status read and
-    /// possibly changed ([`STATUS_CHANGE_READS_WRITES`]) and the hard-expiry queue appended to.
+    /// Returns its weight: the blob read and written, per segment its status read and possibly
+    /// changed and the hard-expiry queue appended to ([`SOFT_EXPIRY_SEGMENT_READS_WRITES`]), and
+    /// its ticket state deleted.
     pub(crate) fn soft_release_blob(blob_id: BlobId) -> Weight {
+        match Blobs::<T>::get(blob_id) {
+            Some(blob) => Self::soft_release_read_blob(blob_id, blob),
+            None => T::DbWeight::get().reads(1),
+        }
+    }
+
+    /// [`Self::soft_release_blob`] of a blob already read.
+    fn soft_release_read_blob(
+        blob_id: BlobId,
+        mut blob: BlobInfo<T::AccountId, BlockNumberFor<T>>,
+    ) -> Weight {
         let db = T::DbWeight::get();
-        let Some(mut blob) = Blobs::<T>::get(blob_id) else {
-            return db.reads(1);
-        };
         if blob.released {
             return db.reads(1);
         }
@@ -724,9 +867,10 @@ impl<T: Config> Pallet<T> {
         let tickets_weight = Self::clear_blob_tickets(blob_id, &blob.data_segments);
         Blobs::<T>::insert(blob_id, blob);
         Self::deposit_event(Event::BlobReleased { blob_id });
-        let (r, w) = STATUS_CHANGE_READS_WRITES;
-        db.reads_writes(1, 1)
-            .saturating_add(db.reads_writes(1 + r, 1 + w).saturating_mul(segments))
+        let (r, w) = SOFT_EXPIRY_SEGMENT_READS_WRITES;
+        let (br, bw) = SOFT_RELEASE_BLOB_READS_WRITES;
+        db.reads_writes(br, bw)
+            .saturating_add(db.reads_writes(r, w).saturating_mul(segments))
             .saturating_add(tickets_weight)
     }
 
@@ -743,8 +887,31 @@ impl<T: Config> Pallet<T> {
         {
             let eligible_at = frame_system::Pallet::<T>::block_number()
                 .saturating_add(T::HardExpiryGracePeriod::get());
-            HardExpiryQueue::<T>::append((index, eligible_at));
+            Self::queue_hard_expiry(index, eligible_at);
         }
+    }
+
+    /// Append to the hard-expiry queue.
+    pub(crate) fn queue_hard_expiry(index: DataSegmentIndex, eligible_at: BlockNumberFor<T>) {
+        HardExpiryQueueBounds::<T>::mutate(|(_head, tail)| {
+            HardExpiryQueue::<T>::insert(*tail, (index, eligible_at));
+            *tail = tail.saturating_add(1);
+        });
+    }
+
+    /// The hard-expiry queue, in order (tests).
+    #[cfg(test)]
+    pub(crate) fn hard_expiry_queue() -> Vec<(DataSegmentIndex, BlockNumberFor<T>)> {
+        let (head, tail) = HardExpiryQueueBounds::<T>::get();
+        (head..tail).filter_map(HardExpiryQueue::<T>::get).collect()
+    }
+
+    /// Blobs whose `AtHeight` predicate is still to fire at `height`, in order (tests).
+    #[cfg(test)]
+    pub(crate) fn soft_expiry_at(height: u64) -> Vec<BlobId> {
+        (0..SoftExpiryCount::<T>::get(height))
+            .filter_map(|position| SoftExpiryAt::<T>::get(height, position))
+            .collect()
     }
 
     pub(crate) fn do_release_blob(who: T::AccountId, blob_id: BlobId) -> DispatchResult {
@@ -764,53 +931,161 @@ impl<T: Config> Pallet<T> {
         Ok(())
     }
 
-    /// Per block: fire `AtHeight` predicates; at era boundaries, hard-expire through the rate
-    /// limiter (AIP-3 Section 4).
+    /// Per block: fire `AtHeight` predicates; hard-expire through the rate limiter, whose budget
+    /// is set at era boundaries (AIP-3 Section 4). At most [`data_segment_expiry_weight_bound`].
     ///
     /// Returns the weight of what it did.
     pub(crate) fn process_data_segment_expiry(
         block_number: BlockNumberFor<T>,
         era_change: bool,
     ) -> Weight {
-        let height: u64 = block_number.saturated_into();
-        // `SoftExpiryAt` taken
-        let mut weight = T::DbWeight::get().reads_writes(1, 1);
-        for blob_id in SoftExpiryAt::<T>::take(height) {
-            weight.saturating_accrue(Self::soft_release_blob(blob_id));
+        Self::process_soft_expiry(block_number)
+            .saturating_add(Self::process_hard_expiry_queue(block_number, era_change))
+    }
+
+    /// Fire the `AtHeight` predicates of heights up to `block_number`, from `SoftExpiryCursor` in
+    /// order of height and registration, under the per-block budgets
+    /// ([`SOFT_EXPIRY_HEIGHTS_PER_BLOCK`], [`SOFT_EXPIRY_BLOBS_PER_BLOCK`],
+    /// [`SOFT_EXPIRY_SEGMENTS_PER_BLOCK`]); the rest fires in the next blocks. A blob is released
+    /// whole, so the first one of a block fires whatever its size. Returns its weight.
+    pub(crate) fn process_soft_expiry(block_number: BlockNumberFor<T>) -> Weight {
+        Self::fire_soft_expiry(
+            block_number,
+            SOFT_EXPIRY_HEIGHTS_PER_BLOCK,
+            SOFT_EXPIRY_BLOBS_PER_BLOCK,
+            SOFT_EXPIRY_SEGMENTS_PER_BLOCK,
+        )
+    }
+
+    /// [`Self::process_soft_expiry`] under the given budgets.
+    pub(crate) fn fire_soft_expiry(
+        block_number: BlockNumberFor<T>,
+        max_heights: u32,
+        max_blobs: u32,
+        max_segments: u32,
+    ) -> Weight {
+        let db = T::DbWeight::get();
+        let now: u64 = block_number.saturated_into();
+        let start = SoftExpiryCursor::<T>::get();
+        let (mut height, mut position) = start;
+        let mut weight = db.reads(1);
+        let (mut heights, mut blobs, mut segments) = (0u32, 0u32, 0u32);
+        'heights: while height <= now && heights < max_heights {
+            heights += 1;
+            let count = SoftExpiryCount::<T>::get(height);
+            weight.saturating_accrue(db.reads(1));
+            while position < count {
+                if blobs == max_blobs {
+                    break 'heights;
+                }
+                let blob = SoftExpiryAt::<T>::get(height, position)
+                    .and_then(|blob_id| Some((blob_id, Blobs::<T>::get(blob_id)?)));
+                weight.saturating_accrue(db.reads(2));
+                // Segments its release changes; none if already released
+                let cost = blob
+                    .as_ref()
+                    .filter(|(_, blob)| !blob.released)
+                    .map_or(0, |(_, blob)| blob.data_segments.len() as u32);
+                if blobs > 0 && segments.saturating_add(cost) > max_segments {
+                    break 'heights;
+                }
+                SoftExpiryAt::<T>::remove(height, position);
+                weight.saturating_accrue(db.writes(1));
+                if let Some((blob_id, blob)) = blob {
+                    // Its blob read is counted above
+                    weight.saturating_accrue(
+                        Self::soft_release_read_blob(blob_id, blob).saturating_sub(db.reads(1)),
+                    );
+                }
+                blobs += 1;
+                segments = segments.saturating_add(cost);
+                position += 1;
+            }
+            // Every predicate of this height fired
+            if count > 0 {
+                SoftExpiryCount::<T>::remove(height);
+                weight.saturating_accrue(db.writes(1));
+            }
+            height += 1;
+            position = 0;
         }
-        if era_change {
-            weight.saturating_accrue(Self::process_hard_expiry_queue(block_number));
+        if (height, position) != start {
+            SoftExpiryCursor::<T>::put((height, position));
+            weight.saturating_accrue(db.writes(1));
         }
         weight
     }
 
-    /// Hard-expire queued segments whose grace period has passed, first in, first out, at most
-    /// a fraction `x` of the counting data segments per era (at least one, so that a small live
-    /// set still drains), and no more than the live-set change queue has room for: the rest waits
-    /// for the next era. Returns the weight of what it did.
-    pub(crate) fn process_hard_expiry_queue(block_number: BlockNumberFor<T>) -> Weight {
-        let budget = (CountingDataSegments::<T>::get()
-            .saturating_mul(u64::from(T::HardExpiryRatePermille::get()))
-            / 1000)
-            .max(1);
-        let mut queue = HardExpiryQueue::<T>::get();
-        let ready = queue
-            .iter()
-            .take_while(|(_, eligible_at)| *eligible_at <= block_number)
-            .count()
-            .min(budget as usize);
-        // Each hard expiry queues one live-set change
-        let room = (MAX_QUEUED_LIVE_SET_CHANGES as usize)
-            .saturating_sub(LiveSetChanges::<T>::decode_len().unwrap_or(0));
-        let ready = ready.min(room);
-        for (index, _) in queue.drain(..ready) {
-            let _ = Self::do_set_data_segment_status(index, DataSegmentStatus::HardExpired);
-        }
-        HardExpiryQueue::<T>::put(queue);
+    /// Hard-expire queued segments whose grace period has passed, first in, first out, at most a
+    /// fraction `x` of the counting data segments per era (at least one, so that a small live set
+    /// still drains). The era's budget is set at its boundary, for the segments eligible then, and
+    /// spent at most [`HARD_EXPIRIES_PER_BLOCK`] per block and no more than the live-set change
+    /// queue has room for; what it does not reach waits for the next era. Only the entries it
+    /// expires, and the one that stops it, are read. Returns the weight of what it did.
+    pub(crate) fn process_hard_expiry_queue(
+        block_number: BlockNumberFor<T>,
+        era_change: bool,
+    ) -> Weight {
+        Self::hard_expire(block_number, era_change, HARD_EXPIRIES_PER_BLOCK)
+    }
+
+    /// [`Self::process_hard_expiry_queue`] with at most `max_per_block` expiries.
+    pub(crate) fn hard_expire(
+        block_number: BlockNumberFor<T>,
+        era_change: bool,
+        max_per_block: u32,
+    ) -> Weight {
         let db = T::DbWeight::get();
+        let (mut allowance, cutoff) = if era_change {
+            let budget = (CountingDataSegments::<T>::get()
+                .saturating_mul(u64::from(T::HardExpiryRatePermille::get()))
+                / 1000)
+                .max(1);
+            (budget, block_number)
+        } else {
+            HardExpiryAllowance::<T>::get()
+        };
+        // The allowance, or `CountingDataSegments` at an era boundary
+        let mut weight = db.reads(1);
+        if allowance == 0 {
+            return weight;
+        }
+        // Each hard expiry queues one live-set change
+        let room = u64::from(MAX_QUEUED_LIVE_SET_CHANGES)
+            .saturating_sub(LiveSetChanges::<T>::decode_len().unwrap_or(0) as u64);
+        let limit = allowance.min(u64::from(max_per_block)).min(room);
+        let (mut head, tail) = HardExpiryQueueBounds::<T>::get();
+        let start = head;
+        // The change queue's length and the bounds
+        weight.saturating_accrue(db.reads(2));
         let (r, w) = STATUS_CHANGE_READS_WRITES;
-        // `CountingDataSegments`, the queue read and written, the change queue's length
-        db.reads_writes(3, 1)
-            .saturating_add(db.reads_writes(r, w).saturating_mul(ready as u64))
+        while head - start < limit && head < tail {
+            let entry = HardExpiryQueue::<T>::get(head);
+            weight.saturating_accrue(db.reads(1));
+            match entry {
+                // Eligible after the boundary: the next era's
+                Some((_, eligible_at)) if eligible_at > cutoff => {
+                    allowance = 0;
+                    break;
+                }
+                Some((index, _)) => {
+                    let _ = Self::do_set_data_segment_status(index, DataSegmentStatus::HardExpired);
+                    weight.saturating_accrue(db.reads_writes(r, w));
+                }
+                None => {}
+            }
+            HardExpiryQueue::<T>::remove(head);
+            weight.saturating_accrue(db.writes(1));
+            head += 1;
+        }
+        if head == tail {
+            allowance = 0;
+        }
+        if head != start {
+            HardExpiryQueueBounds::<T>::put((head, tail));
+            weight.saturating_accrue(db.writes(1));
+        }
+        HardExpiryAllowance::<T>::put((allowance.saturating_sub(head - start), cutoff));
+        weight.saturating_add(db.writes(1))
     }
 }

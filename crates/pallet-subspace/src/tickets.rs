@@ -81,6 +81,7 @@ use crate::pallet::{
     TicketWeightTree, TicketsInBlock,
 };
 use crate::poisson::{self, ONE, fraction_q64};
+use crate::weights::WeightInfo as _;
 #[cfg(not(feature = "std"))]
 use alloc::{vec, vec::Vec};
 use frame_support::traits::Get;
@@ -122,11 +123,9 @@ pub const PROMOTION_SEGMENTS_PER_BLOCK: u32 = 256;
 /// Weight budget of blob tests per block (ref time, ps): tests stop once it is used, so a block
 /// does at most this plus one test ([`max_blob_test_weight`]); the rest wait for the next block
 pub const BLOB_TEST_WEIGHT_BUDGET: u64 = 200_000_000_000;
-/// Compute weight of a Poisson bound per tail term, ps: two 256-bit multiply-divides (PoC
-/// estimate, not benchmarked)
-pub const POISSON_TERM_WEIGHT: u64 = 2_000_000;
-/// Compute weight of a Poisson bound's first term (logarithms and exponential), ps
-pub const POISSON_BASE_WEIGHT: u64 = 50_000_000;
+/// Poisson bounds a blob test evaluates at most: `ρ_b` and `R̄_b` for `Plotted`, `ρ_seg` for
+/// `Recoverable`
+const POISSON_BOUNDS_PER_TEST: u64 = 3;
 
 /// Parameters of storage tickets and of the `Plotted` and `Recoverable` rules (AIP-6 Section 8).
 /// Fractions are `(numerator, denominator)`.
@@ -416,9 +415,6 @@ fn fenwick_prefix<T: Config>(version: u32) -> u128 {
     sum
 }
 
-/// Bits of `FENWICK_SIZE`: the most nodes a Fenwick update or query touches.
-const FENWICK_DEPTH: u64 = 24;
-
 impl<T: Config> Pallet<T> {
     /// Ticket era of a block: blocks `e·D + 1 ..= (e+1)·D` form era `e`, so an era starts the block
     /// after the pallet's era change (at which the plotting-rate estimator closes its era).
@@ -444,7 +440,11 @@ impl<T: Config> Pallet<T> {
 
     /// Compute the era's ticket parameters at its first block (AIP-6 Section 5.4.1), after the
     /// estimator closed the previous era and the solution ranges moved to the new era's.
-    fn start_ticket_era(era: u32, block_number: BlockNumberFor<T>, slot: Slot) -> Weight {
+    pub(crate) fn start_ticket_era(
+        era: u32,
+        block_number: BlockNumberFor<T>,
+        slot: Slot,
+    ) -> Weight {
         let params = T::TicketParams::get();
         let voting_range = SolutionRanges::<T>::get().voting_current;
         let data_slots =
@@ -490,8 +490,8 @@ impl<T: Config> Pallet<T> {
         if let Some(old) = era.checked_sub(params.window_eras.saturating_add(2)) {
             TicketEras::<T>::remove(old);
         }
-        // Versions, ranges, the estimate's window, eras read and written, the queue bounds
-        T::DbWeight::get().reads_writes(8, 4)
+        // Measured with the plotting-rate window full (benchmark `start_ticket_era`)
+        T::WeightInfo::start_ticket_era()
     }
 
     /// Per block, from `on_initialize` (after the solution ranges and the era change): record the
@@ -556,7 +556,7 @@ impl<T: Config> Pallet<T> {
 
     /// Delete identifiers of eras whose tickets can no longer be included: era `p` once the current
     /// era is past `p + W_t`. At most [`TICKET_ID_DELETIONS_PER_BLOCK`] a block.
-    fn prune_ticket_ids(era: u32, window_eras: u32) -> Weight {
+    pub(crate) fn prune_ticket_ids(era: u32, window_eras: u32) -> Weight {
         let db = T::DbWeight::get();
         let pruned_to = TicketIdsPrunedTo::<T>::get();
         if pruned_to.saturating_add(window_eras) >= era {
@@ -566,7 +566,8 @@ impl<T: Config> Pallet<T> {
         if result.maybe_cursor.is_none() {
             TicketIdsPrunedTo::<T>::put(pruned_to + 1);
         }
-        db.reads_writes(1 + u64::from(result.loops), 1 + u64::from(result.backend))
+        // Benchmark `prune_ticket_ids`: `loops` identifiers deleted
+        T::WeightInfo::prune_ticket_ids(result.loops.max(result.backend))
     }
 
     /// Verify a ticket for inclusion in block `at` (AIP-6 Section 5.4.1). Cheapest checks first;
@@ -977,9 +978,8 @@ impl<T: Config> Pallet<T> {
     /// Upper bound on the weight of [`Self::note_data_slot_solution`]: the Fenwick update and a
     /// ticket count. Charged when the solution is queued.
     pub(crate) fn data_slot_hit_weight(_witness: &DataSlotWitness) -> Weight {
-        // Count per version, slot, era, version, ranges; Fenwick nodes and total; identifier,
-        // segment, blob state, blob segment, queue
-        T::DbWeight::get().reads_writes(10 + FENWICK_DEPTH, 6 + FENWICK_DEPTH)
+        // Benchmark `note_data_slot_solution`: every Fenwick node of a version and a ticket counted
+        T::WeightInfo::note_data_slot_solution()
     }
 
     /// `μ_tickets(b) = n_b · Σ_{v ≥ v_b}` of the Fenwick tree, Q64.64.
@@ -992,7 +992,7 @@ impl<T: Config> Pallet<T> {
     }
 
     /// Run up to `max` released blob tests. Returns the weight.
-    fn run_blob_tests(max: u32) -> Weight {
+    pub(crate) fn run_blob_tests(max: u32) -> Weight {
         let db = T::DbWeight::get();
         let (mut head, released, _tail) = TicketTestQueueBounds::<T>::get();
         let mut weight = db.reads(1);
@@ -1020,17 +1020,18 @@ impl<T: Config> Pallet<T> {
     pub fn test_blob(blob_id: BlobId) -> Weight {
         let db = T::DbWeight::get();
         let params = T::TicketParams::get();
-        // Blob state, blob, the first segment, the Fenwick query, the cumulative rate, the
-        // version and era of the activation
-        let mut weight = db
-            .reads(6 + FENWICK_DEPTH)
-            .saturating_add(Weight::from_parts(3 * POISSON_BASE_WEIGHT, 0));
+        // The benchmark `test_blob` of a one-segment blob until the blob is known
+        let weight = T::WeightInfo::test_blob(1);
         let Some(mut state) = BlobTickets::<T>::get(blob_id) else {
             return weight;
         };
         let Some(blob) = Blobs::<T>::get(blob_id) else {
             return weight;
         };
+        // Benchmark `test_blob`: the most expensive path for the blob's segment count (every
+        // segment's counter read, the activation rate looked up, a promotion queued), with the
+        // Poisson bounds' tail terms charged on top
+        let mut weight = T::WeightInfo::test_blob(blob.segments);
         let (Some(live_version), false, None) =
             (state.live_version, state.recoverable, state.promotion)
         else {
@@ -1060,7 +1061,8 @@ impl<T: Config> Pallet<T> {
                                 // started. Requeued so that the start is read while recorded.
                                 Self::queue_blob_test(blob_id, &mut state);
                                 BlobTickets::<T>::insert(blob_id, state);
-                                return weight.saturating_add(db.reads_writes(1, 3));
+                                // The queue: its bounds and entry
+                                return weight.saturating_add(db.reads_writes(1, 2));
                             }
                             RateAtActivation::Unknown => {
                                 // Conservative: a longer `Σ q_t` only makes `R̄_b` harder to pass
@@ -1073,7 +1075,6 @@ impl<T: Config> Pallet<T> {
                         };
                         state.rate_at_active = Some(rate);
                         BlobTickets::<T>::insert(blob_id, state.clone());
-                        weight.saturating_accrue(db.writes(1));
                         rate
                     }
                 };
@@ -1098,7 +1099,6 @@ impl<T: Config> Pallet<T> {
             // The histogram is capped: at the cap, the true minimum decides (one read per
             // segment), so a slow blob whose expectation outgrew the cap can still pass
             let min = if state.min_segment_tickets >= params.histogram_cap() {
-                weight.saturating_accrue(db.reads(u64::from(segments)));
                 blob.data_segments
                     .iter()
                     .map(SegmentTickets::<T>::get)
@@ -1111,7 +1111,7 @@ impl<T: Config> Pallet<T> {
             terms += used;
             passed
         };
-        weight.saturating_accrue(Weight::from_parts(POISSON_TERM_WEIGHT * terms, 0));
+        weight.saturating_accrue(poisson_bounds_weight::<T>(POISSON_BOUNDS_PER_TEST, terms));
 
         let target = if recoverable {
             DataSegmentStatus::Recoverable
@@ -1130,7 +1130,7 @@ impl<T: Config> Pallet<T> {
             );
             *tail += 1;
         });
-        weight.saturating_add(db.reads_writes(1, 3))
+        weight
     }
 
     /// Apply queued promotions, up to `max_segments` segments. Each segment moves to the target
@@ -1140,16 +1140,18 @@ impl<T: Config> Pallet<T> {
     pub(crate) fn process_promotions(max_segments: u32) -> Weight {
         let db = T::DbWeight::get();
         let (mut head, tail, mut next) = TicketPromotionBounds::<T>::get();
-        let mut weight = db.reads(1);
         if head == tail {
-            return weight;
+            return db.reads(1);
         }
-        let (r, w) = crate::data_segments::STATUS_CHANGE_READS_WRITES;
+        // Benchmark `process_promotions`: one blob's segments promoted and the blob finished; each
+        // further entry visited adds its reads and writes
+        let mut entries = 0u64;
+        let mut promoted = 0u32;
         let mut budget = max_segments;
         while head < tail && budget > 0 {
             let entry = TicketPromotions::<T>::get(head);
             let blob = entry.and_then(|(blob_id, ..)| Blobs::<T>::get(blob_id));
-            weight.saturating_accrue(db.reads(2));
+            entries += 1;
             let (Some((blob_id, target, from_live)), Some(blob)) = (entry, blob) else {
                 TicketPromotions::<T>::remove(head);
                 head += 1;
@@ -1169,8 +1171,7 @@ impl<T: Config> Pallet<T> {
                     // Per-segment counters only until `Recoverable` (AIP-6 Section 5.7)
                     SegmentTickets::<T>::remove(index);
                 }
-                // Status read, two changes, the counter
-                weight.saturating_accrue(db.reads_writes(1 + 2 * r, 1 + 2 * w));
+                promoted += 1;
                 next += 1;
                 budget -= 1;
             }
@@ -1195,12 +1196,15 @@ impl<T: Config> Pallet<T> {
                 BlobTickets::<T>::insert(blob_id, state);
             }
             TicketPromotions::<T>::remove(head);
-            weight.saturating_accrue(db.reads_writes(1, 2));
             head += 1;
             next = 0;
         }
         TicketPromotionBounds::<T>::put((head, tail, next));
-        weight.saturating_add(db.writes(1))
+        // The entry, its blob and blob state read, the entry and blob state written
+        T::WeightInfo::process_promotions(promoted).saturating_add(
+            db.reads_writes(3, 2)
+                .saturating_mul(entries.saturating_sub(1)),
+        )
     }
 
     /// Delete a blob's ticket counting when its predicate fires (soft expiry): it takes no more
@@ -1219,26 +1223,32 @@ impl<T: Config> Pallet<T> {
 /// and queueing the promotion. A block's tests use at most [`BLOB_TEST_WEIGHT_BUDGET`] plus one
 /// such test.
 pub fn max_blob_test_weight<T: Config>(segments: u32) -> Weight {
-    T::DbWeight::get()
-        .reads_writes(7 + FENWICK_DEPTH + u64::from(segments), 4)
-        .saturating_add(Weight::from_parts(
-            3 * (POISSON_BASE_WEIGHT + POISSON_TERM_WEIGHT * poisson::MAX_TAIL_TERMS),
-            0,
-        ))
+    T::WeightInfo::test_blob(segments).saturating_add(poisson_bounds_weight::<T>(
+        POISSON_BOUNDS_PER_TEST,
+        POISSON_BOUNDS_PER_TEST * poisson::MAX_TAIL_TERMS,
+    ))
 }
 
-/// Weight of verifying a ticket: a vote's (the solution and signature checks dominate) plus the
-/// ticket's own lookups.
+/// Compute of `bounds` Poisson bounds summing `terms` tail terms in all (benchmark
+/// `poisson_tail`: a fixed part per bound, the logarithms and exponential of its first term, and
+/// a part per term).
+pub fn poisson_bounds_weight<T: Config>(bounds: u64, terms: u64) -> Weight {
+    let base = T::WeightInfo::poisson_tail(0);
+    let per_term = T::WeightInfo::poisson_tail(1).saturating_sub(base);
+    base.saturating_mul(bounds)
+        .saturating_add(per_term.saturating_mul(terms))
+}
+
+/// Weight of verifying a ticket (benchmark `ticket` of the extension: a data-slot solution at
+/// the ticket range, its signature and the ticket's own lookups).
 pub fn ticket_verification_weight<T: Config>() -> Weight {
     use crate::extensions::weights::WeightInfo as _;
-    T::ExtensionWeightInfo::vote().saturating_add(T::DbWeight::get().reads(6))
+    T::ExtensionWeightInfo::ticket()
 }
 
-/// Weight of counting a ticket at dispatch.
+/// Weight of counting a ticket at dispatch (benchmark `ticket`).
 pub fn submit_ticket_weight<T: Config>() -> Weight {
-    // Slot, identifier, segment, blob state, queue bounds read; identifier, segment, blob state,
-    // queue entry and bounds, tickets in block written; status of the segment and blob
-    T::DbWeight::get().reads_writes(8, 6)
+    T::WeightInfo::ticket()
 }
 
 /// `Plotted` (AIP-6 Section 5.4.3): the lower `1 − ε_P` bounds of `ρ_b` and of `R̄_b` clear `ρ_P`

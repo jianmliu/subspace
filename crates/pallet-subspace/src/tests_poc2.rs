@@ -824,7 +824,7 @@ fn owner_release_then_hard_expiry_through_grace_and_rate_limit() {
         assert_eq!(status(a[1].0), DataSegmentStatus::SoftExpired);
         progress_to_block(&keypair, 12, 1);
         assert_eq!(status(a[1].0), DataSegmentStatus::HardExpired);
-        assert!(pallet::HardExpiryQueue::<Test>::get().is_empty());
+        assert!(Subspace::hard_expiry_queue().is_empty());
         // Others untouched; the next version no longer lists the hard-expired segments
         assert_ok!(Subspace::advance_live_set_version(RuntimeOrigin::root()));
         let listed = Subspace::live_set(1).unwrap();
@@ -840,7 +840,7 @@ fn at_height_predicate_fires_from_live_onward() {
         progress_to_block(&keypair, 2, 1);
         let at = |height| RetentionPredicate::AtHeight { height };
         let fires_later = live_blob(1, [1; 32], at(5), 1);
-        assert_eq!(pallet::SoftExpiryAt::<Test>::get(5), vec![[1; 32]]);
+        assert_eq!(Subspace::soft_expiry_at(5), vec![[1; 32]]);
         // A height already passed fires at close; the blob soft-expires when it becomes `Live`
         let fired = live_blob(1, [2; 32], at(2), 1);
         assert_eq!(status(fired[0].0), DataSegmentStatus::SoftExpired);
@@ -850,8 +850,8 @@ fn at_height_predicate_fires_from_live_onward() {
         assert_eq!(status(fires_later[0].0), DataSegmentStatus::Live);
         progress_to_block(&keypair, 5, 1);
         assert_eq!(status(fires_later[0].0), DataSegmentStatus::SoftExpired);
-        assert!(pallet::SoftExpiryAt::<Test>::get(5).is_empty());
-        assert_eq!(pallet::HardExpiryQueue::<Test>::get().len(), 2);
+        assert!(Subspace::soft_expiry_at(5).is_empty());
+        assert_eq!(Subspace::hard_expiry_queue().len(), 2);
     });
 }
 
