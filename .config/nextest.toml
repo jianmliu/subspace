@@ -1,9 +1,11 @@
-# The sc-das integration tests each start an in-process libp2p network with its own 4-thread
-# runtime and time out sampling and row requests after a few seconds. Run together on a
-# 4-core CI runner they starve each other and miss those deadlines, so run them one at a time.
+# The sc-das integration tests each start an in-process network of 8-10 nodes, sharing a few
+# CPU permits, and time out sampling and row requests after a few seconds. Run alongside other
+# heavy tests on a CI runner they got a fraction of the CPU (a row check took ~2 s instead of
+# ~0.25 s) and missed their deadlines, so run each of them alone on the machine.
 [test-groups]
 sc-das-network = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = "package(sc-das) & kind(test)"
 test-group = "sc-das-network"
+threads-required = "num-test-threads"
