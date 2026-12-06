@@ -138,14 +138,16 @@ fn poisson_bound_matches_float_tail() {
 }
 
 /// `r_t` from AIP-6 Section 5.4.1, against `aip-6-analysis/tickets/ticket_capacity.py`: at today's
-/// plotting (10,000 sectors a day of 1,000 pieces, φ = 0.5) and N = 541,000, λ ≈ 0.0175 tickets per
-/// replica-piece a day, about 150 times the consensus rate per piece.
+/// plotting (10,000 sectors a day of 1,000 pieces, φ = 0.5) and N = 541,000, at `E_P` = 200,
+/// λ ≈ 0.0141 tickets per replica-piece a day, about 620 times the consensus rate per piece.
 #[test]
 fn ticket_range_follows_aip6() {
     let params = TicketParams::AIP6;
     let range = unclamped_ticket_range(&params, Some(10_000), 500, 541_000).unwrap();
     let per_day = range_to_rate(range) as f64 / ONE as f64 * 14_400.0;
-    let expected = 2.0 * 48.0 * (500.0 * 10_000.0 / 541_000.0) / (512.0f64 * 512.0);
+    let e_p = f64::from(params.expected_tickets_per_segment);
+    assert_eq!(e_p, 200.0);
+    let expected = 2.0 * e_p * (500.0 * 10_000.0 / 541_000.0) / (512.0f64 * 512.0);
     assert!(
         (per_day / expected - 1.0).abs() < 1e-6,
         "{per_day} vs {expected}"
@@ -153,7 +155,7 @@ fn ticket_range_follows_aip6() {
     // Consensus rate per piece: 14,400 (1 + 9.93) solutions a day over 6.9e9 pieces
     let consensus = 14_400.0 * 10.93 / 6.9e9;
     let ratio = per_day / consensus;
-    assert!((140.0..160.0).contains(&ratio), "ratio {ratio}");
+    assert!((600.0..640.0).contains(&ratio), "ratio {ratio}");
 
     // Clamping: no estimate, no data slots or no live set give the floor
     let floor = 1_000;
@@ -243,7 +245,7 @@ fn simulate_blob(
 }
 
 /// AIP-6 Section 5.4.3: honest blobs (every piece held by `R_min` = 2 replicas) become `Plotted`
-/// and then `Recoverable`, at about `E_P` tickets per segment.
+/// and then `Recoverable` by the Poisson bounds (position coverage is tested separately).
 #[test]
 fn honest_blobs_become_plotted_then_recoverable() {
     let mut rng = Rng(1);
@@ -265,7 +267,8 @@ fn honest_blobs_become_plotted_then_recoverable() {
             .collect::<Vec<_>>();
         eras.sort();
         // Single-test pass at the median: about 46 expected tickets per segment for 1 segment,
-        // 96 for 8, 144 for 64 (more than `E_P` = 48: the weakest of many segments decides)
+        // 96 for 8, 144 for 64 (the weakest of many segments decides; covering 128 positions,
+        // about 177 tickets a segment, is not simulated here)
         assert!(
             eras[25] <= median_bound,
             "{segments} segments: median era {}",
@@ -1037,6 +1040,61 @@ fn slow_blob_becomes_recoverable_past_the_cap() {
         for segment in &segments {
             assert_eq!(status(*segment), DataSegmentStatus::Recoverable);
         }
+    });
+}
+
+/// Review finding: a test that finds its blob's `Plotted` promotion in progress requeues the blob,
+/// so the tickets counted meanwhile are tested once the promotion is done. Before, that test was
+/// dropped, and a blob that received no further tickets stayed `Plotted`.
+#[test]
+fn test_during_promotion_is_requeued() {
+    new_test_ext(allow_all_pot_extension()).execute_with(|| {
+        let keypair = Keypair::generate();
+        // Block 6, era 1 (blocks 5..=8): μ_j = 130, and 100 tickets expected at one replica
+        let segments = blob_with_expectation(&keypair, 2, 130.0, 100.0);
+        let mut id = 0;
+        // Segment 1 covers 100 positions only: `Plotted`, not `Recoverable`
+        add_tickets(segments[0], 130, &mut id);
+        add_tickets(segments[1], 100, &mut id);
+        assert_eq!(pallet::TicketTestQueueBounds::<Test>::get(), (0, 0, 1));
+        Subspace::test_blob(BLOB);
+        assert_eq!(
+            pallet::BlobTickets::<Test>::get(BLOB).unwrap().promotion,
+            Some(DataSegmentStatus::Plotted)
+        );
+        // Hold the promotion back, as a backlog of earlier promotions would
+        let entry = pallet::TicketPromotions::<Test>::take(0).unwrap();
+        pallet::TicketPromotionBounds::<Test>::put((0, 0, 0));
+        // Segment 1 reaches 160 positions while promoting; the blob is already queued for era 1
+        add_tickets(segments[1], 60, &mut id);
+        assert_eq!(pallet::TicketTestQueueBounds::<Test>::get(), (0, 0, 1));
+
+        // Era 1's test, at block 9, finds the promotion in progress: requeued for era 2
+        progress_to_block(&keypair, 9, 1);
+        let state = pallet::BlobTickets::<Test>::get(BLOB).unwrap();
+        assert_eq!(state.promotion, Some(DataSegmentStatus::Plotted));
+        assert_eq!(state.queued_era, Some(2));
+        assert_eq!(pallet::TicketTestQueueBounds::<Test>::get(), (1, 1, 2));
+        assert!(Subspace::test_blob(BLOB).all_lte(crate::tickets::max_blob_test_weight::<Test>(2)));
+
+        // The promotion completes at block 10
+        pallet::TicketPromotions::<Test>::insert(0, entry);
+        pallet::TicketPromotionBounds::<Test>::put((0, 1, 0));
+        progress_to_block(&keypair, 10, 1);
+        assert_eq!(status(segments[1]), DataSegmentStatus::Plotted);
+        assert_eq!(
+            pallet::BlobTickets::<Test>::get(BLOB).unwrap().promotion,
+            None
+        );
+
+        // Era 2's test at block 13 passes `Recoverable`, applied at block 14
+        progress_to_block(&keypair, 14, 1);
+        for segment in &segments {
+            assert_eq!(status(*segment), DataSegmentStatus::Recoverable);
+        }
+        System::assert_has_event(RuntimeEvent::Subspace(Event::BlobRecoverable {
+            blob_id: BLOB,
+        }));
     });
 }
 

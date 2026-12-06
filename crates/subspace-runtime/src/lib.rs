@@ -2145,6 +2145,22 @@ mod poc2_weight_bounds {
             ticket.all_lte(operational),
             "ticket declares {ticket:?}, more than {operational:?}"
         );
+        // A block's `T_blk` tickets together fit the operational class
+        let max_tickets = crate::StorageTicketParams::get().max_tickets_per_block;
+        let tickets = ticket.saturating_mul(u64::from(max_tickets));
+        let operational_total = weights
+            .get(DispatchClass::Operational)
+            .max_total
+            .expect("operational class is limited");
+        println!(
+            "{max_tickets} tickets a block: {} ms of the operational class's {} ms",
+            millis(tickets),
+            millis(operational_total)
+        );
+        assert!(
+            tickets.all_lte(operational_total),
+            "{max_tickets} tickets declare {tickets:?}, more than {operational_total:?}"
+        );
         // Blob calls declare the largest blob
         for (call, weight) in [
             ("add_records", W::add_records()),

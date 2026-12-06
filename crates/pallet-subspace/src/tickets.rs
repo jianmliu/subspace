@@ -2,7 +2,8 @@
 //!
 //! A ticket is a data-slot audit result within the era's ticket range `r_t` for a piece of a
 //! segment whose blob is `Live` or `Plotted` (a candidate, [`DataSegmentStatus::takes_tickets`]).
-//! Tickets are unsigned extrinsics, verified like votes, at most `T_blk` per block. With consensus
+//! Tickets are unsigned extrinsics, verified like votes but signed under their own context
+//! ([`TICKET_SIGNING_CONTEXT`]), at most `T_blk` per block. With consensus
 //! data-slot solutions on candidate segments, which also count as tickets, they promote blobs to
 //! `Plotted` and `Recoverable` by exact Poisson bounds ([`crate::poisson`]).
 //!
@@ -46,32 +47,35 @@
 //!   over blocks; consensus solutions at other slots count for `ρ_b` only.
 //! - Per segment: counts until `Recoverable` ([`crate::pallet::SegmentTickets`]); per blob a
 //!   histogram of segment counts, giving the segment with the fewest tickets in `O(1)` per ticket
-//!   ([`BlobTicketState`]). Deviation: AIP-6 Section 5.7 caps the histogram at `2 E_P` = 96, but
-//!   an honest blob of more than about 8 segments needs its weakest segment above that count
-//!   (64 segments: about 117 at the median passing test; 4,096: about 171), so with that cap it
-//!   could never become `Recoverable`. The cap is [`TicketParams::segment_count_cap`] = 256.
+//!   ([`BlobTicketState`]). Deviation: AIP-6 Section 5.7 caps the histogram at `2 E_P` (400 at
+//!   `E_P` = 200); here [`TicketParams::segment_count_cap`] = 256, above the weakest segment's
+//!   count of an honest blob when it can pass (its segments then hold about `E_P` = 200 tickets,
+//!   the weakest fewer). At the cap the test reads every segment's counter for the true minimum.
 //! - Per segment also the piece positions its tickets cover, a 256-bit map
 //!   ([`crate::pallet::SegmentTicketPositions`]), and per blob the number of segments covering at
 //!   least [`MIN_SEGMENT_POSITIONS`] = 128 ([`BlobTicketState::covered_segments`]), both `O(1)`
 //!   per ticket. Addition to AIP-6: `Recoverable` needs every segment covered, besides the
 //!   `ρ_seg` bound. The bound counts tickets, not distinct pieces, so tickets concentrated on the
 //!   at most 127 pieces of a segment that is available (129 withheld) could push it past `ρ_seg`.
-//!   Cost: an honest segment needs about `256 (H_256 − H_128) ≈ 177` tickets to cover 128
-//!   positions at random, against the about 46 to 171 the bound needs (1 to 4,096 segments), so
-//!   small blobs take up to about 3.8 times longer to become `Recoverable`.
+//!   An honest segment needs about `256 (H_256 − H_128) ≈ 177` tickets to cover 128 positions at
+//!   random (more than the about 46 to 171 the `ρ_seg` bound needs for 1 to 4,096 segments), so
+//!   coverage decides when a blob becomes `Recoverable`, and `E_P` = 200 (AIP-6: 48) calibrates
+//!   `r_t` for it ([`TicketParams::expected_tickets_per_segment`]).
 //!
 //! # Rules (AIP-6 Section 5.4.3) and runtime work (Section 5.7)
 //!
 //! At each era boundary, blobs that received tickets during the era are released for a test, at
-//! most `B_test` per block and within [`BLOB_TEST_WEIGHT_BUDGET`] (plus one test, at most
-//! [`max_blob_test_weight`]); the rest wait for the next block. The Poisson bounds are charged per
-//! tail term summed, at most [`poisson::MAX_TAIL_TERMS`] per bound (not settling counts as
-//! failing). A blob that passes is queued, and its segments change status at most
-//! [`PROMOTION_SEGMENTS_PER_BLOCK`] per block, through a cursor. The minimum segment count comes
-//! from the histogram, or, once that is at its cap, from every segment's counter (one read per
-//! segment). Once a blob is `Recoverable`, or released, its ticket records are deleted. PoC
-//! simplification: a test uses the counts at the time it runs (at or after the boundary), not a
-//! snapshot at the boundary.
+//! most `B_test` per block, within [`BLOB_TEST_WEIGHT_BUDGET`] (plus one test, at most
+//! [`max_blob_test_weight`]) and within what remains of the block's shared PoC-2 budget; the
+//! rest wait for the next block. The Poisson bounds are charged per tail term summed, at most
+//! [`poisson::MAX_TAIL_TERMS`] per bound (not settling counts as failing). A blob that passes is
+//! queued, and its segments change status at most [`PROMOTION_SEGMENTS_PER_BLOCK`] per block
+//! (within the same budget), through a cursor. A test that finds its blob's promotion still in
+//! progress requeues the blob for the next era boundary, so tickets counted meanwhile are tested.
+//! The minimum segment count comes from the histogram, or, once that is at its cap, from every
+//! segment's counter (one read per segment). Once a blob is `Recoverable`, or released, its
+//! ticket records are deleted. PoC simplification: a test uses the counts at the time it runs (at
+//! or after the boundary), not a snapshot at the boundary.
 //!
 //! # Tickets proved after the fact
 //!
@@ -146,11 +150,18 @@ const POISSON_BOUNDS_PER_TEST: u64 = 3;
 /// Fractions are `(numerator, denominator)`.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Encode, Decode, TypeInfo)]
 pub struct TicketParams {
-    /// `E_P`: tickets per segment the per-segment bound needs; sets `r_t`
+    /// `E_P`: tickets per segment that `r_t` is calibrated for. `Recoverable` needs a segment's
+    /// tickets to cover [`MIN_SEGMENT_POSITIONS`] = 128 of its 256 positions, which takes 177
+    /// uniformly random tickets on average (sd 8.8, 99th percentile 199, 99.9th 208, simulated),
+    /// so AIP-6's 48 is raised to 200. A confidence bound on distinct positions in place of the
+    /// count would be unsound: farmers choose which tickets to submit, and selective submission
+    /// makes few positions look like many.
     pub expected_tickets_per_segment: u32,
     /// `R_min`: copies per piece; `R̄_P = R_min / 2`
     pub min_replication: (u64, u64),
-    /// `T_blk`: most tickets per block
+    /// `T_blk`: most tickets per block. Stage E1 capacity is `T_blk · 14,400 / (2 E_P)` segments a
+    /// day: at 32 and `E_P` = 200 about 1,152 (0.136 TiB), above today's write quota (0.06 to
+    /// 0.13 TiB a day); AIP-6's 16 would give 576 (0.068 TiB).
     pub max_tickets_per_block: u32,
     /// `W_t`: eras within which a ticket must be included after its slot
     pub window_eras: u32,
@@ -169,17 +180,18 @@ pub struct TicketParams {
     /// Floor of `r_t` as a multiple of the voting solution range. AIP-6: 1. Dev chains raise it
     /// so that a single farmer's tickets arrive quickly.
     pub min_range_multiplier: u64,
-    /// Cap of the per-blob histogram of segment ticket counts. AIP-6 Section 5.7 says `2 E_P`;
-    /// see the module documentation for why 256.
+    /// Cap of the per-blob histogram of segment ticket counts. AIP-6 Section 5.7 says `2 E_P`
+    /// (400); see the module documentation for why 256.
     pub segment_count_cap: u32,
 }
 
 impl TicketParams {
-    /// AIP-6 Section 8
+    /// AIP-6 Section 8: `E_P` = 200 and `T_blk` = 32 (raised from 48 and 16 for the
+    /// distinct-position rule); see the fields
     pub const AIP6: Self = Self {
-        expected_tickets_per_segment: 48,
+        expected_tickets_per_segment: 200,
         min_replication: (2, 1),
-        max_tickets_per_block: 16,
+        max_tickets_per_block: 32,
         window_eras: 4,
         min_segment_tickets: 4,
         plotted_ratio: (1, 2),
@@ -243,8 +255,8 @@ pub const TICKET_PRIORITY: TransactionPriority = 0;
 
 /// Blocks a ticket stays in the transaction pool at most (less if its `W_t` window ends sooner):
 /// 64 blocks, about 6.4 minutes at 6-second blocks, and about three eras of the dev chain's
-/// 20-block eras. At `T_blk` = 16 a block that drains a backlog of 1,024 tickets; one not included
-/// by then is beyond what the chain takes and is dropped (farmers do not resubmit). Well within
+/// 20-block eras. At `T_blk` = 32 that drains a backlog of 2,048 tickets; one not included by
+/// then is beyond what the chain takes and is dropped (farmers do not resubmit). Well within
 /// `W_t` = 4 eras (8,064 blocks; 80 on dev chains), so a ticket entering the pool anywhere in its
 /// window but its last 64 blocks keeps the full 64 blocks to be included, and one in those last
 /// blocks keeps the rest of its window. Before: up to the whole window, about 8,000 blocks.
@@ -256,7 +268,7 @@ pub const TICKET_POOL_LONGEVITY: TransactionLongevity = 64;
 /// `k = blake3(identifier) mod TICKET_POOL_QUOTA` ([`ticket_quota_tag`]). The pool keeps at most one
 /// transaction per tag (a second one needs a higher priority to replace the first, and tickets all
 /// have [`TICKET_PRIORITY`]), so one key holds at most `TICKET_POOL_QUOTA` = 64 tickets in a pool,
-/// four blocks' worth of `T_blk`, until they are included or reach [`TICKET_POOL_LONGEVITY`]. Many
+/// two blocks' worth of `T_blk`, until they are included or reach [`TICKET_POOL_LONGEVITY`]. Many
 /// keys do not get around it cheaply: each ticket is a solution from a sector of that key with a
 /// data-slot hit, so more keys mean more plotted sectors, and their tickets are genuine evidence.
 ///
@@ -1142,7 +1154,7 @@ impl<T: Config> Pallet<T> {
     /// The rules of AIP-6 Section 5.4.3 for one blob. A blob that passes is queued for promotion,
     /// applied a few segments per block ([`Self::process_promotions`]). A `Live` blob whose
     /// version `v_b` is not active yet is not tested but requeued for the next era: `Σ q_t` starts
-    /// at activation. Returns the weight, at most [`max_blob_test_weight`] for the blob's segment
+    /// at activation. So is a blob whose `Plotted` promotion is still in progress. Returns the weight, at most [`max_blob_test_weight`] for the blob's segment
     /// count.
     pub fn test_blob(blob_id: BlobId) -> Weight {
         let db = T::DbWeight::get();
@@ -1159,6 +1171,15 @@ impl<T: Config> Pallet<T> {
         // segment's counter read, the activation rate looked up, a promotion queued), with the
         // Poisson bounds' tail terms charged on top
         let mut weight = T::WeightInfo::test_blob(blob.segments);
+        if state.promotion.is_some() && !state.recoverable {
+            // A `Plotted` promotion in progress: this test, queued by tickets counted after the
+            // passing one, cannot run now. Requeued for the next boundary; otherwise the blob
+            // would not be tested again until more tickets arrive (review finding).
+            Self::queue_blob_test(blob_id, &mut state);
+            BlobTickets::<T>::insert(blob_id, state);
+            // The queue: its bounds and entry
+            return weight.saturating_add(db.reads_writes(1, 2));
+        }
         let (Some(live_version), false, None) =
             (state.live_version, state.recoverable, state.promotion)
         else {

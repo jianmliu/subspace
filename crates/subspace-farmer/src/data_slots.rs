@@ -83,8 +83,8 @@ use tracing::{debug, info, warn};
 pub const DATA_SLOTS_REFRESH_INTERVAL: Duration = Duration::from_secs(6);
 
 /// PoC-2 storage tickets: default of [`DataSlots::max_tickets_per_slot`]. A ticket costs about as
-/// much to prove as a solution (one proof-of-space table), and the runtime takes at most 16 per
-/// block from all farmers.
+/// much to prove as a solution (one proof-of-space table), and the runtime takes at most `T_blk`
+/// (32) per block from all farmers.
 pub const DEFAULT_MAX_TICKETS_PER_SLOT: usize = 4;
 
 /// Path of the piece at `position` of data segment `segment` under `dir`:
