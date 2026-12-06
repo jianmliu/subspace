@@ -31,4 +31,11 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           # TODO: Remove once litep2p moves to hickory-proto 0.26; no patched hickory 0.25.x exists and only litep2p still pulls hickory 0.25.x.
           #   RUSTSEC-2026-0119: DNS message-encoding CPU exhaustion. RUSTSEC-2026-0118: NSEC3 loop, only reachable with hickory dnssec features we do not enable.
-          ignore: RUSTSEC-2026-0119, RUSTSEC-2026-0118
+          # The following have fixes only in new major versions of crates pulled in by polkadot-sdk, frontier,
+          # libp2p or smoldot; patch-level fixes (wasmtime 36.0.24, snow 0.9.7/0.10.2, curve25519-dalek 5.1.0)
+          # are applied in Cargo.lock. Remove each once its dependents move:
+          #   RUSTSEC-2026-0387: crypto-bigint 0.5 timing variability, via k256/p256/elliptic-curve 0.13 (frame-support, ethereum); fixed in 0.7.
+          #   RUSTSEC-2026-0620: curve25519-dalek 4.x AVX-512 backend arithmetic bug (an opt-in backend); 4.x via async-nats and the domain runtimes; fixed in 5.1.
+          #   RUSTSEC-2026-0344: ruzstd 0.8 decompression bomb, via smoldot; fixed in 0.9.
+          #   RUSTSEC-2026-0403: zstd-safe 6 legacy-format streaming decompression, via zstd 0.12 in sc-executor and sp-maybe-compressed-blob; fixed in 7.4.
+          ignore: RUSTSEC-2026-0119, RUSTSEC-2026-0118, RUSTSEC-2026-0387, RUSTSEC-2026-0620, RUSTSEC-2026-0344, RUSTSEC-2026-0403
