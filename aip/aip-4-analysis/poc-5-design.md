@@ -4,7 +4,7 @@
 |---|---|
 | **Covers** | [AIP-4](../aip-4-data-domain-draft.md): object registry and CRUD, replica assignment and caps, leases, retrieval challenges, publish challenges, repair and exit |
 | **Plan** | [implementation plan](../implementation-plan.md), PoC-5: "a standalone pallet first, without the domains framework", level L1, 6–8 person-weeks |
-| **Status** | Design, 2026-12-05. Steps 1–3 built: cryptography, control plane, challenges on chain (Section 10a) |
+| **Status** | Design, 2026-12-05. Steps 1–4 built: cryptography, control plane, challenges on chain, operator and client software (Section 10a) |
 | **Code base** | this repository at `b5d40918c` |
 
 This document turns AIP-4 into a code-level plan for PoC-5. It fixes what the PoC answers and leaves out, the crates and their interfaces, the on-chain state machine, the operator and client software, the measurements, and the tests. It also lists the questions the PoC settles for AIP-4 and for the retrieval challenge scheme `aigg:storage:kzg-we-challenge:v1` (Section 9).
@@ -241,6 +241,15 @@ The cryptography of step 1 is in [`crates/sp-data-domain`](../../crates/sp-data-
 
 19 tests pass, with real records, openings and witness encryption: ingestion gating `Live`; an audit that fails, then a second failure that drops the replica and a replacement that passes a repair challenge, restoring three replicas and the cap; D1 and D2 upheld against faulty challengers and D2 `Passed` for a well-formed one; malformed, abandoned, void and self-challenges; publish challenges answered and timed out; and an exit with migration. Native costs in the pallet: D1 1.2 ms, D2 1.6 ms per constraint, a publish answer of a 1 MiB record 12.6 ms. Simplifications: audits are not yet assigned by the beacon (an auditor chooses within the quota) and skipped audits are not penalized; audits and repairs pay no `C_ans`; slashed funds stay in the pallet account. Wasm weights come with the test-runtime wiring (step 5).
 
+**Step 4, operator and client software** ([`crates/data-domain-operator`](../../crates/data-domain-operator), [`crates/data-domain-client`](../../crates/data-domain-client); results in [`poc5_step4/`](./poc5_step4/)).
+- **Client:** a `Chain` trait (submit a call and get its events, follow events, read pallet state and block-body data), with `MockChain`, the pallet in a real `construct_runtime!` runtime with signed dispatch, and `frame.rs` conversions that step 5 reuses against the test runtime. `subspace-record-v1` chunking and commitments, equal to the archiver's. A writer (create, update, upload with signed off-chain receipts, ingestion challenges, release), a reader (verified reads, publish challenges, reading a published record from the block), and a challenger with fault modes.
+- **Operator:** ingestion with commitment checks and on-chain receipts, answers to retrieval and publish challenges with D1 and D2 against wrong challenges, repair from surviving replicas (opening publish challenges when they refuse), repair challenges, audit duty, lease claims, and exit. Fault modes: refusing, corrupting, ignoring challenges and publish challenges, skipping audits, deleting data. Stores in memory and on disk. Transport: in process, by the endpoint each operator registers.
+- **Seven end-to-end scenarios pass** with real cryptography on 1 MiB records: ingestion to `Live` (tampered and unassigned uploads rejected); an operator that deleted its data fails audits in two eras, is slashed and dropped, and a spare repairs through publish challenges and passes a repair challenge (three replicas again after 147 blocks); publish challenges answered on chain and a slash on timeout; a corrupted read rejected; operator exit with migration; D1 and D2 upheld against faulty challengers; a Mutable update and release with refund.
+- **A pallet bug found and fixed:** a replica dropped for failing could be drawn as its own replacement. `assign_replacement` now excludes it and requires independence from it; regression test `dropped_replica_is_not_its_own_replacement`.
+- **Measurements** (4 shared cores): an operator answers a retrieval challenge in 313 ms on one core (301 ms decapsulation); a client commits 3.2 records/s per core (315 ms per record); encapsulation 14 ms per challenge; a publish answer about 0.32 s.
+- **Finding: ingestion and verified reads are CPU-bound.** Recomputing each record's commitment costs about 330 core-seconds per GiB for every party that checks, against 8.6 s to move 1 GiB at 1 Gbit/s, so Section 7's "time to `Live` bound by bandwidth" does not hold. A cheaper check: send each record with an opening at a Fiat–Shamir point (about 10 ms to verify), which moves the MSM to the sender. To evaluate for AIP-4.
+- **Deviations and not done:** `MockChain` models no fees, weights, signatures, block length or pool; audit duty is chosen by the operator software, not the runtime; no operator-state persistence, late or colluding fault modes, writer retries, or 1 GiB and repair-throughput measurements. Step 5: the test runtime, `Chain` on the farmerless dev node, Wasm weights, the block length of a publish answer, and those measurements.
+
 ## 10. Work breakdown
 
 | Step | Content | Effort (person-weeks) |
@@ -282,4 +291,5 @@ Steps 1 and 2 touch no existing crate. Step 5 adds one pallet to `subspace-test-
   - 公布挑战改用 Fiat–Shamir 取点：数据已由承诺确定，从提交的数据派生评估点，一笔交易完成，不用把 1 MiB 暂存到下一个区块。这是对 AIP-4 的修改建议。
 - **测量**：封装、解封、域外打开、D1/D2、公布应答的原生和 Wasm 成本；各调用在 1,000 个运营者、百万对象规模下的权重；每对象状态；1 GiB 对象到 Live 的时间；修复吞吐。
 - **测试**：L0 覆盖所有状态转换、上限、独立性、租约、退出和挑战密码学的负面用例；L1 覆盖正常路径、丢数据、拒绝读取、恶意挑战者、放弃挑战、可变对象更新、按高度释放、运营者退出、罚没打破上限、自我挑战。
+- **第 4 步结果**：运营者和客户端软件已实现（`data-domain-operator`、`data-domain-client`），用真实密码学和 1 MiB 记录在进程内对接链上 pallet，7 个端到端场景全部通过：摄入到 Live、删数据的运营者两个 era 审计失败被罚没并由备用运营者修复、公布挑战应答与超时罚没、读取时拒绝被篡改的记录、运营者退出与迁移、对恶意挑战者 D1/D2 成立、可变对象更新与释放退款。发现并修复一个 pallet 缺陷：被剔除的副本可能被重新选为自己的替补。实测：运营者应答一次检索挑战 313 ms（单核），客户端每核每秒 3.2 条记录。重要发现：摄入和带校验的读取受 CPU 限制而非带宽——每方每 GiB 重算承诺约 330 核秒，传输 1 GiB 只要 8.6 秒；可改为发送方附带 Fiat–Shamir 点的打开证明（校验约 10 ms），待评估是否写入 AIP-4。
 - **工作量**：约 7–7.5 人周，在计划的 6–8 人周之内。

@@ -426,6 +426,14 @@ async fn churn(args: Args, segments: Vec<SegmentData>, mut out: Out) {
 
     let r_c = 4;
     let mut rng = StdRng::seed_from_u64(args.seed + 11);
+    for n in &net.nodes {
+        n.set_request_log(true);
+    }
+    // Per refresh: node, start and end (s after the start of churn), topics added (`None`:
+    // skipped, the node's previous refresh was still running).
+    type RefreshLog = Vec<(usize, f64, f64, Option<usize>)>;
+    let refresh_log: Arc<parking_lot::Mutex<RefreshLog>> = Arc::default();
+    let mut joined_at: BTreeMap<usize, f64> = BTreeMap::new();
     let start = Instant::now();
     let end = start + Duration::from_secs(args.churn_secs);
     let mut next_churn = start + Duration::from_secs(args.churn_interval);
@@ -435,7 +443,7 @@ async fn churn(args: Args, segments: Vec<SegmentData>, mut out: Out) {
         "t_s,live_nodes,rows_below_rc,rows_zero,min_holders,mean_holders,rows_true_closest_complete\n",
     );
     let mut sampling_csv = String::from(
-        "round,t_s,node,left_during,available,samples_ok,custody_held,samples_ms,elapsed_ms,requests,failed_requests,timeouts,retries,relookups,custody_missing,custody_pulled\n",
+        "round,t_s,node,left_during,available,samples_ok,custody_held,samples_ms,elapsed_ms,requests,failed_requests,timeouts,retries,relookups,custody_missing,custody_pulled,max_lookup_wait_ms\n",
     );
     // Open dips below r_c live holders, per row: start time and minimum holders.
     let mut dips: BTreeMap<u8, (f64, usize)> = BTreeMap::new();
@@ -466,11 +474,17 @@ async fn churn(args: Args, segments: Vec<SegmentData>, mut out: Out) {
                 left += 1;
             }
             let i = join_node(&mut net, config(&cpu), &mut rng).await;
+            net.nodes[i].set_request_log(true);
+            joined_at.insert(i, t);
             joined += 1;
             let das = Arc::clone(&net.nodes[i]);
+            let log = Arc::clone(&refresh_log);
             tasks.push(tokio::spawn(async move {
                 das.custody.assign(params).await;
-                das.custody.refresh_from_lookups(4).await;
+                let r0 = (Instant::now() - start).as_secs_f64();
+                let added = das.custody.refresh_from_lookups(4).await;
+                log.lock()
+                    .push((i, r0, (Instant::now() - start).as_secs_f64(), added));
                 das.ensure_custody(d, Instant::now() + Duration::from_secs(60))
                     .await;
             }));
@@ -479,9 +493,13 @@ async fn churn(args: Args, segments: Vec<SegmentData>, mut out: Out) {
             next_refresh += Duration::from_secs(args.refresh_secs);
             for i in net.live() {
                 let das = Arc::clone(&net.nodes[i]);
+                let log = Arc::clone(&refresh_log);
                 tasks.push(tokio::spawn(async move {
                     das.custody.assign(params).await;
-                    das.custody.refresh_from_lookups(4).await;
+                    let r0 = (Instant::now() - start).as_secs_f64();
+                    let added = das.custody.refresh_from_lookups(4).await;
+                    log.lock()
+                        .push((i, r0, (Instant::now() - start).as_secs_f64(), added));
                     das.ensure_custody(d, Instant::now() + Duration::from_secs(60))
                         .await;
                 }));
@@ -585,7 +603,7 @@ async fn churn(args: Args, segments: Vec<SegmentData>, mut out: Out) {
     for (i, r, t, round) in &reports {
         let _ = writeln!(
             sampling_csv,
-            "{round},{t:.1},{i},{},{},{},{},{:.1},{:.1},{},{},{},{},{},{},{}",
+            "{round},{t:.1},{i},{},{},{},{},{:.1},{:.1},{},{},{},{},{},{},{},{:.0}",
             left_during(i, *t, r),
             r.available(),
             r.samples_ok,
@@ -598,13 +616,30 @@ async fn churn(args: Args, segments: Vec<SegmentData>, mut out: Out) {
             r.retries,
             r.relookups,
             r.custody_missing,
-            r.custody_pulled
+            r.custody_pulled,
+            r.max_lookup_wait.as_secs_f64() * 1e3
         );
     }
     let mut episodes_csv = String::from("row,start_s,end_s,duration_s,min_holders\n");
     for (r, s, e, m) in &episodes {
         let _ = writeln!(episodes_csv, "{r},{s:.1},{e:.1},{:.1},{m}", e - s);
     }
+    let records = take_request_logs(&net.nodes);
+    out.file(
+        "churn-requests-failed.csv",
+        &request_csv(&records, &net.nodes, start, &left_at, &joined_at, true),
+    );
+    let mut refresh_csv = String::from("node,start_s,end_s,duration_s,skipped,topics_added\n");
+    for (i, a, b, added) in refresh_log.lock().iter() {
+        let _ = writeln!(
+            refresh_csv,
+            "{i},{a:.1},{b:.1},{:.1},{},{}",
+            b - a,
+            added.is_none(),
+            added.unwrap_or(0)
+        );
+    }
+    out.file("churn-refreshes.csv", &refresh_csv);
     out.file("churn-timeline.csv", &timeline);
     out.file("churn-sampling.csv", &sampling_csv);
     out.file("churn-episodes.csv", &episodes_csv);
@@ -658,6 +693,20 @@ async fn churn(args: Args, segments: Vec<SegmentData>, mut out: Out) {
             summarize(rs)
         ));
     }
+    out.line("\n### Sample requests by outcome (target departed: it left before the request)\n");
+    out.line(&request_summary(&records, &net.nodes, start, &left_at));
+    let refreshes = refresh_log.lock();
+    let run: Vec<f64> = refreshes
+        .iter()
+        .filter(|r| r.3.is_some())
+        .map(|(_, a, b, _)| b - a)
+        .collect();
+    let ran = run.len();
+    let (_, r50, _, r90, rmax) = stats(run);
+    out.line(&format!(
+        "- custody refreshes (256 lookups each, 4 at a time): {ran} run, {} skipped (the node's previous refresh still running); duration median {r50:.1} / p90 {r90:.1} / max {rmax:.1} s",
+        refreshes.len() - ran
+    ));
     let summary = std::mem::take(&mut out.summary);
     out.file("summary.md", &summary);
 }

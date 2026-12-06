@@ -468,3 +468,135 @@ pub fn seed_direct(net: &Net, d: DataIndex, seg: &SegmentData, rows: &[RowIndex]
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Request diagnostics.
+
+/// Collect the sample requests recorded by `nodes` ([`DasNode::set_request_log`]), with the
+/// index of the node that sent each.
+pub fn take_request_logs(nodes: &[Arc<DasNode>]) -> Vec<(usize, sc_das::sampler::RequestRecord)> {
+    nodes
+        .iter()
+        .enumerate()
+        .flat_map(|(i, n)| n.take_request_log().into_iter().map(move |r| (i, r)))
+        .collect()
+}
+
+/// One CSV line per recorded sample request. Times are seconds after `origin`; a target is
+/// `departed` if it left (`left_at`, seconds after `origin`) before the request was sent;
+/// `joined_at` gives the sender's age.
+pub fn request_csv(
+    records: &[(usize, sc_das::sampler::RequestRecord)],
+    nodes: &[Arc<DasNode>],
+    origin: Instant,
+    left_at: &std::collections::BTreeMap<usize, f64>,
+    joined_at: &std::collections::BTreeMap<usize, f64>,
+    failed_only: bool,
+) -> String {
+    use sc_das::sampler::RequestOutcome;
+    use std::fmt::Write as _;
+    let index: HashMap<PeerId, usize> =
+        nodes.iter().enumerate().map(|(i, n)| (n.id(), i)).collect();
+    let secs = |t: Instant| {
+        if t >= origin {
+            (t - origin).as_secs_f64()
+        } else {
+            -(origin - t).as_secs_f64()
+        }
+    };
+    let mut csv = String::from(
+        "node,node_joined_s,sampling_start_s,sent_s,row,round,attempt,custodian,target,target_state,target_left_s,in_routing_table,had_addresses,lookups_in_flight,permit_wait_ms,elapsed_ms,timeout_ms,outcome\n",
+    );
+    for (i, r) in records {
+        if failed_only && r.outcome == RequestOutcome::Answered {
+            continue;
+        }
+        let sent = secs(r.sent);
+        let target = index.get(&r.peer).copied();
+        let left = target.and_then(|t| left_at.get(&t).copied());
+        let state = match (target, left) {
+            (None, _) => "unknown",
+            (Some(_), Some(l)) if l <= sent => "departed",
+            _ => "alive",
+        };
+        let outcome = match &r.outcome {
+            RequestOutcome::Answered => "Answered".to_string(),
+            RequestOutcome::Incomplete => "Incomplete".to_string(),
+            RequestOutcome::PermitTimeout => "PermitTimeout".to_string(),
+            RequestOutcome::Timeout => "Timeout".to_string(),
+            RequestOutcome::Error(e) => e.clone(),
+        };
+        let _ = writeln!(
+            csv,
+            "{i},{},{:.1},{sent:.2},{},{},{},{},{},{state},{},{},{},{},{:.1},{:.1},{:.0},{outcome}",
+            joined_at
+                .get(i)
+                .map_or(String::new(), |j| format!("{j:.1}")),
+            secs(r.sampling_start),
+            r.row.0,
+            r.round,
+            r.attempt,
+            r.custodian,
+            target.map_or(String::from("?"), |t| t.to_string()),
+            left.map_or(String::new(), |l| format!("{l:.1}")),
+            r.in_routing_table
+                .map_or("n/a".to_string(), |b| b.to_string()),
+            r.had_addresses,
+            r.lookups_in_flight,
+            r.permit_wait.as_secs_f64() * 1e3,
+            r.elapsed.as_secs_f64() * 1e3,
+            r.timeout.as_secs_f64() * 1e3,
+        );
+    }
+    csv
+}
+
+/// Counts of request outcomes by target state and routing-table presence.
+pub fn request_summary(
+    records: &[(usize, sc_das::sampler::RequestRecord)],
+    nodes: &[Arc<DasNode>],
+    origin: Instant,
+    left_at: &std::collections::BTreeMap<usize, f64>,
+) -> String {
+    use sc_das::sampler::RequestOutcome;
+    use std::collections::BTreeMap;
+    let index: HashMap<PeerId, usize> =
+        nodes.iter().enumerate().map(|(i, n)| (n.id(), i)).collect();
+    // (outcome, target state, in routing table, addresses passed) -> (requests, time, permit wait)
+    type Key<'a> = (String, &'a str, String, bool);
+    let mut counts: BTreeMap<Key, (usize, f64, f64)> = BTreeMap::new();
+    for (_, r) in records {
+        let sent = r.sent.saturating_duration_since(origin).as_secs_f64();
+        let departed = index
+            .get(&r.peer)
+            .and_then(|t| left_at.get(t))
+            .is_some_and(|&l| l <= sent);
+        let outcome = match &r.outcome {
+            RequestOutcome::Error(e) => e.clone(),
+            o => format!("{o:?}"),
+        };
+        let e = counts
+            .entry((
+                outcome,
+                if departed { "departed" } else { "alive" },
+                r.in_routing_table
+                    .map_or("n/a".to_string(), |b| b.to_string()),
+                r.had_addresses,
+            ))
+            .or_default();
+        e.0 += 1;
+        e.1 += r.elapsed.as_secs_f64();
+        e.2 += r.permit_wait.as_secs_f64();
+    }
+    let mut s = String::from(
+        "| outcome | target | in routing table (failed requests) | lookup addresses passed | requests | mean time (s) | mean permit wait (s) |\n|---|---|---|---|---|---|---|\n",
+    );
+    for ((o, t, rt, ha), (n, el, pw)) in counts {
+        s.push_str(&format!(
+            "| {o} | {t} | {rt} | {ha} | {n} | {:.2} | {:.2} |\n",
+            el / n as f64,
+            pw / n as f64
+        ));
+    }
+    s
+}

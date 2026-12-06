@@ -1,0 +1,23 @@
+# 2026-12-06T09:46:31Z, 4 cores, Intel(R) Xeon(R) Processor @ 2.30GHz; CPU shared with another agent's builds and tests
+## all cores: RECORDS=16 CHALLENGES=10 (load average before: 10.16 7.87 5.24)
+records 16 (15.5 MiB payload), threads 4, cores 4
+commitments, 1 thread: 5519 ms total, 345.0 ms/record, 2.90 records/s
+commitments, 4 threads: 3805 ms total, 4.21 records/s, 4.1 MiB/s
+upload to 3 operators (one thread each; each verifies every record): 12257 ms, 1.31 records/s per replica, 48 signed receipts
+operator verification per record: 704.8 ms mean
+create to Live: 13376 ms wall, 5 blocks (receipts and 3 ingestion challenges)
+operator per challenge (ℓ = 1, 16 answers: 3 ingestion, then audits and permissionless): mean 317 ms, median 314 ms, min 303, max 346; of which decapsulation (opening + pairing) 304 ms mean
+challenger encapsulation per challenge (record load, inverse FFT, f(α), encapsulation): 13.6 ms mean
+operator per publish answer (inverse FFT, Fiat–Shamir point, f(z), opening): 326 ms mean over 3
+
+## one core (taskset -c 3): RECORDS=8 CHALLENGES=12 (load average before: 10.83 8.27 5.45)
+records 8 (7.8 MiB payload), threads 4, cores 1
+commitments, 1 thread: 2521 ms total, 315.1 ms/record, 3.17 records/s
+commitments, 4 threads: 2557 ms total, 3.13 records/s, 3.0 MiB/s
+upload to 3 operators (one thread each; each verifies every record): 7526 ms, 1.06 records/s per replica, 24 signed receipts
+operator verification per record: 938.2 ms mean
+create to Live: 8488 ms wall, 5 blocks (receipts and 3 ingestion challenges)
+operator per challenge (ℓ = 1, 18 answers: 3 ingestion, then audits and permissionless): mean 313 ms, median 308 ms, min 304, max 351; of which decapsulation (opening + pairing) 301 ms mean
+challenger encapsulation per challenge (record load, inverse FFT, f(α), encapsulation): 14.2 ms mean
+operator per publish answer (inverse FFT, Fiat–Shamir point, f(z), opening): 317 ms mean over 3
+(load average after: 11.18 8.52 5.60)

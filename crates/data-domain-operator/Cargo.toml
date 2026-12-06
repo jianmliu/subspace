@@ -1,0 +1,27 @@
+[package]
+name = "data-domain-operator"
+version = "0.1.0"
+authors = ["Jianming Liu"]
+edition.workspace = true
+license = "0BSD"
+description = "PoC-5 for AIP-4: Data Domain storage operator (ingestion, record store, receipts, challenges, publish challenges, repair, audits, exit)"
+publish = false
+include = [
+    "/src",
+    "/Cargo.toml",
+]
+
+[dependencies]
+blake3 = { workspace = true, features = ["std"] }
+data-domain-client = { path = "../data-domain-client" }
+kzg = { workspace = true, features = ["std"] }
+parking_lot.workspace = true
+sp-core = { workspace = true, features = ["std"] }
+sp-data-domain = { path = "../sp-data-domain" }
+
+[dev-dependencies]
+data-domain-client = { path = "../data-domain-client", features = ["mock-chain"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -5,15 +5,16 @@ use crate::segments::EraParams;
 use futures::StreamExt;
 use parking_lot::{Mutex, RwLock};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use subspace_das::custody::{custody_key, segment_row_key};
 use subspace_das::{DataIndex, ROWS, RowIndex};
 use subspace_networking::Node;
-use subspace_networking::libp2p::PeerId;
 use subspace_networking::libp2p::kad::{KBucketDistance, KBucketKey};
+use subspace_networking::libp2p::{Multiaddr, PeerId};
 use subspace_networking::protocols::request_response::handlers::das::das_custody_multihash;
+use tokio::sync::Semaphore;
 use tracing::debug;
 
 /// A custody key (`subspace-das`'s `custody_key`).
@@ -50,6 +51,31 @@ pub fn closest(
     peers.into_iter().take(r_c).map(|(_, p)| p).collect()
 }
 
+/// Counts a task in progress while it lives.
+struct InFlight<'a>(&'a AtomicUsize);
+
+impl<'a> InFlight<'a> {
+    fn new(counter: &'a AtomicUsize) -> Self {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Self(counter)
+    }
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Clears a flag when dropped.
+struct ClearOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for ClearOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// The previous era during the handover overlap after an era change.
 #[derive(Debug, Clone)]
 struct PreviousEra {
@@ -74,11 +100,25 @@ pub struct CustodyManager {
     previous: RwLock<Option<PreviousEra>>,
     overlap: RwLock<Duration>,
     metrics: Arc<NodeMetrics>,
+    lookups_in_flight: AtomicUsize,
+    /// Bounds the bulk lookups of a node (all topics at an era change, refreshes), whatever the
+    /// number of callers, so that they never hold more than this many of the node's outgoing
+    /// request permits: the rest stay free for sample requests.
+    background: Semaphore,
+    refreshing: AtomicBool,
+    /// Addresses of peers learned by lookups, latest first-hand
+    addresses: Mutex<HashMap<PeerId, Vec<Multiaddr>>>,
 }
 
 impl CustodyManager {
-    /// A manager with `r_c` custodians per topic.
-    pub fn new(r_c: usize, mode: LookupMode, metrics: Arc<NodeMetrics>) -> Self {
+    /// A manager with `r_c` custodians per topic, and at most `background_lookups` bulk lookups
+    /// at a time ([`CustodyManager::lookup_all`], [`CustodyManager::refresh_from_lookups`]).
+    pub fn new(
+        r_c: usize,
+        mode: LookupMode,
+        metrics: Arc<NodeMetrics>,
+        background_lookups: usize,
+    ) -> Self {
         Self {
             node: OnceLock::new(),
             r_c,
@@ -90,6 +130,10 @@ impl CustodyManager {
             previous: RwLock::default(),
             overlap: RwLock::new(Duration::from_secs(60)),
             metrics,
+            lookups_in_flight: AtomicUsize::new(0),
+            background: Semaphore::new(background_lookups.max(1)),
+            refreshing: AtomicBool::new(false),
+            addresses: Mutex::default(),
         }
     }
 
@@ -264,25 +308,46 @@ impl CustodyManager {
     /// that left (Kademlia removes them only after failed dials), while a lookup returns only
     /// peers that answered, so after departures a node learns from lookups that it moved into
     /// the `r_c` closest. Returns the topics added.
-    pub async fn refresh_from_lookups(&self, parallel: usize) -> usize {
+    ///
+    /// A node runs one refresh at a time: a call while another is in progress returns `None`
+    /// at once. (Overlapping refreshes, started on a timer while earlier ones were still slow,
+    /// held all of a node's request permits and starved its sample requests: PoC-4 step 3b.)
+    pub async fn refresh_from_lookups(&self, parallel: usize) -> Option<usize> {
+        if self.refreshing.swap(true, Ordering::AcqRel) {
+            self.metrics
+                .refreshes_skipped
+                .fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        let _refreshing = ClearOnDrop(&self.refreshing);
         let p = self.params();
         let keys: Vec<CustodyKey> = (0..p.strata)
             .flat_map(|t| (0..ROWS).map(move |r| custody_key(RowIndex(r as u8), t, p.era)))
             .collect();
-        for key in &keys {
-            self.forget(key);
-        }
-        self.lookup_all(parallel).await;
+        // Each fresh result replaces the cached one as it arrives; the cache is never emptied
+        // first, so samplers and pulls keep using the previous lookups meanwhile instead of
+        // waiting for lookups of their own (PoC-4 step 3b).
+        let found: Vec<(CustodyKey, Arc<Vec<PeerId>>)> = futures::stream::iter(keys)
+            .map(|key| async move {
+                let _permit = self.background.acquire().await.expect("never closed");
+                let (found, cache) = self.lookup(key).await;
+                if cache {
+                    self.lookups.lock().insert(key, Arc::clone(&found));
+                }
+                (key, found)
+            })
+            .buffer_unordered(parallel.max(1))
+            .collect()
+            .await;
         let me = self.node().id();
-        let lookups = self.lookups.lock().clone();
         let mut topics = self.my_topics.write();
         let mut added = 0;
-        for key in keys {
-            if lookups.get(&key).is_some_and(|found| found.contains(&me)) && topics.insert(key) {
+        for (key, found) in found {
+            if found.contains(&me) && topics.insert(key) {
                 added += 1;
             }
         }
-        added
+        Some(added)
     }
 
     /// Whether this node custodies a row of a segment this era.
@@ -301,6 +366,16 @@ impl CustodyManager {
         if let Some(found) = self.lookups.lock().get(&key) {
             return Arc::clone(found);
         }
+        let (found, cache) = self.lookup(key).await;
+        if cache {
+            self.lookups.lock().insert(key, Arc::clone(&found));
+        }
+        found
+    }
+
+    /// Look up the custodians of a topic, closest first, without the cache; returns them and
+    /// whether the result may be cached.
+    async fn lookup(&self, key: CustodyKey) -> (Arc<Vec<PeerId>>, bool) {
         let start = Instant::now();
         let mode = self.mode.read().clone();
         let node = self.node();
@@ -310,12 +385,28 @@ impl CustodyManager {
         let found = match mode {
             LookupMode::KnownPeers(peers) => closest(&key, peers.iter().copied(), self.r_c),
             LookupMode::Dht => {
+                let _in_flight = InFlight::new(&self.lookups_in_flight);
                 let mut peers = vec![node.id()];
-                match node.get_closest_peers(das_custody_multihash(&key)).await {
+                match node
+                    .get_closest_peers_with_addresses(das_custody_multihash(&key))
+                    .await
+                {
                     Ok(stream) => {
                         let collect = stream.collect::<Vec<_>>();
                         match tokio::time::timeout(Duration::from_secs(20), collect).await {
-                            Ok(found) => peers.extend(found),
+                            Ok(found) => {
+                                // Keep the addresses the query learned: a custodian found by
+                                // lookup need not be in this node's routing table, and without
+                                // them it cannot be dialled once the query has ended (PoC-4
+                                // step 3b).
+                                let mut addresses = self.addresses.lock();
+                                for (peer, addrs) in found {
+                                    if !addrs.is_empty() {
+                                        addresses.insert(peer, addrs);
+                                    }
+                                    peers.push(peer);
+                                }
+                            }
                             Err(_) => debug!("custodian lookup timed out"),
                         }
                     }
@@ -332,22 +423,33 @@ impl CustodyManager {
         self.metrics
             .lookup_micros
             .fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
-        let found = Arc::new(found);
-        if cache {
-            self.lookups.lock().insert(key, Arc::clone(&found));
-        }
-        found
+        (Arc::new(found), cache)
+    }
+
+    /// The addresses a lookup returned for `peer` (empty if none did), to dial it with a
+    /// request when it is not in this node's routing table.
+    pub fn addresses(&self, peer: &PeerId) -> Vec<Multiaddr> {
+        self.addresses.lock().get(peer).cloned().unwrap_or_default()
+    }
+
+    /// DHT lookups of this node in progress.
+    pub fn lookups_in_flight(&self) -> usize {
+        self.lookups_in_flight.load(Ordering::Relaxed)
     }
 
     /// Look up the custodians of all `256 · S_e` topics of the era (as a node does once per era,
-    /// AIP-7 Section 5), with `parallel` lookups at a time.
+    /// AIP-7 Section 5), with `parallel` lookups at a time, within the node's budget of bulk
+    /// lookups.
     pub async fn lookup_all(&self, parallel: usize) {
         let p = self.params();
         let keys: Vec<CustodyKey> = (0..p.strata)
             .flat_map(|t| (0..ROWS).map(move |r| custody_key(RowIndex(r as u8), t, p.era)))
             .collect();
         futures::stream::iter(keys)
-            .map(|key| self.custodians(key))
+            .map(|key| async move {
+                let _permit = self.background.acquire().await.expect("never closed");
+                self.custodians(key).await
+            })
             .buffer_unordered(parallel.max(1))
             .collect::<Vec<_>>()
             .await;
