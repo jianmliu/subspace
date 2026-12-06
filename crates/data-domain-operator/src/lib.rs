@@ -6,11 +6,17 @@
 //! - **Ingestion**: `PUT` of a record is accepted only from an object that assigns this operator
 //!   a replica still `Assigned`, and only if the record matches its commitment (from the block
 //!   body, checked against the registry's root); the operator stores it and returns a signed
-//!   receipt. When it holds every record, it submits the on-chain `receipt`.
+//!   receipt. When it holds every record, it submits the on-chain `receipt`. With
+//!   [`VerifyMode::Opening`] (`OperatorConfig::verify`) the record is checked by the
+//!   Fiat–Shamir opening the writer sends with it (about 10 ms) instead of recomputing its
+//!   commitment (about 315 ms), and the opening is stored with the record.
+//! - **Reads** return the record with its stored opening; with [`VerifyMode::Opening`], a record
+//!   held without one (ingested without it) gets one computed once (one MSM) and cached.
 //! - **Retrieval challenges** against its replicas: it opens its record at each `α_j`,
 //!   decapsulates, and answers with the key; it files D1 if a published `β_j` is wrong and D2
 //!   if the key does not match the key hash.
-//! - **Publish challenges**: it publishes the record with its Fiat–Shamir opening.
+//! - **Publish challenges**: it publishes the record with its Fiat–Shamir opening, the stored
+//!   one if it has it (no MSM).
 //! - **Repair**: on `RepairAssigned` to it, it fetches the records from the serving replicas
 //!   (and the replica it replaces), verifies them, and opens a publish challenge against a
 //!   survivor that refuses; then it submits its receipt. As a serving replica, it challenges a
@@ -29,8 +35,11 @@ pub mod store;
 
 use data_domain_client::chain::{Chain, ChainError, account_of, verified_commitments};
 use data_domain_client::challenger::Challenger;
-use data_domain_client::records;
-use data_domain_client::transport::{IngestReceipt, RecordService, Transport, TransportError};
+pub use data_domain_client::records::VerifyMode;
+use data_domain_client::records::{self, CheckedBy, RecordOpening};
+use data_domain_client::transport::{
+    IngestReceipt, RecordService, ServedRecord, Transport, TransportError,
+};
 use data_domain_client::types::*;
 use kzg::{Fr as _, G1 as _};
 use parking_lot::Mutex;
@@ -63,6 +72,9 @@ pub struct OperatorConfig {
     pub profile: IndependenceProfile,
     pub bond: Balance,
     pub price_per_mib_era: Balance,
+    /// How records it receives (ingestion, repair) are checked, and whether reads are served
+    /// with openings computed on demand.
+    pub verify: VerifyMode,
 }
 
 /// Counters and timings.
@@ -71,6 +83,17 @@ pub struct Stats {
     pub records_ingested: u32,
     /// Verification of an ingested record against its commitment.
     pub ingest_verify_times: Vec<Duration>,
+    /// Ingested records accepted by their opening, and by recomputing the commitment.
+    pub ingest_by_opening: u32,
+    pub ingest_by_recompute: u32,
+    /// Records rejected at ingestion (mismatch or bad opening).
+    pub ingest_rejected: u32,
+    /// Openings it computed itself (to serve a read or answer a publish challenge), and their
+    /// times (one MSM each).
+    pub openings_computed: u32,
+    pub opening_compute_times: Vec<Duration>,
+    /// Publish answers made from a stored opening (no MSM).
+    pub publish_answers_from_stored: u32,
     pub receipts: u32,
     /// Answered retrieval challenges: time from reading the record to having the key (load,
     /// inverse FFT, openings, pairings, key), and the opening alone.
@@ -107,6 +130,31 @@ pub struct Service<C: Chain> {
     store: Arc<dyn RecordStore>,
     faults: Arc<Mutex<Faults>>,
     stats: Arc<Mutex<Stats>>,
+    verify: VerifyMode,
+}
+
+impl<C: Chain> Service<C> {
+    /// The opening of a stored record: the stored one, or (with [`VerifyMode::Opening`]) one
+    /// computed from the chain's commitment and cached.
+    fn opening(&self, object: ObjectId, index: u32, data: &[u8]) -> Option<RecordOpening> {
+        if let Some(o) = self.store.get_opening(object, index) {
+            return Some(o);
+        }
+        if self.verify != VerifyMode::Opening {
+            return None;
+        }
+        let obj = self.chain.object(object)?;
+        let coms = verified_commitments(&*self.chain, &obj)?;
+        let start = Instant::now();
+        let o = records::opening_for(&Setup::get(), data, coms.get(index as usize)?).ok()?;
+        {
+            let mut s = self.stats.lock();
+            s.openings_computed += 1;
+            s.opening_compute_times.push(start.elapsed());
+        }
+        let _ = self.store.put_opening(object, index, &o);
+        Some(o)
+    }
 }
 
 impl<C: Chain> RecordService for Service<C> {
@@ -115,6 +163,7 @@ impl<C: Chain> RecordService for Service<C> {
         object: ObjectId,
         index: u32,
         data: Vec<u8>,
+        opening: Option<RecordOpening>,
     ) -> Result<IngestReceipt, TransportError> {
         let me = self
             .chain
@@ -131,19 +180,34 @@ impl<C: Chain> RecordService for Service<C> {
             .ok_or_else(|| TransportError::Refused("commitments unavailable".into()))?;
         let com = coms.get(index as usize).ok_or(TransportError::NotFound)?;
         let start = Instant::now();
-        let ok = records::verify(&Setup::get(), &data, com);
-        self.stats.lock().ingest_verify_times.push(start.elapsed());
-        if !ok {
-            return Err(TransportError::Rejected("does not match commitment".into()));
+        let checked = records::check(&Setup::get(), self.verify, &data, com, opening.as_ref());
+        {
+            let mut s = self.stats.lock();
+            s.ingest_verify_times.push(start.elapsed());
+            match checked {
+                Ok(CheckedBy::Opening) => s.ingest_by_opening += 1,
+                Ok(CheckedBy::Recompute) => s.ingest_by_recompute += 1,
+                Err(_) => s.ingest_rejected += 1,
+            }
+        }
+        if let Err(e) = checked {
+            return Err(TransportError::Rejected(format!(
+                "does not match commitment: {e:?}"
+            )));
         }
         self.store
             .put(object, index, &data)
             .map_err(|e| TransportError::Refused(format!("store: {e}")))?;
+        if let Some(o) = &opening {
+            self.store
+                .put_opening(object, index, o)
+                .map_err(|e| TransportError::Refused(format!("store: {e}")))?;
+        }
         self.stats.lock().records_ingested += 1;
         Ok(IngestReceipt::sign(&self.signer, object, index, *com))
     }
 
-    fn get_record(&self, object: ObjectId, index: u32) -> Result<Vec<u8>, TransportError> {
+    fn get_record(&self, object: ObjectId, index: u32) -> Result<ServedRecord, TransportError> {
         let f = self.faults.lock().clone();
         if f.refuse_reads {
             return Err(TransportError::Refused("withheld".into()));
@@ -152,11 +216,12 @@ impl<C: Chain> RecordService for Service<C> {
             .store
             .get(object, index)
             .ok_or(TransportError::NotFound)?;
+        let opening = self.opening(object, index, &data);
         if f.corrupt_reads && !data.is_empty() {
             let mid = data.len() / 2;
             data[mid] ^= 0x5a;
         }
-        Ok(data)
+        Ok(ServedRecord { data, opening })
     }
 }
 
@@ -242,6 +307,7 @@ impl<C: Chain + 'static> Operator<C> {
             store: store.clone(),
             faults: faults.clone(),
             stats: stats.clone(),
+            verify: config.verify,
         });
         let (_, cursor) = chain.events_since(u64::MAX);
         Self {
@@ -484,13 +550,26 @@ impl<C: Chain + 'static> Operator<C> {
         let Some(coms) = self.coms(object) else {
             return;
         };
-        let Some(scalars) = self.chain.published_record(id) else {
+        let Some(answer) = self.chain.published_answer(id) else {
             return;
         };
-        if let Some(data) = records::payload_from_scalars(&scalars)
-            && records::verify(&Setup::get(), &data, &coms[index as usize])
+        // The publish answer's `(y, π)` is the record's Fiat–Shamir opening.
+        let opening = RecordOpening {
+            y: answer.y,
+            proof: answer.proof,
+        };
+        if let Some(data) = records::payload_from_scalars(&answer.data)
+            && records::check(
+                &Setup::get(),
+                self.config.verify,
+                &data,
+                &coms[index as usize],
+                Some(&opening),
+            )
+            .is_ok()
             && self.store.put(object, index, &data).is_ok()
         {
+            let _ = self.store.put_opening(object, index, &opening);
             self.stats.lock().repair_records_fetched += 1;
         }
     }
@@ -530,10 +609,20 @@ impl<C: Chain + 'static> Operator<C> {
                     let Some(op) = self.chain.operator(src) else {
                         continue;
                     };
-                    if let Ok(data) = self.net.get_record(&op.endpoint, object, i)
-                        && records::verify(&setup, &data, com)
-                        && self.store.put(object, i, &data).is_ok()
+                    if let Ok(served) = self.net.get_record(&op.endpoint, object, i)
+                        && records::check(
+                            &setup,
+                            self.config.verify,
+                            &served.data,
+                            com,
+                            served.opening.as_ref(),
+                        )
+                        .is_ok()
+                        && self.store.put(object, i, &served.data).is_ok()
                     {
+                        if let Some(o) = &served.opening {
+                            let _ = self.store.put_opening(object, i, o);
+                        }
                         self.stats.lock().repair_records_fetched += 1;
                         got = true;
                         break;
@@ -668,22 +757,42 @@ impl<C: Chain + 'static> Operator<C> {
                 continue;
             };
             let start = Instant::now();
-            let Ok(rec) = records::record_with_commitment(&setup, &data, &coms[idx]) else {
-                continue;
+            // The stored opening is the publish answer's `(y, π)`: no inverse FFT, no MSM.
+            let stored = self.store.get_opening(pc.object, pc.record_index);
+            let (scalars, y, proof) = match stored {
+                Some(o) => (records::scalars(&data), o.y, o.proof),
+                None => {
+                    let Ok(rec) = records::record_with_commitment(&setup, &data, &coms[idx]) else {
+                        continue;
+                    };
+                    let (y, proof) = publish::answer(&setup, &rec);
+                    let o = RecordOpening {
+                        y: y.to_bytes(),
+                        proof: proof.to_bytes(),
+                    };
+                    let _ = self.store.put_opening(pc.object, pc.record_index, &o);
+                    (
+                        rec.values.iter().map(|v| v.to_bytes()).collect(),
+                        o.y,
+                        o.proof,
+                    )
+                }
             };
-            let (y, proof) = publish::answer(&setup, &rec);
             let answer = PublishAnswer {
-                data: rec.values.iter().map(|v| v.to_bytes()).collect(),
+                data: scalars,
                 com: coms[idx],
                 path: sp_data_domain::merkle::path(&coms, idx),
-                y: y.to_bytes(),
-                proof: proof.to_bytes(),
+                y,
+                proof,
             };
             let elapsed = start.elapsed();
             if self.submit(Call::PublishAnswer { id, answer }).is_ok() {
                 let mut s = self.stats.lock();
                 s.publish_answers += 1;
                 s.publish_answer_times.push(elapsed);
+                if stored.is_some() {
+                    s.publish_answers_from_stored += 1;
+                }
             }
         }
     }

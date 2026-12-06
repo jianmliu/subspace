@@ -62,7 +62,7 @@ Availability rests on three things:
   | Operation | Effect |
   |---|---|
   | Create | lease, record commitments (KZG, in the Subspace record format), declared value at risk, kind, release condition, refund account; replicas assigned (Section 3) |
-  | Read | served by operators off chain; the registry gives commitments for verification |
+  | Read | served by operators off chain, each record with its opening; readers check it against the registry's commitments as in Section 4 |
   | Update (Mutable) | new version created and replicated; handle repointed; old version released |
   | Delete / release | lease ends; replicas freed; the object stops being challengeable (`Void` in the challenge specification) |
 
@@ -88,7 +88,7 @@ Availability rests on three things:
 ### 4. Ingestion
 
 - **Data path.** Data goes from the writer directly to the assigned operators, off chain. The domain records only commitments.
-- **Receipts.** Each operator checks the data against the record commitments and submits a signed receipt.
+- **Receipts.** Each operator checks the data against the record commitments and submits a signed receipt. The check does not recompute commitments. With each record the writer sends an opening of the record's polynomial at the Fiat–Shamir point of publish answers (Section 5a), `z = HashToFr(tag ‖ com ‖ H(record))`, where `com` is the record's commitment in the registry, never one supplied by the writer. The operator recomputes `z`, evaluates the record at `z` by the barycentric formula, and checks the opening against `com` with two pairings: about 11 ms per 1 MiB record, instead of 0.31 core-seconds to recompute the commitment ([`aip-4-analysis/poc5_fs_ingest`](./aip-4-analysis/poc5_fs_ingest/)). Data that do not match `com` would pass only if `z` were one of at most 2^15 roots of a nonzero polynomial. The operator keeps the 80-byte opening with the record and serves it with every read. The writer pays one more 2^15-point MSM per record (about 0.62 core-seconds per record in total, against 0.31); operators then need about 1.4 cores per Gbit/s of ingestion instead of about 38.
 - **Going live.** The object becomes `Live` when all `r` receipts are in and one retrieval challenge per replica has passed (Section 5).
 - **Deadline.** Missing receipts after a deadline trigger reassignment. Persistent failure cancels the object and refunds the writer, minus costs.
 
@@ -111,7 +111,7 @@ Availability rests on three things:
 A retrieval challenge proves that a replica holds a record, not that it delivers it. Publish challenges guarantee delivery:
 
 - **Opening.** A reader that has been refused a piece of a `Live` object opens a publish challenge naming the replica and the piece, with a deposit `d_pub`.
-- **Answering.** The replica must publish the piece in a Data Domain block within `T_pub`. The runtime checks it against the record commitment without recomputing the commitment, in one transaction: the evaluation point is derived by hashing the commitment and the submitted values (Fiat–Shamir), the replica includes the commitment's opening at that point, and the runtime evaluates the submitted values there by the barycentric formula. The values are fixed by the commitment, so wrong values would pass only if the hashed point were one of at most 2^15 roots of a nonzero polynomial. No state is kept between blocks. Measured: 10.3 ms of native verification and 1 MiB of block space ([`aip-4-analysis/challenge_costs`](./aip-4-analysis/challenge_costs/)).
+- **Answering.** The replica must publish the piece in a Data Domain block within `T_pub`. The runtime checks it against the record commitment without recomputing the commitment, in one transaction: the evaluation point is derived by hashing the commitment and the submitted values (Fiat–Shamir), the replica includes the commitment's opening at that point, and the runtime evaluates the submitted values there by the barycentric formula. The values are fixed by the commitment, so wrong values would pass only if the hashed point were one of at most 2^15 roots of a nonzero polynomial. No state is kept between blocks. Measured: 10.3 ms of native verification and 1 MiB of block space ([`aip-4-analysis/challenge_costs`](./aip-4-analysis/challenge_costs/)). The opening the replica received at ingestion (Section 4) is a valid answer, so publishing costs it block space but no computation.
 - **Outcomes.**
   - If the piece is published in time, the reader's deposit pays for the block space and the reader obtains the piece from the domain. A replica that refuses reads therefore gains nothing and pays for publication.
   - If it is not, the replica's reservation for the object is slashed by `s`, the reader's deposit is returned with a share of the slash, and repair starts, as for a failed retrieval challenge.
@@ -119,7 +119,7 @@ A retrieval challenge proves that a replica holds a record, not that it delivers
 
 ### 6. Repair and exit
 
-- **Repair** starts at the first missing replica. A replacement is assigned as in Section 3, fetches from survivors (using publish challenges under Section 5a against any survivor that refuses to serve), and submits a receipt and a passed challenge.
+- **Repair** starts at the first missing replica. A replacement is assigned as in Section 3, fetches from survivors (records with their openings, checked as in Section 4; using publish challenges under Section 5a against any survivor that refuses to serve), and submits a receipt and a passed challenge.
 - **Repair-time bound.** It is set by the operator's bandwidth for its whole holding, not by one object: an operator holding 100 TiB at 1 Gbit/s needs about 10 days.
 - **Exit.** An operator may exit only after replacements hold all its objects. Its bond stays locked until then, plus a challenge period.
 - **Why independence matters.** With independent failures at 20% a year and one-day repair, three replicas lose an object with probability about 3.6 × 10^-6 over ten years. A 1% yearly chance of correlated loss raises that to 9.5%, whatever `r` (`analysis/data_domain/`). Independence profiles are therefore enforced at assignment, and misdeclared profiles are slashable when proven.
@@ -172,6 +172,7 @@ A retrieval challenge proves that a replica holds a record, not that it delivers
 - **Value beyond stake.** Prevented by per-replica caps (Section 3). The remaining risk is the conversion parameter lagging a fall in the AI3 price, so the margin should cover the price volatility expected between updates.
 - **Correlated loss.** Mitigated by independence profiles. Profiles are self-declared, and only provable misdeclaration is slashable, so a single owner hiding behind several profiles remains a risk.
 - **Withholding while answering challenges.** An operator may answer retrieval challenges but refuse reads. Publish challenges (Section 5a) make that refusal costly: the operator must publish the piece on chain or be slashed. What remains open is latency: how fast an object of many GiB can be read under these mechanisms.
+- **Ingestion and reads without recomputation.** An operator or reader that accepts a record by its opening (Section 4) is fooled with probability at most `q · 2^15 / r` after `q` hash evaluations, about `q · 2^-240`. The point binds the registry's commitment, so a writer cannot choose a commitment after seeing the point; and it binds the whole record, so a sender cannot change values whose effects at `z` cancel. The opening is a deterministic function of the commitment and the data, so it is the same object as a publish answer. An all-zero record commits to the identity point, which the publish check must accept (PoC-5 found and fixed its rejection).
 - **Bribery to delete.** Deleting costs the replicas' reservations if detected. The recovery bounty of the Durable gate analysis (Section 8.6) can make deletion bribes worthless: a paid deleter does better to keep a copy and wait for the bounty.
 - **Concentration.** At 2026-12-05 the largest of the 4 mainnet domain operators held 53% of the stake. A Data Domain needs a broader set of storage operators before it can carry meaningful value.
 
@@ -181,8 +182,9 @@ A retrieval challenge proves that a replica holds a record, not that it delivers
 |---|---|
 | Domain state | per object: commitments (48 bytes per record), lease, assignments; per challenge: a commitment and a key hash |
 | On-chain verification | one hash per answered challenge; in disputes 0.85 ms (D1) or 1.3 ms per constraint (D2), natively; a publish answer 10.3 ms natively plus 1 MiB of block space ([`aip-4-analysis/challenge_costs`](./aip-4-analysis/challenge_costs/)) |
-| Operators | storage and bandwidth for `r` replicas; repair traffic; 0.29 core-seconds per answered challenge (an opening of a 1 MiB record at a fresh point), so one core answers about 42,000 challenges per era |
-| Writers | lease at the assigned operators' prices; challenge share |
+| Operators | storage and bandwidth for `r` replicas; repair traffic; about 11 ms per ingested record (1 MiB) to check its opening, 12 core-seconds per GiB; 0.29 core-seconds per answered challenge (an opening of a 1 MiB record at a fresh point), so one core answers about 42,000 challenges per era |
+| Writers | lease at the assigned operators' prices; challenge share; a commitment and an opening per record (about 0.62 core-seconds per record, 650 per GiB) |
+| Readers | about 11 ms per record to check its opening (a verified read of 256 MiB: 3.5 s, against 80 s recomputing commitments, measured in PoC-5) |
 
 ## Reference implementation (plan)
 
@@ -196,7 +198,7 @@ A code-level design of a minimal Data Domain for the proof of concept, as a stan
    - challenges (per the challenge specification) and pairing host functions in the domain executor and `sp-domains-fraud-proof`;
    - repair and exit;
    - settlement.
-2. **Storage operator software:** ingestion, receipts, serving reads, answering challenges, repair.
+2. **Storage operator software:** ingestion with checks by opening, receipts, serving reads with openings, answering challenges, repair. Built in PoC-5 (`crates/data-domain-operator`, `crates/data-domain-client`), with seven end-to-end scenarios on the pallet in a mock runtime.
 3. **Consensus-bound attestation and migration:** together with AIP-3 and AIP-6.
 4. **Rollout:** testnet with synthetic objects, failures, correlated failures, and repair, then an audit, then mainnet registration.
 
@@ -234,5 +236,6 @@ A code-level design of a minimal Data Domain for the proof of concept, as a stan
   - 作为 Route C 的入口，对象需要时迁入数据段，记录格式相同，不必重新计算承诺；达到 Recoverable 后才进入承担价值的阶段。
 - **BTC 质押**：用 WE 罚没的原生 BTC 质押单独写成 AIP-5；按 AIP-5 计入的 BTC 质押视同保留质押，以 BTC 计价的对象由 BTC 质押担保时不需要换算。
 - **兼容性**：运营这个 domain 本身通过既有 domains 框架注册（启用链上配对争议需在共识端 `sp-domains-fraud-proof` 注册配对宿主函数）；与共识相关的确认消息和释放消息属于 AIP-3 和 AIP-6。
+- **摄入和读取不重算承诺**：写入者随每条记录发送它在公布挑战 Fiat–Shamir 点 `z = H(tag ‖ com ‖ H(record))` 上的打开证明（80 字节，`com` 取自注册表）；运营者和读者重算 `z`、用重心公式求值并用两次配对校验，每条 1 MiB 记录约 11 ms，原来重算承诺要 0.31 核秒。出错概率约 `q · 2^-240`。运营者保存打开证明，随读取返回，公布挑战也可直接用它应答。写入者每条记录多一次 MSM（共约 0.62 核秒）；运营者每 Gbit/s 摄入只需约 1.4 核（原约 38 核）；三副本总摄入 CPU 减半。
 - **读取保证**：新增“公布或罚没”挑战。读者被拒绝读取时可以发起挑战，运营者必须在期限内把 piece 公布到 domain 区块里，否则按失败挑战罚没；公布的区块空间由读者押金支付，所以拒绝读取的运营者得不到任何好处。评估点由承诺和提交的数据哈希得出（Fiat–Shamir），一笔交易完成校验，不需要跨区块暂存数据；实测原生校验 10.3 ms，占 1 MiB 区块空间。日常读取仍在链下进行，由读者付费。
 - **待定**：大对象的读取延迟上限；如何证明运营者真的彼此独立；提名人的质押是否可罚没；换算系数的更新周期和余量；协议挑战的资金和调度；恢复赏金的参数。

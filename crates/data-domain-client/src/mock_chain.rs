@@ -108,8 +108,8 @@ struct Inner {
     seen: usize,
     /// Block-body data: the commitment list of each object's `create`/`update`.
     commitments: HashMap<ObjectId, Vec<Commitment>>,
-    /// Block-body data: the scalars of each answered publish challenge.
-    published: HashMap<PublishId, Vec<[u8; 32]>>,
+    /// Block-body data: each answered publish challenge's answer.
+    published: HashMap<PublishId, types::PublishAnswer>,
     extrinsics: u64,
 }
 
@@ -232,7 +232,7 @@ impl Chain for MockChain {
                 }
             }
             types::Call::PublishAnswer { id, answer } => {
-                inner.published.insert(id, answer.data);
+                inner.published.insert(id, answer);
             }
             _ => {}
         }
@@ -294,7 +294,7 @@ impl Chain for MockChain {
         self.inner.lock().commitments.get(&object).cloned()
     }
 
-    fn published_record(&self, id: PublishId) -> Option<Vec<[u8; 32]>> {
+    fn published_answer(&self, id: PublishId) -> Option<types::PublishAnswer> {
         self.inner.lock().published.get(&id).cloned()
     }
 }

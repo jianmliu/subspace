@@ -465,6 +465,55 @@ fn publish_challenges() {
     });
 }
 
+/// An all-zero record commits to the identity and opens to the identity at every point: its
+/// publish answer is accepted (it used to be refused, so a replica holding such a record could
+/// not answer a publish challenge and was slashed).
+#[test]
+fn publish_answer_for_all_zero_record() {
+    new_test_ext(60, 1_000_000_000).execute_with(|| {
+        for a in 1..=3 {
+            assert_ok!(DataDomain::register(
+                RuntimeOrigin::signed(a),
+                100_000,
+                profile(a as u8),
+                BoundedVec::new(),
+                1
+            ));
+        }
+        let rec = Record::from_payload(&Setup::get(), &[]).unwrap();
+        let com = rec.commitment_bytes();
+        assert_eq!(com[0], 0xc0, "the identity");
+        let o = NextObjectId::<Test>::get();
+        assert_ok!(DataDomain::create(
+            RuntimeOrigin::signed(50),
+            H256([2; 32]),
+            ObjectKind::Mutable,
+            vec![com],
+            1_015_808,
+            3_000,
+            10,
+            50
+        ));
+        for op in replicas(o) {
+            assert_ok!(DataDomain::receipt(RuntimeOrigin::signed(owner(op)), o));
+        }
+        let a = replicas(o)[0];
+        let (y, pi) = publish::answer(&Setup::get(), &rec);
+        assert_ok!(DataDomain::publish_open(RuntimeOrigin::signed(45), o, a, 0));
+        assert_ok!(DataDomain::publish_answer(
+            RuntimeOrigin::signed(owner(a)),
+            0,
+            PublishAnswer {
+                data: vec![[0; 32]; RECORD_SCALARS],
+                com,
+                path: vec![],
+                y: y.to_bytes(),
+                proof: kzg::G1::to_bytes(&pi),
+            }
+        ));
+    });
+}
+
 #[test]
 fn exiting_operator_is_migrated() {
     new_test_ext(60, 1_000_000_000).execute_with(|| {

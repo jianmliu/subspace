@@ -1,0 +1,6 @@
+era 1 β 0.25: 16 adversaries, 14 captured rows
+2026-12-06T17:03:11.160706Z reconstruction: decoded and re-seeded d=1001 held=242 recovered=14 left=0 accepted=0 secs=174.22960562
+| 1 | 1 | E1 | 14 | 48 | 24 | 48 / 48 | 0 s (230 s after the verdict point) | R1: Evidence, 1, 242, 14 + 0, 146 s | 96 / 21 / 168 | 16405 |
+2026-12-06T17:12:02.488060Z reconstruction: decoded and re-seeded d=1002 held=242 recovered=0 left=14 accepted=0 secs=99.332021625
+2026-12-06T17:13:02.963493Z reconstruction: decoded and re-seeded d=1002 held=242 recovered=14 left=0 accepted=0 secs=159.556340853
+| 2 | 1 | E2 | 14 | 48 | 24 | 48 / 48 | 0 s (139 s after the verdict point) | R1: Evidence, 1, 242, 0 + 0, 71 s; R2: Evidence, 1, 242, 14 + 0, 132 s | 114 / 27 / 0; 109 / 27 / 118 | 15464 |

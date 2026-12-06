@@ -4,7 +4,11 @@
 //! (ingestion; answered with a signed receipt) and get a record (reads and repair). Endpoints are
 //! the byte strings operators register on chain. [`LocalNetwork`] delivers calls in process by
 //! endpoint; an HTTP transport implements the same trait for the development node.
+//!
+//! A record may travel with its Fiat–Shamir opening ([`RecordOpening`], 80 bytes), which lets
+//! the receiver check it without recomputing its commitment (`poc5_fs_ingest`).
 
+use crate::records::RecordOpening;
 use crate::types::{AccountId, Commitment, ObjectId};
 use parking_lot::RwLock;
 use sp_core::{Pair as _, sr25519};
@@ -84,17 +88,33 @@ impl IngestReceipt {
     }
 }
 
+/// A record as served, with its opening if the server has one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServedRecord {
+    pub data: Vec<u8>,
+    pub opening: Option<RecordOpening>,
+}
+
+impl ServedRecord {
+    /// Bytes on the wire.
+    pub fn wire_len(&self) -> usize {
+        self.data.len() + self.opening.map_or(0, |_| RecordOpening::BYTES)
+    }
+}
+
 /// What an operator serves.
 pub trait RecordService: Send + Sync {
-    /// Stores a record after checking it against the object's commitment.
+    /// Stores a record after checking it against the object's commitment, by its opening if
+    /// one comes with it and the operator is configured to, otherwise by recomputing it.
     fn put_record(
         &self,
         object: ObjectId,
         index: u32,
         data: Vec<u8>,
+        opening: Option<RecordOpening>,
     ) -> Result<IngestReceipt, TransportError>;
-    /// Returns a stored record.
-    fn get_record(&self, object: ObjectId, index: u32) -> Result<Vec<u8>, TransportError>;
+    /// Returns a stored record, with its opening if the operator has one.
+    fn get_record(&self, object: ObjectId, index: u32) -> Result<ServedRecord, TransportError>;
 }
 
 /// How clients and operators reach an endpoint.
@@ -105,13 +125,14 @@ pub trait Transport: Send + Sync {
         object: ObjectId,
         index: u32,
         data: Vec<u8>,
+        opening: Option<RecordOpening>,
     ) -> Result<IngestReceipt, TransportError>;
     fn get_record(
         &self,
         endpoint: &[u8],
         object: ObjectId,
         index: u32,
-    ) -> Result<Vec<u8>, TransportError>;
+    ) -> Result<ServedRecord, TransportError>;
 }
 
 /// In-process delivery by endpoint, with byte counters.
@@ -152,11 +173,12 @@ impl Transport for LocalNetwork {
         object: ObjectId,
         index: u32,
         data: Vec<u8>,
+        opening: Option<RecordOpening>,
     ) -> Result<IngestReceipt, TransportError> {
         let s = self.service(endpoint)?;
-        self.bytes_put
-            .fetch_add(data.len() as u64, Ordering::Relaxed);
-        s.put_record(object, index, data)
+        let len = data.len() + opening.map_or(0, |_| RecordOpening::BYTES);
+        self.bytes_put.fetch_add(len as u64, Ordering::Relaxed);
+        s.put_record(object, index, data, opening)
     }
 
     fn get_record(
@@ -164,10 +186,10 @@ impl Transport for LocalNetwork {
         endpoint: &[u8],
         object: ObjectId,
         index: u32,
-    ) -> Result<Vec<u8>, TransportError> {
-        let data = self.service(endpoint)?.get_record(object, index)?;
+    ) -> Result<ServedRecord, TransportError> {
+        let served = self.service(endpoint)?.get_record(object, index)?;
         self.bytes_got
-            .fetch_add(data.len() as u64, Ordering::Relaxed);
-        Ok(data)
+            .fetch_add(served.wire_len() as u64, Ordering::Relaxed);
+        Ok(served)
     }
 }

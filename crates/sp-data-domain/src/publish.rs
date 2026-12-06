@@ -4,6 +4,15 @@
 //! `z = HashToFr(H(com ‖ BLAKE3(data)))`. The runtime evaluates the published values'
 //! polynomial at `z` by the barycentric formula over the 2^15 domain and checks the opening.
 //! Wrong data would need `z` to be one of at most 2^15 roots of a nonzero polynomial.
+//!
+//! The same statement ("these 2^15 scalars are the values of the polynomial committed in `com`")
+//! is what an operator checks at ingestion and a reader checks on a read, so the same
+//! non-interactive proof `(y, π)` serves all three (PoC-5 `poc5_fs_ingest`): the writer computes
+//! it once per record and sends it with the record, the operator verifies it ([`verify_encoded`])
+//! instead of recomputing the commitment, stores it, returns it with every read, and reuses it to
+//! answer a publish challenge. The point depends only on `com` and the data, not on who checks or
+//! why, and the proof is unique for a given `(com, data)`, so reusing it reveals nothing and
+//! cannot be replayed for other data.
 
 use crate::curve::{self, Fr};
 use crate::{RECORD_SCALARS, Verifier, check_opening};
@@ -86,6 +95,8 @@ pub enum PublishError {
     Commitment,
     WrongValue,
     BadOpening,
+    /// `y` is not a canonical scalar or `π` is not a valid `G1` point (encoded form only).
+    Encoding,
 }
 
 /// The runtime's check of a publish answer.
@@ -104,7 +115,8 @@ pub fn verify(
         .enumerate()
         .map(|(i, b)| curve::fr_decode(b).ok_or(PublishError::Scalar(i)))
         .collect::<Result<Vec<_>, _>>()?;
-    let com = curve::g1_decode(com_bytes).ok_or(PublishError::Commitment)?;
+    // The identity is allowed: an all-zero record commits to it (and opens to it).
+    let com = curve::g1_decode_or_identity(com_bytes).ok_or(PublishError::Commitment)?;
     let z = point(com_bytes, data);
     let fz = evaluate_barycentric(&values, &z).ok_or(PublishError::WrongValue)?;
     if !fz.equals(y) {
@@ -114,4 +126,18 @@ pub fn verify(
         return Err(PublishError::BadOpening);
     }
     Ok(())
+}
+
+/// [`verify`] from the encoded `y` (32-byte canonical scalar) and `π` (48-byte compressed `G1`,
+/// in the subgroup; the identity allowed, as for an all-zero record).
+pub fn verify_encoded(
+    verifier: &Verifier,
+    com_bytes: &[u8; 48],
+    data: &[[u8; 32]],
+    y: &[u8; 32],
+    proof: &[u8; 48],
+) -> Result<(), PublishError> {
+    let y = curve::fr_decode(y).ok_or(PublishError::Encoding)?;
+    let proof = curve::g1_decode_or_identity(proof).ok_or(PublishError::Encoding)?;
+    verify(verifier, com_bytes, data, &y, &proof)
 }

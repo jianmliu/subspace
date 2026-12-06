@@ -1,0 +1,144 @@
+# fs_ingest example output, 4-core 2.3 GHz Xeon (cloud), shared with another agent's builds/tests; uptime lines give the load.
+# Per record: MODES= REPS=N taskset -c K .../fs_ingest.  End to end: RECORDS=N REPS=0 .../fs_ingest
+
+## per_record_1 (taskset -c 3, REPS=8; load average 17-21 at the time)
+== per record, calling thread ==
+check by recomputation (iFFT + MSM): mean 305.6 ms, median 305.4, min 304.2, max 309.4 (n = 8)
+check by opening (total):            mean 11.0 ms, median 11.0, min 10.9, max 11.3 (n = 8)
+  scalars + BLAKE3 + HashToFr (z):   mean 1.1 ms, median 1.1, min 1.1, max 1.1 (n = 8)
+  decode + barycentric f(z):         mean 8.6 ms, median 8.6, min 8.6, max 8.7 (n = 8)
+  decode + KZG check (2 pairings):   mean 1.0 ms, median 1.0, min 1.0, max 1.0 (n = 8)
+writer: commitment only:             mean 305.3 ms, median 304.2, min 301.6, max 310.3 (n = 8)
+writer: commitment + opening:        mean 613.3 ms, median 612.7, min 608.7, max 618.7 (n = 8)
+operator: opening of a held record:  mean 320.9 ms, median 320.6, min 320.1, max 324.3 (n = 8)
+
+## e2e16_1 (load average 21-26 at the time)
+== end to end, Recompute, 16 records, 3 operators in memory ==
+writer prepare on 4 threads: 2578 ms (6.21 records/s)
+upload to 3 operators: 7706 ms, 2.08 records/s per replica, 2.0 MiB/s per replica; operator check per record mean 479.6 ms, median 482.0, min 416.7, max 545.4 (n = 48)
+upload end to Live: 1039 ms, 5 blocks (receipts, 3 ingestion challenges); create to Live 8746 ms; prepare + create to Live 11324 ms
+verified read of the object (one thread): 5278 ms, of which checks 5256 ms (328.5 ms/record); by opening 0, by recomputation 16; openings computed by operators 0
+== end to end, Opening, 16 records, 3 operators in memory ==
+writer prepare on 4 threads: 5145 ms (3.11 records/s)
+upload to 3 operators: 342 ms, 46.81 records/s per replica, 45.3 MiB/s per replica; operator check per record mean 19.4 ms, median 19.3, min 11.2, max 36.8 (n = 48)
+upload end to Live: 1081 ms, 5 blocks (receipts, 3 ingestion challenges); create to Live 1423 ms; prepare + create to Live 6569 ms
+verified read of the object (one thread): 208 ms, of which checks 192 ms (12.0 ms/record); by opening 16, by recomputation 0; openings computed by operators 0
+
+## e2e16_2
+ 14:52:25 up 12 min,  0 user,  load average: 25.77, 15.13, 6.16
+== end to end, Recompute, 16 records, 3 operators in memory ==
+writer prepare on 4 threads: 2204 ms (7.26 records/s)
+upload to 3 operators: 5803 ms, 2.76 records/s per replica, 2.7 MiB/s per replica; operator check per record mean 349.1 ms, median 328.8, min 297.2, max 485.3 (n = 48)
+upload end to Live: 1024 ms, 5 blocks (receipts, 3 ingestion challenges); create to Live 6827 ms; prepare + create to Live 9031 ms
+verified read of the object (one thread): 4871 ms, of which checks 4850 ms (303.2 ms/record); by opening 0, by recomputation 16; openings computed by operators 0
+operator per publish answer: mean 339.1 ms, median 332.9, min 320.8, max 363.7 (n = 3) (0 from a stored opening)
+== end to end, Opening, 16 records, 3 operators in memory ==
+writer prepare on 4 threads: 3387 ms (4.72 records/s)
+upload to 3 operators: 275 ms, 58.18 records/s per replica, 56.4 MiB/s per replica; operator check per record mean 14.8 ms, median 11.9, min 10.9, max 45.3 (n = 48)
+upload end to Live: 1028 ms, 5 blocks (receipts, 3 ingestion challenges); create to Live 1303 ms; prepare + create to Live 4691 ms
+verified read of the object (one thread): 199 ms, of which checks 182 ms (11.4 ms/record); by opening 16, by recomputation 0; openings computed by operators 0
+operator per publish answer: mean 0.2 ms, median 0.2, min 0.2, max 0.3 (n = 3) (3 from a stored opening)
+ 14:52:45 up 12 min,  0 user,  load average: 19.15, 14.31, 6.08
+
+## e2e64_1
+ 14:52:48 up 12 min,  0 user,  load average: 19.15, 14.31, 6.08
+== end to end, Recompute, 64 records, 3 operators in memory ==
+writer prepare on 4 threads: 9147 ms (7.00 records/s)
+upload to 3 operators: 31240 ms, 2.05 records/s per replica, 2.0 MiB/s per replica; operator check per record mean 486.0 ms, median 489.9, min 304.1, max 766.5 (n = 192)
+upload end to Live: 1033 ms, 5 blocks (receipts, 3 ingestion challenges); create to Live 32273 ms; prepare + create to Live 41420 ms
+verified read of the object (one thread): 20725 ms, of which checks 20627 ms (322.3 ms/record); by opening 0, by recomputation 64; openings computed by operators 0
+operator per publish answer: mean 338.1 ms, median 338.2, min 336.3, max 339.9 (n = 3) (0 from a stored opening)
+== end to end, Opening, 64 records, 3 operators in memory ==
+writer prepare on 4 threads: 14084 ms (4.54 records/s)
+upload to 3 operators: 836 ms, 76.56 records/s per replica, 74.2 MiB/s per replica; operator check per record mean 12.8 ms, median 12.7, min 10.5, max 17.3 (n = 192)
+upload end to Live: 984 ms, 5 blocks (receipts, 3 ingestion challenges); create to Live 1820 ms; prepare + create to Live 15905 ms
+verified read of the object (one thread): 912 ms, of which checks 825 ms (12.9 ms/record); by opening 64, by recomputation 0; openings computed by operators 0
+operator per publish answer: mean 0.3 ms, median 0.2, min 0.2, max 0.6 (n = 3) (3 from a stored opening)
+ 14:54:09 up 13 min,  0 user,  load average: 22.08, 16.16, 7.39
+
+## e2e256_1
+ 14:54:09 up 13 min,  0 user,  load average: 22.08, 16.16, 7.39
+== end to end, Recompute, 256 records, 3 operators in memory ==
+writer prepare on 4 threads: 21137 ms (12.11 records/s)
+upload to 3 operators: 91452 ms, 2.80 records/s per replica, 2.7 MiB/s per replica; operator check per record mean 354.9 ms, median 313.1, min 292.2, max 679.5 (n = 768)
+upload end to Live: 1008 ms, 5 blocks (receipts, 3 ingestion challenges); create to Live 92460 ms; prepare + create to Live 113598 ms
+verified read of the object (one thread): 80196 ms, of which checks 79854 ms (311.9 ms/record); by opening 0, by recomputation 256; openings computed by operators 0
+operator per publish answer: mean 317.9 ms, median 317.5, min 317.5, max 318.6 (n = 3) (0 from a stored opening)
+== end to end, Opening, 256 records, 3 operators in memory ==
+writer prepare on 4 threads: 55573 ms (4.61 records/s)
+upload to 3 operators: 3275 ms, 78.16 records/s per replica, 75.7 MiB/s per replica; operator check per record mean 12.3 ms, median 12.1, min 10.8, max 19.6 (n = 768)
+upload end to Live: 1008 ms, 5 blocks (receipts, 3 ingestion challenges); create to Live 4283 ms; prepare + create to Live 59856 ms
+verified read of the object (one thread): 3483 ms, of which checks 3205 ms (12.5 ms/record); by opening 256, by recomputation 0; openings computed by operators 0
+operator per publish answer: mean 0.2 ms, median 0.2, min 0.1, max 0.3 (n = 3) (3 from a stored opening)
+ 14:58:29 up 18 min,  0 user,  load average: 4.48, 8.99, 6.50
+
+## per_record_2
+ 14:58:35 up 18 min,  0 user,  load average: 3.79, 8.70, 6.43
+== per record, calling thread ==
+check by recomputation (iFFT + MSM): mean 315.2 ms, median 308.3, min 303.5, max 374.2 (n = 16)
+check by opening (total):            mean 11.1 ms, median 11.0, min 10.3, max 13.3 (n = 16)
+  scalars + BLAKE3 + HashToFr (z):   mean 1.1 ms, median 1.1, min 1.0, max 1.2 (n = 16)
+  decode + barycentric f(z):         mean 8.8 ms, median 8.7, min 8.3, max 10.2 (n = 16)
+  decode + KZG check (2 pairings):   mean 1.1 ms, median 1.0, min 1.0, max 2.7 (n = 16)
+writer: commitment only:             mean 311.9 ms, median 306.9, min 299.5, max 367.7 (n = 16)
+writer: commitment + opening:        mean 629.2 ms, median 623.2, min 611.1, max 696.2 (n = 16)
+operator: opening of a held record:  mean 328.4 ms, median 322.3, min 317.3, max 376.4 (n = 16)
+ 14:59:02 up 18 min,  0 user,  load average: 2.98, 8.11, 6.30
+
+## e2e16_3
+ 14:59:02 up 18 min,  0 user,  load average: 2.98, 8.11, 6.30
+== end to end, Recompute, 16 records, 3 operators in memory ==
+writer prepare on 4 threads: 1338 ms (11.96 records/s)
+upload to 3 operators: 5100 ms, 3.14 records/s per replica, 3.0 MiB/s per replica; operator check per record mean 314.6 ms, median 307.8, min 298.1, max 387.7 (n = 48)
+upload end to Live: 985 ms, 5 blocks (receipts, 3 ingestion challenges); create to Live 6086 ms; prepare + create to Live 7423 ms
+verified read of the object (one thread): 5051 ms, of which checks 5030 ms (314.4 ms/record); by opening 0, by recomputation 16; openings computed by operators 0
+operator per publish answer: mean 317.8 ms, median 319.9, min 312.5, max 320.9 (n = 3) (0 from a stored opening)
+== end to end, Opening, 16 records, 3 operators in memory ==
+writer prepare on 4 threads: 2543 ms (6.29 records/s)
+upload to 3 operators: 182 ms, 87.91 records/s per replica, 85.2 MiB/s per replica; operator check per record mean 11.0 ms, median 11.0, min 10.5, max 11.5 (n = 48)
+upload end to Live: 1056 ms, 5 blocks (receipts, 3 ingestion challenges); create to Live 1238 ms; prepare + create to Live 3781 ms
+verified read of the object (one thread): 195 ms, of which checks 180 ms (11.2 ms/record); by opening 16, by recomputation 0; openings computed by operators 0
+operator per publish answer: mean 0.2 ms, median 0.2, min 0.1, max 0.2 (n = 3) (3 from a stored opening)
+ 14:59:20 up 19 min,  0 user,  load average: 2.54, 7.68, 6.19
+
+## e2e64_3
+ 14:59:20 up 19 min,  0 user,  load average: 2.54, 7.68, 6.19
+== end to end, Recompute, 64 records, 3 operators in memory ==
+writer prepare on 4 threads: 8968 ms (7.14 records/s)
+upload to 3 operators: 27055 ms, 2.37 records/s per replica, 2.3 MiB/s per replica; operator check per record mean 419.2 ms, median 405.9, min 314.8, max 631.2 (n = 192)
+upload end to Live: 1021 ms, 5 blocks (receipts, 3 ingestion challenges); create to Live 28076 ms; prepare + create to Live 37045 ms
+verified read of the object (one thread): 20259 ms, of which checks 20172 ms (315.2 ms/record); by opening 0, by recomputation 64; openings computed by operators 0
+operator per publish answer: mean 319.7 ms, median 318.7, min 314.3, max 326.0 (n = 3) (0 from a stored opening)
+== end to end, Opening, 64 records, 3 operators in memory ==
+writer prepare on 4 threads: 14013 ms (4.57 records/s)
+upload to 3 operators: 897 ms, 71.33 records/s per replica, 69.1 MiB/s per replica; operator check per record mean 13.2 ms, median 12.9, min 10.9, max 25.6 (n = 192)
+upload end to Live: 1022 ms, 5 blocks (receipts, 3 ingestion challenges); create to Live 1919 ms; prepare + create to Live 15933 ms
+verified read of the object (one thread): 880 ms, of which checks 814 ms (12.7 ms/record); by opening 64, by recomputation 0; openings computed by operators 0
+operator per publish answer: mean 0.2 ms, median 0.1, min 0.1, max 0.4 (n = 3) (3 from a stored opening)
+ 15:00:36 up 20 min,  0 user,  load average: 3.60, 6.92, 6.04
+
+## run4 (per record on taskset -c 2, REPS=16; then end to end, 16 records)
+ 15:05:06 up 24 min,  0 user,  load average: 2.02, 4.70, 5.34
+== per record, calling thread ==
+check by recomputation (iFFT + MSM): mean 306.0 ms, median 305.6, min 298.1, max 318.4 (n = 16)
+check by opening (total):            mean 11.1 ms, median 11.1, min 10.6, max 11.7 (n = 16)
+  scalars + BLAKE3 + HashToFr (z):   mean 1.1 ms, median 1.1, min 1.1, max 1.2 (n = 16)
+  decode + barycentric f(z):         mean 8.7 ms, median 8.8, min 8.2, max 8.9 (n = 16)
+  decode + KZG check (2 pairings):   mean 1.0 ms, median 1.0, min 1.0, max 1.0 (n = 16)
+writer: commitment only:             mean 306.9 ms, median 305.9, min 298.6, max 322.5 (n = 16)
+writer: commitment + opening:        mean 622.0 ms, median 616.0, min 605.5, max 709.6 (n = 16)
+operator: opening of a held record:  mean 321.2 ms, median 321.8, min 313.3, max 330.8 (n = 16)
+ 15:05:33 up 25 min,  0 user,  load average: 1.83, 4.44, 5.24
+== end to end, Recompute, 16 records, 3 operators in memory ==
+writer prepare on 4 threads: 2545 ms (6.29 records/s)
+upload to 3 operators: 6796 ms, 2.35 records/s per replica, 2.3 MiB/s per replica; operator check per record mean 415.7 ms, median 417.3, min 307.7, max 548.5 (n = 48)
+upload end to Live: 1026 ms, 5 blocks (receipts, 3 ingestion challenges); create to Live 7823 ms; prepare + create to Live 10368 ms
+verified read of the object (one thread): 5083 ms, of which checks 5061 ms (316.3 ms/record); by opening 0, by recomputation 16; openings computed by operators 0
+operator per publish answer: mean 342.3 ms, median 337.3, min 323.8, max 365.8 (n = 3) (0 from a stored opening)
+== end to end, Opening, 16 records, 3 operators in memory ==
+writer prepare on 4 threads: 5288 ms (3.03 records/s)
+upload to 3 operators: 325 ms, 49.17 records/s per replica, 47.6 MiB/s per replica; operator check per record mean 18.2 ms, median 16.1, min 11.3, max 30.4 (n = 48)
+upload end to Live: 1133 ms, 5 blocks (receipts, 3 ingestion challenges); create to Live 1459 ms; prepare + create to Live 6747 ms
+verified read of the object (one thread): 205 ms, of which checks 190 ms (11.9 ms/record); by opening 16, by recomputation 0; openings computed by operators 0
+operator per publish answer: mean 0.1 ms, median 0.1, min 0.1, max 0.2 (n = 3) (3 from a stored opening)
+ 15:05:57 up 25 min,  0 user,  load average: 2.77, 4.45, 5.22

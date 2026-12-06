@@ -115,4 +115,19 @@ counters! {
     proof_sets_computed,
     /// Time spent on those proof sets, microseconds (wall per row, summed)
     proof_set_micros,
+    /// Erasure decoding in core-microseconds (wall time × threads)
+    decode_core_micros,
+    /// Sampling rounds of a segment after the first (re-sampling after a failed verdict)
+    resample_rounds,
+    /// Sample requests received at a reconstructor for rows it does not hold (evidence that
+    /// samplers fail on the row's custodians)
+    fallback_misses,
+    /// Reconstruction attempts started by the automatic trigger
+    reconstruction_attempts,
+    /// Attempts that ended with fewer than 128 rows (nothing recovered)
+    reconstruction_short,
+    /// Segments a reconstructor gave up on after its last attempt
+    reconstructions_given_up,
+    /// Segments a reconstructor decoded and re-seeded
+    reconstructions_done,
 }

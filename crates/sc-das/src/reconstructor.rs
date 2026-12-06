@@ -23,7 +23,7 @@ use crate::node::{DasNode, PullReport, RECORD_BYTES};
 use crate::store::StoredRow;
 use crate::testing::G1_IDENTITY;
 use futures::StreamExt;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -45,6 +45,14 @@ pub struct ReconstructionReport {
     /// All 256 rows are held afterwards. `false` if fewer than 128 rows were held: then nothing
     /// is recovered or claimed.
     pub complete: bool,
+    /// Erasure decoding succeeded (at least 128 checked rows held): the segment is recoverable
+    /// from the rows this node holds, whether or not it computed every missing proof set
+    pub decoded: bool,
+    /// Missing rows decoded but not given proof sets, because they were left to other
+    /// reconstructors ([`DasNode::reconstruct_rows`] with a share)
+    pub skipped: usize,
+    /// The recovered rows (stored with new proof sets)
+    pub rows: Vec<RowIndex>,
     /// Wall time of the erasure decoding
     pub decode_time: Duration,
     /// Wall time of the FK20 proof sets of the recovered rows
@@ -180,6 +188,18 @@ impl DasNode {
         data_index: DataIndex,
         threads: usize,
     ) -> ReconstructionReport {
+        self.reconstruct_rows(data_index, threads, None).await
+    }
+
+    /// As [`DasNode::reconstruct_segment`], but computes proof sets (FK20, 97% of the cost)
+    /// and stores only the recovered rows in `only`, if given; the other missing rows are decoded
+    /// and dropped (left to other reconstructors, [`DasNode::reconstruction_share`]).
+    pub async fn reconstruct_rows(
+        self: &Arc<Self>,
+        data_index: DataIndex,
+        threads: usize,
+        only: Option<&HashSet<RowIndex>>,
+    ) -> ReconstructionReport {
         let start = Instant::now();
         let rows: Vec<Option<StoredRow>> = (0..=u8::MAX)
             .map(|r| self.store.get(&(data_index, RowIndex(r))))
@@ -189,6 +209,7 @@ impl DasNode {
             data_index,
             held,
             complete: held == ROWS,
+            decoded: held == ROWS,
             ..ReconstructionReport::default()
         };
         if held == ROWS || held < SOURCE_ROWS {
@@ -226,9 +247,20 @@ impl DasNode {
                 return report;
             }
         };
+        report.decoded = true;
         self.metrics
             .reconstruct_micros
             .fetch_add(report.decode_time.as_micros() as u64, Ordering::Relaxed);
+        self.metrics.decode_core_micros.fetch_add(
+            report.decode_time.as_micros() as u64 * threads as u64,
+            Ordering::Relaxed,
+        );
+        let all = decoded.len();
+        let decoded: Vec<(RowIndex, Vec<u8>)> = decoded
+            .into_iter()
+            .filter(|(row, _)| only.is_none_or(|only| only.contains(row)))
+            .collect();
+        report.skipped = all - decoded.len();
 
         // Proof sets of the recovered rows (FK20), one row per CPU permit.
         let proof_start = Instant::now();
@@ -268,7 +300,9 @@ impl DasNode {
         for (row, stored) in stored.into_iter().flatten() {
             self.store.insert((data_index, row), stored);
             report.recovered += 1;
+            report.rows.push(row);
         }
+        report.rows.sort();
         self.metrics
             .rows_reconstructed
             .fetch_add(report.recovered as u64, Ordering::Relaxed);
