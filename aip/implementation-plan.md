@@ -293,6 +293,29 @@ Storage tickets (AIP-6 Section 5.4) and the plotting-rate estimator (AIP-6 Secti
 - **Tickets can still be made after the fact within `W_t`.** A ticket is rejected if its sector's history size or witness version is newer than at its slot, but a sector plotted later at an old history size can prove every recorded slot of the window. Only a short `W_t` closes this.
 - **Tickets share the block and vote signing context.** A production version should use its own.
 
+### 5.5 Runtime benchmarks and the per-block budget
+
+PoC-2's runtime work was benchmarked with FRAME's benchmarking in wasm through the node (compiled execution, 20 steps, 10 repeats, Mac mini M4, `ParityDbWeight`), and the measured weights replaced the estimates: commit `d29479b8f`. The unbounded queues were bounded in the same commit, and a shared per-block budget followed in `7a379c920`. Rerun: `target/poc2-bench/run.sh` (about 8.5 minutes; the commands are in the commit and the script).
+
+| Work (worst case) | Estimate | Measured |
+|---|---|---|
+| `add_records`, segment commitment on chain | flat 20 ms | **61.7 ms** |
+| `close_blob` / `set_blob_live` / `release_blob`, 4,096 segments | 238 / 475 / 713 ms | **431** / 489 / 683 ms; they now declare the 4,096-segment case and refund |
+| `advance_live_set_version`, 128 leaves, deepest tree | about 1,000 ms | 683 ms (41 ms of execution, the rest storage) |
+| Live-set changes in `on_initialize`, 512 leaves and 4,096 additions, deepest tree | about 1,590 ms | 1,176 ms |
+| Ticket verification (extension) / dispatch | about 2.0 / 0.36 ms | 1.29 / 0.38 ms |
+| Data-slot vote verification | 1.93 ms | 1.37 ms |
+| Poisson bound | 50 µs + 2 µs per term | 2.2 µs + 0.2 µs per term (1.6 ms at 8,192 terms) |
+| One blob test, 4,096 segments | 82.5 ms | 45.7 ms |
+| Promotions, 256 segments | about 104 ms | 29.9 ms |
+| Soft expiry of one 4,096-segment blob / hard expiry of 1,024 segments | — | 681 / 127 ms |
+
+- **The worst cases of `on_initialize` did not fit a block together.** Expiry (1.6 s declared, 0.84 s measured), live-set changes (1.2 s), blob tests (0.25 s) and the rest added up to 3.1 s against 2 s; lowering the live-set changes per block from 4,096 to 1,024 left 2.8 s, because the 512 leaf updates on the deepest tree dominate. Each part fitted alone, and every pallet test passed: their database weights are zero.
+- **Fix: one budget.** PoC-2's mandatory work now shares 25% of the block (500 ms), consumed in order: ticket work, soft then hard expiry, live-set changes, tree pruning. Each part checks an item's bound (benchmarked or counted, whichever is larger) against what remains and resumes later from its queue or cursor; each lower part keeps a minimum (one soft-expiry segment, one hard expiry, 64 live-set changes, one pruning unit). The worst case is 660 ms, asserted by a runtime test. A blob's soft release now spans blocks (about 3 blocks for 4,096 segments when idle, up to 7 under load), and its event comes with its last segment.
+- **`B_live` in practice** (AIP-3 Section 4a, deepest tree): 262 leaf updates a block under normal load, 108 with ticket work at its worst, 64 guaranteed. A backlog of large releases slows live-set updates but cannot stop them.
+- **Queues bounded:** soft expiry is a map by height and position with a cursor (at most 8 heights and 64 blobs a block); hard expiry is a first-in, first-out map spent at most 1,024 a block within the era's budget; the active-version lookup bisects, at most 34 reads.
+- **Not covered:** the benchmarks verify proof of space with a stand-in table, so the Chia proof-of-space check is not in the vote and ticket weights; live-set changes were not benchmarked at a realistic tree depth, only the deepest; the fixtures use a random key and are not reproducible byte for byte. The old vote fixture no longer decoded after PoC-2 changed `Solution`, so the existing vote benchmarks had been failing; it was regenerated.
+
 ## 6. AIP-6 estimator check (done)
 
 - **Question:** AIP-6 sets its write quota from a plotting rate it measures on chain. Does the estimate follow real plotting?
@@ -361,7 +384,7 @@ After PoC-1 (done) and PoC-2 have produced data. The AIP drafts are edited in th
   - 测量结果回填到 AIP 的成本表，并注明平台。
 - **六个 PoC**：
   - PoC-1：AIP-3/6 核心（库级），已完成；
-  - PoC-2：开发链上的数据段完整生命周期已跑通（第 5.2 节，用的是求和树之前的 live list）：写入 → Pending → Live → 激活 → 数据槽出块 → Plotted → 释放 → 软过期 → 硬过期 → 死槽重填。数据槽的解校验开销与历史槽相同（多出的 witness 检查只有几微秒），区块导入耗时不受影响；重填在 farmer 同时出块时约 0.5 秒/记录。H 必须在创世时确定或与扇区绑定。改用求和树（第 5.1 节）并修复审查问题后重跑（第 5.3 节）：生命周期 476 秒跑完，数据槽与历史槽区块导入耗时相同（中位数 64.2 / 64.5 ms），重填降到 0.18–0.20 秒/记录，wasm 中 on_initialize 的 live set 工作在此规模下可忽略；add_records 的成本仍需单独 benchmark。storage ticket 与 Recoverable 也已在开发链上跑通（第 5.4 节；修正 R̂ 窗口和 R̄_b 起点后，blob 在第一个 ticket 之后 22 个区块、共 19 个 ticket 时同时到达 Plotted 和 Recoverable，整个生命周期 471 秒）：farmer 提交的 ticket 被验证和计数，blob 到达 Plotted 和 Recoverable，释放后计数器清除。发现：farmer 证明一个 ticket 约 3 秒，跟不上时链上读出的复制度偏低；R̂ 在新链上随链龄约按 1/age 下降，早期 r_t 过宽，使复制度下限 R̄_b 需要数百个 ticket 才能通过；AIP-6 的段计数上限 96 太低（PoC 用 256）；ticket 只能用有区块的 slot；W_t 内仍可事后补交 ticket；
+  - PoC-2：开发链上的数据段完整生命周期已跑通（第 5.2 节，用的是求和树之前的 live list）：写入 → Pending → Live → 激活 → 数据槽出块 → Plotted → 释放 → 软过期 → 硬过期 → 死槽重填。数据槽的解校验开销与历史槽相同（多出的 witness 检查只有几微秒），区块导入耗时不受影响；重填在 farmer 同时出块时约 0.5 秒/记录。H 必须在创世时确定或与扇区绑定。改用求和树（第 5.1 节）并修复审查问题后重跑（第 5.3 节）：生命周期 476 秒跑完，数据槽与历史槽区块导入耗时相同（中位数 64.2 / 64.5 ms），重填降到 0.18–0.20 秒/记录，wasm 中 on_initialize 的 live set 工作在此规模下可忽略；add_records 的成本仍需单独 benchmark。运行时工作已在 wasm 中 benchmark（第 5.5 节）：add_records 实测 61.7 ms（原估 20 ms）；过期、live-set 更新、ticket 检验的最坏情况叠加会超出区块（3.1 秒对 2 秒），改为共用每块 25% 的预算后最坏 0.66 秒，B_live 实际为最深树上正常负载 262 次、至少 64 次；无界队列都已加上限。storage ticket 与 Recoverable 也已在开发链上跑通（第 5.4 节；修正 R̂ 窗口和 R̄_b 起点后，blob 在第一个 ticket 之后 22 个区块、共 19 个 ticket 时同时到达 Plotted 和 Recoverable，整个生命周期 471 秒）：farmer 提交的 ticket 被验证和计数，blob 到达 Plotted 和 Recoverable，释放后计数器清除。发现：farmer 证明一个 ticket 约 3 秒，跟不上时链上读出的复制度偏低；R̂ 在新链上随链龄约按 1/age 下降，早期 r_t 过宽，使复制度下限 R̄_b 需要数百个 ticket 才能通过；AIP-6 的段计数上限 96 太低（PoC 用 256）；ticket 只能用有区块的 slot；W_t 内仍可事后补交 ticket；
   - PoC-3：用 drand 加比特币锚点替换 PoT，先做影子模式，再做替换分支；**影子模式已完成**：真实数据验证了 Δ = 4 h 和 S 的取值，并据此在 AIP-2 中加入锚点确认数 k = 3、slot 从激活时刻起算；替换分支已开始：**`pallet-bitcoin-timestamps` 已完成**（运行时内的比特币区块头中继与时间戳提交），用跨难度调整边界的真实区块头和真实 Merkle 证明测试；
   - PoC-4：AIP-7 抽样；
   - PoC-5：最小版 Data Domain；
