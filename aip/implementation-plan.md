@@ -255,7 +255,7 @@ A second blob (version 3, from #164) then had its pieces refilled into all 1,000
 
 ### 5.4 Storage tickets and `Recoverable` (stage E1)
 
-Storage tickets (AIP-6 Section 5.4) and the plotting-rate estimator (AIP-6 Section 6) were implemented and run on the development chain: branch `claude/poc2-storage-tickets`, commits `bafc7d4ed` (interface) to `06691c28f`, release, `poc2-dev-params`, same platform and setup as Section 5.3 (`H` = 500, one farmer with 2 sectors, one-segment blobs). Raw data: [`poc2-results/run3-tickets/`](./poc2-results/run3-tickets/) (ticket range at least 16 times the voting range) and [`poc2-results/run4-tickets-x3/`](./poc2-results/run4-tickets-x3/) (at least 3 times).
+Storage tickets (AIP-6 Section 5.4) and the plotting-rate estimator (AIP-6 Section 6) were implemented and run on the development chain: branch `claude/poc2-storage-tickets`, commits `bafc7d4ed` (interface) to `06691c28f`, release, `poc2-dev-params`, same platform and setup as Section 5.3 (`H` = 500, one farmer with 2 sectors, one-segment blobs). Raw data: [`poc2-results/run3-tickets/`](./poc2-results/run3-tickets/) (ticket range at least 16 times the voting range), [`poc2-results/run4-tickets-x3/`](./poc2-results/run4-tickets-x3/) (at least 3 times) and [`poc2-results/run5-tickets-fixed/`](./poc2-results/run5-tickets-fixed/) (3 times, after the fixes below, commit `71e21ab06`).
 
 **What was built.**
 - **Runtime** (`pallet-subspace`): a `ticket` unsigned call, verified like a vote at the era's ticket range `r_t`; the per-era `r_t` and `q_t` from `R̂`; `μ_tickets` in a Fenwick tree over live-set versions; per-segment counters and a per-blob histogram; the replication floor `R̄_b`; `Plotted` and `Recoverable` decided at era boundaries by an exact integer Poisson lower bound (Garwood, checked against 40-digit values for k = 1 to 100,000); status changes spread over blocks; counters deleted on `Recoverable` and on soft expiry. It replaces the consensus-hit counting of Sections 5.2–5.3.
@@ -264,15 +264,15 @@ Storage tickets (AIP-6 Section 5.4) and the plotting-rate estimator (AIP-6 Secti
 
 **Runs.**
 
-| | `r_t` ≥ 16 × voting range | `r_t` ≥ 3 × voting range |
-|---|---|---|
-| First ticket counted | #27 (254 s) | #39 (259 s) |
-| **Plotted** | #342 after 446 tickets | #382 after 419 tickets |
-| **Recoverable** | not within 400 blocks; released at #419 | **#382**, in the same test |
-| SoftExpired / HardExpired / next version active | #419 / #440 / #450 | #383 / #400 / #410 |
-| `r_t` at the end; `R̂` | 9.8 × 10¹⁶; 84 sectors a day | 3.5 × 10¹⁶; 75 sectors a day |
-| Farmer ticket passes; mean / max time | 127; 6.6 / 13.3 s | 154; 5.2 s mean |
-| Consensus solutions too late for their slot | 16 (5 in the minute ticket proving began) | 18 |
+| | `r_t` ≥ 16 × voting range | `r_t` ≥ 3 × voting range | 3 ×, after the fixes |
+|---|---|---|---|
+| First ticket counted | #27 (254 s) | #39 (259 s) | #40 (299 s) |
+| **Plotted** | #342 after 446 tickets | #382 after 419 tickets | **#62 after 19 tickets** |
+| **Recoverable** | not within 400 blocks; released at #419 | **#382**, in the same test | **#62**, in the same test |
+| SoftExpired / HardExpired / next version active | #419 / #440 / #450 | #383 / #400 / #410 | #63 / #80 / #90 (471 s in all) |
+| `r_t` at the end; `R̂` | 9.8 × 10¹⁶; 84 sectors a day | 3.5 × 10¹⁶; 75 sectors a day | 1.8 × 10¹⁶ (the floor); none (window not full) |
+| Farmer ticket passes; mean / max time | 127; 6.6 / 13.3 s | 154; 5.2 s mean | 79; 0.96 s mean, 15 tickets submitted |
+| Consensus solutions too late for their slot | 16 (5 in the minute ticket proving began) | 18 | 8 |
 
 **Findings.**
 - **The lifecycle runs end to end with tickets.** Tickets submitted by the farmer are verified and counted; the blob reaches `Plotted` and `Recoverable`; after release the counters read 0, the farmer stops after 3 rejected tickets (one 6-second status refresh), and solutions on the hard-expired segment are rejected.
@@ -284,6 +284,8 @@ Storage tickets (AIP-6 Section 5.4) and the plotting-rate estimator (AIP-6 Secti
   - **The farmer reported about 43% of the tickets that existed** (about 975 at 3.9 replicas per piece; 419 counted, 243 of them tickets). It audited 154 of about 343 block slots, hit its cap of 4 per slot 22 times early, and dropped chunks inside the voting range, which on this chain equals the block range, so no votes exist to count them (about 17% of late tickets).
   - About 85 of the 340 accrued between `Live` (#9) and the end of the refill (#39), when no ticket could exist. The measured replication ratio was then 1.16–1.22 against a floor of 1, where the 99.9% bound needs hundreds of tickets.
 - **For AIP-6:** `R̂` must not be used before its `K_R` window is full (or must be bounded), or `r_t` and `q_t` are wrong exactly when a chain or a measurement starts; `R̄_b` should count `q_t` from when the blob's version becomes active, not from `Live`; the chain reads tickets a farmer cannot or will not prove as low replication, which is safe but makes `Plotted` depend on prover capacity, so AIP-6 should state the prover cost per ticket and the farmer should not drop voting-range chunks when no vote will carry them.
+
+**After the fixes** (commits `7ec34b870`, `71e21ab06`): `R̂` is not used until its window holds all `K_R` eras, so `r_t` stays at its floor; `R̄_b` counts `q_t` from the first block at which the blob's version is active, recorded once per version in `on_initialize`; the farmer keeps voting-range chunks when no vote can carry them. The blob became `Plotted` and `Recoverable` 22 blocks after its first ticket, with 19 tickets, fewer than `E_P` because one farm held about 3.9 copies of each piece, well above `R_min`. The farmer proved 15 tickets in 79 passes (0.96 s per pass on average) and stayed within its capacity; late consensus solutions fell to 8. The first version of the `R̄_b` fix queued a test per blob inside the per-entry listing loop; that raised `advance_live_set_version`'s declared worst case above the block limit, which every pallet test (with zero database weights) missed and the chain rejected. A runtime test now asserts that the declared bounds fit the block.
 
 **Deviations from AIP-6, to carry into the AIP.**
 - **Tickets only at slots that have a block.** The runtime cannot recompute proof of time for old slots, so it records each block's PoT output (with the history size and active version) for `W_t` eras, and a ticket must match a recorded slot. `q_t` is per block, and `r_t` widens to compensate. A block author can withhold a slot it dislikes, bounded by its share of blocks.
@@ -359,7 +361,7 @@ After PoC-1 (done) and PoC-2 have produced data. The AIP drafts are edited in th
   - 测量结果回填到 AIP 的成本表，并注明平台。
 - **六个 PoC**：
   - PoC-1：AIP-3/6 核心（库级），已完成；
-  - PoC-2：开发链上的数据段完整生命周期已跑通（第 5.2 节，用的是求和树之前的 live list）：写入 → Pending → Live → 激活 → 数据槽出块 → Plotted → 释放 → 软过期 → 硬过期 → 死槽重填。数据槽的解校验开销与历史槽相同（多出的 witness 检查只有几微秒），区块导入耗时不受影响；重填在 farmer 同时出块时约 0.5 秒/记录。H 必须在创世时确定或与扇区绑定。改用求和树（第 5.1 节）并修复审查问题后重跑（第 5.3 节）：生命周期 476 秒跑完，数据槽与历史槽区块导入耗时相同（中位数 64.2 / 64.5 ms），重填降到 0.18–0.20 秒/记录，wasm 中 on_initialize 的 live set 工作在此规模下可忽略；add_records 的成本仍需单独 benchmark。storage ticket 与 Recoverable 也已在开发链上跑通（第 5.4 节）：farmer 提交的 ticket 被验证和计数，blob 到达 Plotted 和 Recoverable，释放后计数器清除。发现：farmer 证明一个 ticket 约 3 秒，跟不上时链上读出的复制度偏低；R̂ 在新链上随链龄约按 1/age 下降，早期 r_t 过宽，使复制度下限 R̄_b 需要数百个 ticket 才能通过；AIP-6 的段计数上限 96 太低（PoC 用 256）；ticket 只能用有区块的 slot；W_t 内仍可事后补交 ticket；
+  - PoC-2：开发链上的数据段完整生命周期已跑通（第 5.2 节，用的是求和树之前的 live list）：写入 → Pending → Live → 激活 → 数据槽出块 → Plotted → 释放 → 软过期 → 硬过期 → 死槽重填。数据槽的解校验开销与历史槽相同（多出的 witness 检查只有几微秒），区块导入耗时不受影响；重填在 farmer 同时出块时约 0.5 秒/记录。H 必须在创世时确定或与扇区绑定。改用求和树（第 5.1 节）并修复审查问题后重跑（第 5.3 节）：生命周期 476 秒跑完，数据槽与历史槽区块导入耗时相同（中位数 64.2 / 64.5 ms），重填降到 0.18–0.20 秒/记录，wasm 中 on_initialize 的 live set 工作在此规模下可忽略；add_records 的成本仍需单独 benchmark。storage ticket 与 Recoverable 也已在开发链上跑通（第 5.4 节；修正 R̂ 窗口和 R̄_b 起点后，blob 在第一个 ticket 之后 22 个区块、共 19 个 ticket 时同时到达 Plotted 和 Recoverable，整个生命周期 471 秒）：farmer 提交的 ticket 被验证和计数，blob 到达 Plotted 和 Recoverable，释放后计数器清除。发现：farmer 证明一个 ticket 约 3 秒，跟不上时链上读出的复制度偏低；R̂ 在新链上随链龄约按 1/age 下降，早期 r_t 过宽，使复制度下限 R̄_b 需要数百个 ticket 才能通过；AIP-6 的段计数上限 96 太低（PoC 用 256）；ticket 只能用有区块的 slot；W_t 内仍可事后补交 ticket；
   - PoC-3：用 drand 加比特币锚点替换 PoT，先做影子模式，再做替换分支；**影子模式已完成**：真实数据验证了 Δ = 4 h 和 S 的取值，并据此在 AIP-2 中加入锚点确认数 k = 3、slot 从激活时刻起算；替换分支已开始：**`pallet-bitcoin-timestamps` 已完成**（运行时内的比特币区块头中继与时间戳提交），用跨难度调整边界的真实区块头和真实 Merkle 证明测试；
   - PoC-4：AIP-7 抽样；
   - PoC-5：最小版 Data Domain；
