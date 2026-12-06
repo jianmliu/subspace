@@ -1,6 +1,6 @@
 # DAS test network, step 3: reconstruction, era handover, churn, selective custodians, 64 and 128 nodes (PoC-4)
 
-Step 3 of PoC-4 for [AIP-7](../../../aip-7-data-availability-sampling-draft.md). It takes the "Not done" list of [step 2](../README.md): the reconstructor (AIP-7 Section 5), custody under churn and the handover at an era change, selective custodians, and networks of 64 and 128 nodes. Design: [PoC-4 design](../../poc-4-design.md), Sections 5, 8 and 9. Same machine as step 2 (4-core cloud VM, 15 GiB), same cached segments (`target/das_testnet_cache`), same in-process network (real libp2p over TCP on localhost, Kademlia).
+Step 3 of PoC-4 for [AIP-7](../../../aip-7-data-availability-sampling-draft.md). (Follow-up: [step 3b](../step3b/README.md) finds and fixes the causes of the churn false alarms and of the fast-failing requests at 128 nodes described below.) It takes the "Not done" list of [step 2](../README.md): the reconstructor (AIP-7 Section 5), custody under churn and the handover at an era change, selective custodians, and networks of 64 and 128 nodes. Design: [PoC-4 design](../../poc-4-design.md), Sections 5, 8 and 9. Same machine as step 2 (4-core cloud VM, 15 GiB), same cached segments (`target/das_testnet_cache`), same in-process network (real libp2p over TCP on localhost, Kademlia).
 
 ```bash
 cargo build --release -p sc-das --examples

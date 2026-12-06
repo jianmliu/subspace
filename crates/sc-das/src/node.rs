@@ -63,6 +63,15 @@ pub struct DasConfig {
     pub sample_previous_custodians: bool,
     /// Custody rows a node pulls in parallel (handover, joining, repair)
     pub pull_parallel: usize,
+    /// Bulk custodian lookups (all topics at an era change, refreshes under churn) a node runs
+    /// at a time, over all callers. Each lookup holds one of the networking crate's outgoing
+    /// request permits (13 with the default connection limits) for its whole query, and sample
+    /// requests take theirs from the same pool, so this keeps most permits free for sampling
+    pub background_lookups: usize,
+    /// Whether sample requests carry the addresses a lookup returned for the custodian, so that
+    /// a custodian outside the node's routing table can be dialled (on by default; off only to
+    /// measure the difference)
+    pub dial_lookup_addresses: bool,
     /// Limits concurrent CPU-heavy jobs (row checks, sample verification, extensions). In a
     /// test network all nodes share one machine, so the harness shares one semaphore.
     pub cpu: Arc<Semaphore>,
@@ -86,6 +95,8 @@ impl Default for DasConfig {
             handover_overlap: Duration::from_secs(60),
             sample_previous_custodians: true,
             pull_parallel: 4,
+            background_lookups: 4,
+            dial_lookup_addresses: true,
             cpu: Arc::new(Semaphore::new(
                 std::thread::available_parallelism().map_or(1, |n| n.get()),
             )),
@@ -161,6 +172,7 @@ pub struct DasNode {
     reconstructor: AtomicBool,
     policy: RwLock<ServePolicy>,
     sample_previous: AtomicBool,
+    pub(crate) request_log: Mutex<Option<Vec<crate::sampler::RequestRecord>>>,
 }
 
 impl DasNode {
@@ -172,6 +184,7 @@ impl DasNode {
             config.custodians_per_row,
             config.lookup.clone(),
             Arc::clone(&metrics),
+            config.background_lookups,
         );
         custody.set_overlap(config.handover_overlap);
         Arc::new(Self {
@@ -185,6 +198,7 @@ impl DasNode {
             reconstructor: AtomicBool::new(false),
             policy: RwLock::default(),
             sample_previous: AtomicBool::new(config.sample_previous_custodians),
+            request_log: Mutex::default(),
             setup,
             config,
             feed,
@@ -272,6 +286,22 @@ impl DasNode {
 
     pub(crate) fn samples_previous_custodians(&self) -> bool {
         self.sample_previous.load(Ordering::Relaxed)
+    }
+
+    /// Record every sample request this node sends ([`crate::sampler::RequestRecord`]), for
+    /// diagnosing failed requests in the test network; `false` stops recording and drops the
+    /// log.
+    pub fn set_request_log(&self, on: bool) {
+        *self.request_log.lock() = on.then(Vec::new);
+    }
+
+    /// Take the sample requests recorded since the last call.
+    pub fn take_request_log(&self) -> Vec<crate::sampler::RequestRecord> {
+        self.request_log
+            .lock()
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 
     /// Nodes asked for samples when all custodians of a row fail.
@@ -478,7 +508,8 @@ impl DasNode {
         };
         let response = match tokio::time::timeout(
             Duration::from_secs(60),
-            self.node().send_generic_request(from, Vec::new(), request),
+            self.node()
+                .send_generic_request(from, self.custody.addresses(&from), request),
         )
         .await
         {
@@ -585,7 +616,8 @@ impl DasNode {
         };
         match tokio::time::timeout(
             Duration::from_secs(20),
-            self.node().send_generic_request(to, Vec::new(), request),
+            self.node()
+                .send_generic_request(to, self.custody.addresses(&to), request),
         )
         .await
         {

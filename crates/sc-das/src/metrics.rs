@@ -93,6 +93,8 @@ counters! {
     lookup_micros,
     /// DHT lookups that found no peer (failed or timed out; not cached)
     lookups_empty,
+    /// Custody refreshes skipped because one was still in progress
+    refreshes_skipped,
     /// Sample requests sent to custodians of the previous era (handover overlap)
     sample_prev_era,
     /// Sample requests refused by a selective policy (adversary model)

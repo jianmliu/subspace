@@ -44,7 +44,7 @@ impl PeerDiscovered {
 pub(crate) enum Command {
     GetClosestPeers {
         key: Multihash,
-        result_sender: mpsc::UnboundedSender<PeerId>,
+        result_sender: mpsc::UnboundedSender<(PeerId, Vec<Multiaddr>)>,
         permit: Option<OwnedSemaphorePermit>,
     },
     GetClosestLocalPeers {

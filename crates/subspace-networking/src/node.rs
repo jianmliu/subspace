@@ -187,6 +187,22 @@ impl Node {
         &self,
         key: Multihash,
     ) -> Result<impl Stream<Item = PeerId>, GetClosestPeersError> {
+        Ok(self
+            .get_closest_peers_internal(key, true)
+            .await?
+            .map(|(peer_id, _)| peer_id))
+    }
+
+    /// Get closest peers by multihash key using Kademlia DHT, with the addresses the query
+    /// learned for each.
+    ///
+    /// A peer found by a query need not be in the local routing table, and the query's
+    /// addresses are forgotten when it ends; pass them to [`Node::send_generic_request`] to
+    /// reach such a peer later.
+    pub async fn get_closest_peers_with_addresses(
+        &self,
+        key: Multihash,
+    ) -> Result<impl Stream<Item = (PeerId, Vec<Multiaddr>)>, GetClosestPeersError> {
         self.get_closest_peers_internal(key, true).await
     }
 
@@ -220,7 +236,7 @@ impl Node {
         &self,
         key: Multihash,
         acquire_permit: bool,
-    ) -> Result<impl Stream<Item = PeerId>, GetClosestPeersError> {
+    ) -> Result<impl Stream<Item = (PeerId, Vec<Multiaddr>)>, GetClosestPeersError> {
         let permit = if acquire_permit {
             Some(self.shared.rate_limiter.acquire_permit().await)
         } else {
@@ -414,7 +430,11 @@ impl NodeRequestsBatchHandle {
         &self,
         key: Multihash,
     ) -> Result<impl Stream<Item = PeerId>, GetClosestPeersError> {
-        self.node.get_closest_peers_internal(key, false).await
+        Ok(self
+            .node
+            .get_closest_peers_internal(key, false)
+            .await?
+            .map(|(peer_id, _)| peer_id))
     }
     /// Sends the generic request to the peer and awaits the result.
     ///

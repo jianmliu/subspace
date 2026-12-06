@@ -1,5 +1,6 @@
 //! Sampling a pending segment (AIP-7 Section 3, PoC-4 design Section 6).
 
+use crate::custody::CustodyKey;
 use crate::node::DasNode;
 use crate::segments::SegmentAnnouncement;
 use futures::{FutureExt, StreamExt};
@@ -8,15 +9,19 @@ use rand::RngExt;
 use rand::seq::SliceRandom;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use subspace_das::sample::Sample;
 use subspace_das::{
     CheckedManifest, DataIndex, GROUPS_PER_ROW, GroupIndex, ROWS, RowIndex, SampleId,
 };
+use subspace_networking::SendRequestError;
 use subspace_networking::libp2p::PeerId;
 use subspace_networking::protocols::request_response::handlers::das::{
     DasGroupCells, DasSampleRequest,
+};
+use subspace_networking::protocols::request_response::request_response_factory::{
+    OutboundFailure, RequestFailure,
 };
 use tracing::debug;
 
@@ -78,6 +83,8 @@ pub struct SamplingReport {
     pub custody_missing: usize,
     /// Of those, rows it pulled while sampling
     pub custody_pulled: usize,
+    /// Longest time one row spent waiting for custodian lookups (cached or not)
+    pub max_lookup_wait: Duration,
 }
 
 impl SamplingReport {
@@ -85,6 +92,76 @@ impl SamplingReport {
     /// and the node holds the rows it custodies.
     pub fn available(&self) -> bool {
         self.samples_ok && self.custody_held
+    }
+}
+
+/// How one sample request ended (diagnostics, [`DasNode::set_request_log`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestOutcome {
+    /// All asked groups returned (verification is counted separately)
+    Answered,
+    /// Answered with fewer groups than asked ("don't have")
+    Incomplete,
+    /// Timed out before one of the node's outgoing request permits was free
+    PermitTimeout,
+    /// Timed out after the request was sent
+    Timeout,
+    /// The request failed with an error (its kind, e.g. `DialFailure`)
+    Error(String),
+}
+
+/// One sample request as sent and how it ended (diagnostics).
+#[derive(Debug, Clone)]
+pub struct RequestRecord {
+    /// Start of the segment's sampling
+    pub sampling_start: Instant,
+    /// When the request was started (before waiting for a permit)
+    pub sent: Instant,
+    /// Row
+    pub row: RowIndex,
+    /// Peer asked
+    pub peer: PeerId,
+    /// Retry round of the row (0: first pass over its custodians)
+    pub round: u32,
+    /// Position of the peer in the row's order (custodians, previous-era custodians,
+    /// reconstructors)
+    pub attempt: usize,
+    /// Whether the peer was a custodian of the current era (not a previous-era custodian or a
+    /// reconstructor)
+    pub custodian: bool,
+    /// For a request that did not get an answer: whether the peer was in the node's routing
+    /// table with an address right after it failed (not probed for answered requests, to keep
+    /// the probe off the node runner's command queue)
+    pub in_routing_table: Option<bool>,
+    /// Whether the request had dial addresses of its own (from the lookup)
+    pub had_addresses: bool,
+    /// Time waiting for an outgoing request permit (until the timeout, if it never came)
+    pub permit_wait: Duration,
+    /// Time from start until the outcome
+    pub elapsed: Duration,
+    /// The per-attempt timeout that applied
+    pub timeout: Duration,
+    /// DHT lookups of the node in progress when the request started
+    pub lookups_in_flight: usize,
+    /// Outcome
+    pub outcome: RequestOutcome,
+}
+
+/// A short name of a request error's kind.
+fn error_kind(error: &SendRequestError) -> String {
+    match error {
+        SendRequestError::ProtocolFailure(RequestFailure::Network(failure)) => match failure {
+            OutboundFailure::DialFailure => "DialFailure".into(),
+            OutboundFailure::Timeout => "NetworkTimeout".into(),
+            OutboundFailure::ConnectionClosed => "ConnectionClosed".into(),
+            OutboundFailure::UnsupportedProtocols => "UnsupportedProtocols".into(),
+            OutboundFailure::Io(_) => "Io".into(),
+        },
+        SendRequestError::ProtocolFailure(failure) => format!("{failure:?}"),
+        SendRequestError::IncorrectResponseFormat(_) => "IncorrectResponseFormat".into(),
+        SendRequestError::SendCommand(_) | SendRequestError::NodeRunnerDropped => {
+            "NodeStopped".into()
+        }
     }
 }
 
@@ -106,6 +183,7 @@ struct RowOutcome {
     previous_era: u64,
     row: RowIndex,
     failed_row: bool,
+    lookup_wait: Duration,
 }
 
 /// `k` distinct `(row, group)` pairs drawn uniformly from the node's secret randomness, grouped by
@@ -191,6 +269,7 @@ impl DasNode {
             report.bytes += o.bytes;
             report.verify_time += o.verify_time;
             report.previous_era_requests += o.previous_era;
+            report.max_lookup_wait = report.max_lookup_wait.max(o.lookup_wait);
             if o.failed_row {
                 report.failed_rows.push(o.row);
             }
@@ -245,10 +324,12 @@ impl DasNode {
         let mut pending = groups;
 
         // A row this node holds (its own custody): check locally, no request.
+        let deadline = start + self.config.sample_window;
+        let lookup_start = Instant::now();
         let custodians = self
-            .custody
-            .custodians(self.custody.key(data_index, row))
+            .custodians_until(self.custody.key(data_index, row), deadline)
             .await;
+        outcome.lookup_wait += lookup_start.elapsed();
         if self.store.contains(&key)
             && let Some(ext) = self.extended_row(key).await
             && let Some(stored) = self.store.get(&key)
@@ -281,11 +362,14 @@ impl DasNode {
         let reconstructors = self.reconstructors();
         // During the handover overlap, the previous era's custodians of the row come after the
         // current ones and before reconstructors.
-        let previous = if self.samples_previous_custodians() {
-            self.custody.previous_custodians(data_index, row).await
-        } else {
-            None
+        let lookup_start = Instant::now();
+        let previous = match self.custody.previous_key(data_index, row) {
+            Some(key) if self.samples_previous_custodians() => {
+                Some(self.custodians_until(key, deadline).await)
+            }
+            _ => None,
         };
+        outcome.lookup_wait += lookup_start.elapsed();
         let make_order = |custodians: &[PeerId]| {
             let mut order: Vec<_> = custodians.iter().copied().filter(|p| *p != me).collect();
             order.shuffle(&mut rand::rng());
@@ -307,7 +391,6 @@ impl DasNode {
             (order, count, old_count)
         };
         let (mut order, mut custodian_count, mut previous_count) = make_order(&custodians);
-        let deadline = start + self.config.sample_window;
         let mut relooked = false;
         let mut attempt = 0usize;
         let mut round = 0u32;
@@ -328,7 +411,9 @@ impl DasNode {
             if order.is_empty() {
                 let key = self.custody.key(data_index, row);
                 self.custody.forget(&key);
-                let fresh = self.custody.custodians(key).await;
+                let lookup_start = Instant::now();
+                let fresh = self.custodians_until(key, deadline).await;
+                outcome.lookup_wait += lookup_start.elapsed();
                 outcome.relookups += 1;
                 (order, custodian_count, previous_count) = make_order(&fresh);
                 if order.is_empty() {
@@ -359,11 +444,64 @@ impl DasNode {
                     let request_bytes = request.encoded_size() as u64;
                     let wait =
                         attempt_timeout.min(deadline.saturating_duration_since(Instant::now()));
-                    let response = tokio::time::timeout(
-                        wait,
-                        self.node().send_generic_request(peer, Vec::new(), request),
-                    )
+                    let logging = self.request_log.lock().is_some();
+                    let addresses = if self.config.dial_lookup_addresses {
+                        self.custody.addresses(&peer)
+                    } else {
+                        Vec::new()
+                    };
+                    let had_addresses = !addresses.is_empty();
+                    let sent = Instant::now();
+                    let lookups_in_flight = self.custody.lookups_in_flight();
+                    // The permit wait is timed apart from the request (diagnostics); taking
+                    // the permit through a batch handle is what `send_generic_request` does.
+                    let permit_micros = AtomicU64::new(u64::MAX);
+                    let response = tokio::time::timeout(wait, async {
+                        let handle = self.node().get_requests_batch_handle().await;
+                        permit_micros.store(sent.elapsed().as_micros() as u64, Ordering::Relaxed);
+                        handle.send_generic_request(peer, addresses, request).await
+                    })
                     .await;
+                    let elapsed = sent.elapsed();
+                    let permit = permit_micros.load(Ordering::Relaxed);
+                    let request_outcome = match &response {
+                        Ok(Ok(r)) if r.groups.len() == chunk.len() => RequestOutcome::Answered,
+                        Ok(Ok(_)) => RequestOutcome::Incomplete,
+                        Ok(Err(error)) => RequestOutcome::Error(error_kind(error)),
+                        Err(_) if permit == u64::MAX => RequestOutcome::PermitTimeout,
+                        Err(_) => RequestOutcome::Timeout,
+                    };
+                    let in_routing_table = if logging
+                        && !matches!(
+                            request_outcome,
+                            RequestOutcome::Answered | RequestOutcome::Incomplete
+                        ) {
+                        Some(self.in_routing_table(peer).await)
+                    } else {
+                        None
+                    };
+                    if logging && let Some(log) = self.request_log.lock().as_mut() {
+                        log.push(RequestRecord {
+                            sampling_start: start,
+                            sent,
+                            row,
+                            peer,
+                            round,
+                            attempt: i,
+                            custodian: i < custodian_count,
+                            in_routing_table,
+                            had_addresses,
+                            permit_wait: if permit == u64::MAX {
+                                elapsed
+                            } else {
+                                Duration::from_micros(permit)
+                            },
+                            elapsed,
+                            timeout: wait,
+                            lookups_in_flight,
+                            outcome: request_outcome,
+                        });
+                    }
                     let response = match response {
                         Ok(Ok(r)) if r.groups.len() == chunk.len() => r,
                         Ok(Ok(_)) => {
@@ -398,7 +536,9 @@ impl DasNode {
                 relooked = true;
                 let key = self.custody.key(data_index, row);
                 self.custody.forget(&key);
-                let fresh = self.custody.custodians(key).await;
+                let lookup_start = Instant::now();
+                let fresh = self.custodians_until(key, deadline).await;
+                outcome.lookup_wait += lookup_start.elapsed();
                 if *fresh != *custodians {
                     outcome.relookups += 1;
                     (order, custodian_count, previous_count) = make_order(&fresh);
@@ -410,6 +550,26 @@ impl DasNode {
         }
         outcome.failed_row = outcome.verified < total;
         outcome
+    }
+
+    /// The custodians of a topic ([`crate::custody::CustodyManager::custodians`]), or none if
+    /// the lookup does not finish by `deadline`: a slow lookup must not delay the verdict past
+    /// `T_s`.
+    async fn custodians_until(&self, key: CustodyKey, deadline: Instant) -> Arc<Vec<PeerId>> {
+        tokio::time::timeout(
+            deadline.saturating_duration_since(Instant::now()),
+            self.custody.custodians(key),
+        )
+        .await
+        .unwrap_or_default()
+    }
+
+    /// Whether `peer` is in this node's routing table with an address (diagnostics).
+    async fn in_routing_table(&self, peer: PeerId) -> bool {
+        self.node()
+            .get_closest_local_peers(peer.into(), None)
+            .await
+            .is_ok_and(|peers| peers.iter().any(|(p, _)| *p == peer))
     }
 
     /// Verify the returned groups; returns those that verified, the number that failed, and the

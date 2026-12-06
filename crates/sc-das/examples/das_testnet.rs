@@ -19,7 +19,8 @@
 //! `--no-adversarial`, `--seed S`, `--max-connections C` (raise the networking crate's limit of
 //! 100 connections each way; default `2 N` above 48 nodes), `--handover-segments K` (segments
 //! kept pending after era 0, 1: bounds memory), `--no-previous-eras LIST` (eras in which samplers
-//! do not ask the previous era's custodians during the handover).
+//! do not ask the previous era's custodians during the handover), `--no-lookup-addresses`
+//! (sample requests do not carry the addresses lookups returned: the behaviour before step 3b).
 
 mod common;
 
@@ -59,6 +60,7 @@ struct Args {
     max_connections: Option<u32>,
     handover_segments: usize,
     no_previous_eras: Vec<usize>,
+    lookup_addresses: bool,
 }
 
 fn parse_args() -> Args {
@@ -75,6 +77,7 @@ fn parse_args() -> Args {
         max_connections: None,
         handover_segments: 1,
         no_previous_eras: Vec::new(),
+        lookup_addresses: true,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -89,6 +92,7 @@ fn parse_args() -> Args {
             "--out" => args.out = PathBuf::from(v()),
             "--seed" => args.seed = v().parse().unwrap(),
             "--no-adversarial" => args.adversarial = false,
+            "--no-lookup-addresses" => args.lookup_addresses = false,
             "--max-connections" => args.max_connections = Some(v().parse().unwrap()),
             "--handover-segments" => args.handover_segments = v().parse().unwrap(),
             "--no-previous-eras" => {
@@ -281,6 +285,9 @@ async fn sample_round(
             Vec::new()
         });
     }
+    for n in &net.nodes {
+        n.set_request_log(true);
+    }
     let before = snapshots(&net.nodes);
     let start = Instant::now();
     let jobs = samplers.iter().flat_map(|&i| {
@@ -359,6 +366,12 @@ async fn sample_round(
         );
     }
     out.file(&format!("{label}-serving.csv"), &csv);
+    let records = take_request_logs(&net.nodes);
+    let none = std::collections::BTreeMap::new();
+    let failed = request_csv(&records, &net.nodes, start, &none, &none, true);
+    if failed.lines().count() > 1 {
+        out.file(&format!("{label}-requests-failed.csv"), &failed);
+    }
 
     out.line(&format!(
         "\n### Sampling: {label} ({} samplers × {} segments, {}; wall {:.1} s)\n",
@@ -472,6 +485,10 @@ async fn sample_round(
     out.line(&format!(
         "- servers: {served_req} sample requests answered, {ext} row extensions by FFT ({:.0} ms each, wall incl. queueing)",
         ext_ms as f64 / 1e3 / ext.max(1) as f64
+    ));
+    out.line(&format!(
+        "\nSample requests by outcome:\n\n{}",
+        request_summary(&records, &net.nodes, start, &none)
     ));
     let prev: u64 = reports.iter().map(|(_, r)| r.previous_era_requests).sum();
     let missing: usize = reports.iter().map(|(_, r)| r.custody_missing).sum();
@@ -761,6 +778,7 @@ async fn run(args: Args, _setup: Arc<DasSetup>, segments: Vec<SegmentData>, mut 
         // Long enough for the CPU-bound handover of the test network; the harness ends the
         // overlap once custody is refilled.
         handover_overlap: Duration::from_secs(1800),
+        dial_lookup_addresses: args.lookup_addresses,
         ..DasConfig::default()
     };
     let net = start_net(

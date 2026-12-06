@@ -4,7 +4,7 @@
 |---|---|
 | **Covers** | [AIP-7](../aip-7-data-availability-sampling-draft.md): the 16-cell group sample protocol, row custody by stratum, samples routed to custodians, writer-computed FK20 proof sets, and the pending-validity rule |
 | **Plan** | [implementation plan](../implementation-plan.md), PoC-4: `subspace-networking`, fork choice, level L2, 4–6 person-weeks |
-| **Status** | Design, 2026-12-05. Steps 1–3 built and measured (Sections 11a, 11b, 11d); fork-choice event simulation (Section 11c) |
+| **Status** | Design, 2026-12-05. Steps 1–3 built and measured (Sections 11a, 11b, 11d, 11e); fork-choice event simulation (Section 11c) |
 | **Code base** | this repository at `6cb26d4c6` |
 
 This document turns AIP-7 into a code-level plan for PoC-4: what the PoC answers, the crates and messages, how custody and sampling work on the existing DSN, a test network with adversaries, the fork-choice part, measurements, and tests. AIP-7's figures so far come from a CPU benchmark (FK20 and sample checks, `analysis/das_serving` in the research material) and a capacity model ([`custody/`](./custody/)). PoC-4 is the first test on a real network.
@@ -175,6 +175,17 @@ Reconstruction, era handover, churn, selective custodians, and networks of 64 an
 
 Fixed during the runs: timed-out lookups were cached as a custodian set of only the node itself (now not cached, and retried each round); custodian row checks starved sample checks during the handover (samples now have their own CPU permits); stale previous-era lookups are dropped when the overlap ends; the custody condition now applies to the rows custodied when sampling started. Deviations: the overlap is a harness duration; the reconstructor is started by the harness, not by a trigger; recovered proof sets are recomputed by FK20, not decoded over G1. Not done: an automatic reconstructor trigger and several reconstructors, G1 decoding of proof sets, churn during an era change, and multi-machine runs.
 
+## 11e. Step 3b: false alarms under churn and at 128 nodes
+
+Both remaining false-alarm causes of step 3 were found by instrumentation and fixed ([`das_testnet/step3b/`](./das_testnet/step3b/)).
+
+- **Churn.** A node has 13 outgoing-request permits shared by DHT lookups and sample requests, and a lookup holds its permit until it ends. Custody refreshes (256 lookups each, started every 20 s, taking a median of 75 s) piled up to 15 at once; 79% of failed requests timed out still waiting for a permit, and unavailable verdicts tracked the number of refreshes running (43 of 44 with 6 or more). Departed peers were not the cause: dials to them failed in 0.2 s. A second cause: each refresh first cleared all cached lookups. Fixes in `sc-das`: one refresh at a time; a budget for background lookups (`background_lookups`, 4 of the 13 permits); the sampler's own lookups stop at `T_s`; refreshes replace cached results as they arrive. Churn (32 nodes, 78% replaced in 300 s): **0 of 254** verdicts unavailable (step 3: 27 of 250), median sample time 4.3 s (11.2 s), rows back to 4 holders after a median of 28 s (41 s).
+- **128 nodes.** Every failed request was a fast dial failure to a custodian missing from the sampler's routing table: Kademlia gives addresses only from the routing table and from queries in progress. `subspace-networking` gained `Node::get_closest_peers_with_addresses`, which passes on the addresses the query result carries; `sc-das` dials with them. At 128 nodes, failed requests per node fell from 7.4 to 0 (one node at a time) and from 24.0 to 0 (all at once), and the median time from 18.0 s to 13.4 s. `PieceProvider` uses the same lookup-then-request pattern and may benefit too.
+- **No regression at 64 nodes:** honest sampling 128 of 128 with no failed request; both withholding patterns found unavailable by every node. The cold-cache silent-quarter round sits at the `T_s` edge under machine load (step 3's code gave 62 of 96 under the same load).
+- **Not resolved:** departed peers stay in cached custodian sets (about 2 fast dial failures per verdict here, possibly dial timeouts on a real network); 128 nodes remains at this machine's CPU limit.
+
+Adopted in AIP-7 Section 5 (*Finding custodians*).
+
 ## 11. Work breakdown
 
 | Step | Content | Effort (person-weeks) |
@@ -215,5 +226,5 @@ Steps 1–4 (4–4.5 person-weeks) answer questions 1–4 and the simulated half
   - 再接进节点：含 `mark_live` 而本节点尚未确认可用的区块按待定导入，不计权重、不在其上出块、不越过它归档，可用后补算权重，T_retry 后视为无效。
 - **对抗场景**：扣留数据的写入者、错误证明、不一致的校验行、选择性托管节点、沉默托管节点、节点进出。
 - **规模**：4 核云主机单进程约 32–64 个节点，几百个节点要用 Mac mini 或多台机器。这个规模下公式给出 S_e = 1，分层通过人为调高 S_e 来测，结果按主题报告以便外推。
-- **第 3 步结果**：重建者在拿到 ≥ 128 行时恢复其余行（32 节点下解码 7.7 秒，FK20 每行每核 8.7 秒、占 97%），48 秒内所有行恢复 4 个持有者；127 行时不恢复，所有节点判为不可用。64 节点：诚实抽样 128/128 可用，中位 10.6 秒，扣留全部被发现，无误报。era 交接：新托管者全部从上一 era 托管者拉行；抽样节点也问上一 era 托管者时全部 64 个节点 18 秒内通过，否则全部失败；4/64 个节点到 T_s 时尚未拿到自己的新行，AIP-7 需要交接期规则。节点进出（300 秒换掉 78%）：没有行丢失全部持有者，但有 11% 的误报（请求超时）。选择性托管：只有 4 个托管者全是对手的行才会分裂视图，诚实重建者能修复所有分裂；数据可恢复但只服务一半诚实节点时被说服的比例为 50–88%，与写入者合谋时为 0–17%。第二轮分叉选择仿真（逐节点、实测输入、三个争议区块）发现归档保护须按分叉点而不是 `h(B)` 判断，否则三个争议区块时 10,800 次中分叉 333 次；按分叉点则从不分叉。停顿只能靠数据到达结束，所以重建应自动触发。128 节点已到单机上限，更大规模需要多台机器。
+- **第 3 步结果**：重建者在拿到 ≥ 128 行时恢复其余行（32 节点下解码 7.7 秒，FK20 每行每核 8.7 秒、占 97%），48 秒内所有行恢复 4 个持有者；127 行时不恢复，所有节点判为不可用。64 节点：诚实抽样 128/128 可用，中位 10.6 秒，扣留全部被发现，无误报。era 交接：新托管者全部从上一 era 托管者拉行；抽样节点也问上一 era 托管者时全部 64 个节点 18 秒内通过，否则全部失败；4/64 个节点到 T_s 时尚未拿到自己的新行，AIP-7 需要交接期规则。节点进出（300 秒换掉 78%）：没有行丢失全部持有者，起初有 11% 的误报；第 3b 步查明是保管刷新堆积占满出站请求名额，修复后 254 次判定无一误报；128 节点时查找到的保管者因缺地址无法拨号，改为沿用查找结果的地址后失败请求归零。选择性托管：只有 4 个托管者全是对手的行才会分裂视图，诚实重建者能修复所有分裂；数据可恢复但只服务一半诚实节点时被说服的比例为 50–88%，与写入者合谋时为 0–17%。第二轮分叉选择仿真（逐节点、实测输入、三个争议区块）发现归档保护须按分叉点而不是 `h(B)` 判断，否则三个争议区块时 10,800 次中分叉 333 次；按分叉点则从不分叉。停顿只能靠数据到达结束，所以重建应自动触发。128 节点已到单机上限，更大规模需要多台机器。
 - **工作量**：约 5–5.5 人周；前四步 4–4.5 人周，可与 PoC-2 并行。
