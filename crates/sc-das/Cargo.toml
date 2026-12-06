@@ -1,0 +1,31 @@
+[package]
+name = "sc-das"
+version = "0.1.0"
+authors = ["Jianming Liu"]
+edition.workspace = true
+license = "0BSD"
+description = "PoC-4 for AIP-7: node components of data availability sampling (custody, serving, sampling, writer push) on the DSN"
+publish = false
+include = [
+    "/src",
+    "/Cargo.toml",
+]
+
+[dependencies]
+futures.workspace = true
+parity-scale-codec = { workspace = true, features = ["std"] }
+parking_lot.workspace = true
+rand = { workspace = true, features = ["std", "std_rng", "thread_rng"] }
+schnellru.workspace = true
+subspace-core-primitives = { workspace = true, features = ["std"] }
+subspace-das = { path = "../subspace-das" }
+subspace-networking.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+subspace-data-segments = { path = "../subspace-data-segments" }
+subspace-process.workspace = true
+
+[lints]
+workspace = true

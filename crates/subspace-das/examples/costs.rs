@@ -10,7 +10,9 @@ use subspace_das::custody::{era_keys, strata_count};
 use subspace_das::proof_set::{ProofSet, group_proof, verify_group, verify_proof_set};
 use subspace_das::row::{ExtendedRow, Row};
 use subspace_das::sample::{SAMPLE_BYTES, Sample};
-use subspace_das::{DasSetup, DataIndex, GROUPS_PER_ROW, GroupIndex, RowIndex, SampleId, manifest};
+use subspace_das::{
+    CheckedManifest, DasSetup, DataIndex, GROUPS_PER_ROW, GroupIndex, RowIndex, SampleId, manifest,
+};
 use subspace_data_segments::builder::{SEGMENT_SOURCE_BYTES, build_from_bytes};
 use subspace_data_segments::header::{DataSegmentIndex, DataSegmentMeta, RetentionPredicate};
 use subspace_kzg::Scalar;
@@ -102,21 +104,25 @@ fn main() {
     assert_eq!(p, *proofs.proof(g));
     println!("single group multi-proof on demand (division + MSM ~2^15): {t:.0} ms");
 
+    // Manifest (a sampler checks it once per segment and takes `C_row` from it).
+    let source: Vec<RecordCommitment> = segment
+        .record_commitments
+        .iter()
+        .step_by(2)
+        .copied()
+        .collect();
+    let (t, checked) = time(10, || CheckedManifest::check(&setup, &source, &sc).unwrap());
+    println!(
+        "manifest: extend 128 source commitments, derive the segment commitment, keep the 256 commitments: {t:.1} ms"
+    );
+
     // Samples.
     let id = SampleId {
         data_index: DataIndex(7),
         row: RowIndex(0),
         group: g,
     };
-    let (t, sample) = time(1000, || {
-        Sample::new(
-            id,
-            &ext,
-            &proofs,
-            *segment.record_commitments[0],
-            *segment.record_witnesses[0],
-        )
-    });
+    let (t, sample) = time(1000, || Sample::new(id, &ext, &proofs));
     println!(
         "server: build a sample from the extended row and proof set: {:.1} us",
         t * 1e3
@@ -124,11 +130,13 @@ fn main() {
     let encoded = sample.encode().unwrap();
     assert_eq!(encoded.len(), SAMPLE_BYTES);
     let (t, r) = time(200, || {
-        Sample::decode(&encoded).unwrap().verify(&setup, &id, &sc)
+        Sample::decode(&encoded)
+            .unwrap()
+            .verify(&setup, &id, &checked)
     });
     assert_eq!(r, Ok(()));
     println!(
-        "verify one sample ({SAMPLE_BYTES} bytes: decode, multi-proof, row witness): {t:.2} ms"
+        "verify one sample ({SAMPLE_BYTES} bytes: decode, multi-proof against C_row from the manifest): {t:.2} ms"
     );
     let cells = ext.group_cells(g);
     let (t, ok) = time(200, || {
@@ -149,13 +157,7 @@ fn main() {
     assert!(!verify_proof_set(&setup, &commitment, &ext, &bad));
     println!("  (rejects a set with one wrong proof)");
 
-    // Manifest.
-    let source: Vec<RecordCommitment> = segment
-        .record_commitments
-        .iter()
-        .step_by(2)
-        .copied()
-        .collect();
+    // Manifest, split up.
     let (t, r) = time(10, || {
         manifest::check_extended(&setup, &source, &segment.record_commitments)
     });

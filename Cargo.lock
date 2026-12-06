@@ -12331,6 +12331,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-das"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "parity-scale-codec",
+ "parking_lot 0.13.0",
+ "rand 0.10.4",
+ "schnellru",
+ "subspace-core-primitives",
+ "subspace-das",
+ "subspace-data-segments",
+ "subspace-networking",
+ "subspace-process",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "sc-domains"
 version = "0.1.0"
 dependencies = [

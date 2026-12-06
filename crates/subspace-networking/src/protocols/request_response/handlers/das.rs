@@ -1,0 +1,165 @@
+//! Request-response protocols of data availability sampling (AIP-7, PoC-4 design Section 4).
+//!
+//! - `/subspace/das-sample/0.1.0` ([`DasSampleRequest`]): up to [`DasSampleRequest::MAX_GROUPS`]
+//!   cell groups of one row of a data segment; per group, the 16 cells and the group's KZG
+//!   multi-proof, or nothing if the server does not hold it.
+//! - `/subspace/das-row/0.1.0` ([`DasRowRequest`]): a whole row (the record, 1 MiB) and its
+//!   proof set (192 KiB), for custody: the writer's push, replication among custodians, repair,
+//!   and reconstruction.
+//! - `/subspace/das-row-offer/0.1.0` ([`DasRowOfferRequest`]): the push in the other direction.
+//!   The offerer names rows; the receiver answers which it accepts and then fetches them from the
+//!   offerer with [`DasRowRequest`], so that a node never accepts unsolicited megabytes.
+//!
+//! Messages carry plain bytes; checking them (`subspace-das`) and serving them (`sc-das`) is up
+//! to the caller. A sample's index fields are those of the request.
+
+use crate::protocols::request_response::handlers::generic_request_handler::{
+    GenericRequest, GenericRequestHandler,
+};
+use crate::utils::multihash::{Multihash, MultihashCode};
+use parity_scale_codec::{Decode, Encode};
+
+/// Cells per group (`c`).
+pub const DAS_CELLS_PER_GROUP: usize = 16;
+/// Bytes of a cell (a 32-byte scalar).
+pub const DAS_CELL_BYTES: usize = 32;
+/// Bytes of a KZG proof (a compressed G1 point).
+pub const DAS_PROOF_BYTES: usize = 48;
+
+/// The DHT key of a custody topic: `subspace-das`'s 32-byte custody key wrapped in a multihash,
+/// placed in the XOR metric as piece-cache keys are.
+pub fn das_custody_multihash(custody_key: &[u8; 32]) -> Multihash {
+    Multihash::wrap(u64::from(MultihashCode::DasCustodyKey), custody_key)
+        .expect("Input never exceeds allocated size; qed")
+}
+
+/// Samples of one row: several cell groups per request, because a sampler's draws on the same
+/// row go to the same custodians.
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode)]
+pub struct DasSampleRequest {
+    /// Data segment index
+    pub data_index: u64,
+    /// Row (piece position in the segment)
+    pub row: u8,
+    /// Cell groups, each below 4,096; at most [`Self::MAX_GROUPS`]
+    pub groups: Vec<u16>,
+}
+
+impl DasSampleRequest {
+    /// Max groups per request.
+    pub const MAX_GROUPS: usize = 16;
+}
+
+impl GenericRequest for DasSampleRequest {
+    const PROTOCOL_NAME: &'static str = "/subspace/das-sample/0.1.0";
+    const LOG_TARGET: &'static str = "das-sample-request-response-handler";
+    type Response = DasSampleResponse;
+}
+
+/// One group's cells and multi-proof.
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode)]
+pub struct DasGroupCells {
+    /// The 16 cells, in the order of the group's columns
+    pub cells: [[u8; DAS_CELL_BYTES]; DAS_CELLS_PER_GROUP],
+    /// The group's multi-proof against the row commitment
+    pub proof: [u8; DAS_PROOF_BYTES],
+}
+
+/// Samples of one row, in the order of the request's groups.
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode)]
+pub struct DasSampleResponse {
+    /// Per requested group, its cells and proof if the server holds them
+    pub groups: Vec<Option<DasGroupCells>>,
+}
+
+/// Sample request handler
+pub type DasSampleRequestHandler = GenericRequestHandler<DasSampleRequest>;
+
+/// A whole row of a data segment.
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode)]
+pub struct DasRowRequest {
+    /// Data segment index
+    pub data_index: u64,
+    /// Row (piece position in the segment)
+    pub row: u8,
+}
+
+impl GenericRequest for DasRowRequest {
+    const PROTOCOL_NAME: &'static str = "/subspace/das-row/0.1.0";
+    const LOG_TARGET: &'static str = "das-row-request-response-handler";
+    type Response = DasRowResponse;
+}
+
+/// A row: the record and its proof set, if the server holds them.
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode)]
+pub struct DasRowResponse {
+    /// The record (2^15 32-byte chunks, 1 MiB)
+    pub record: Option<Vec<u8>>,
+    /// The record's proof set (4,096 multi-proofs, 192 KiB)
+    pub proof_set: Option<Vec<u8>>,
+}
+
+/// Row request handler
+pub type DasRowRequestHandler = GenericRequestHandler<DasRowRequest>;
+
+/// An offer of rows of one data segment; the receiver fetches the rows it accepts from the
+/// offerer with [`DasRowRequest`].
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode)]
+pub struct DasRowOfferRequest {
+    /// Data segment index
+    pub data_index: u64,
+    /// Rows offered
+    pub rows: Vec<u8>,
+}
+
+impl GenericRequest for DasRowOfferRequest {
+    const PROTOCOL_NAME: &'static str = "/subspace/das-row-offer/0.1.0";
+    const LOG_TARGET: &'static str = "das-row-offer-request-response-handler";
+    type Response = DasRowOfferResponse;
+}
+
+/// The rows of an offer that the receiver will fetch.
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode)]
+pub struct DasRowOfferResponse {
+    /// Rows accepted
+    pub accepted: Vec<u8>,
+}
+
+/// Row offer request handler
+pub type DasRowOfferRequestHandler = GenericRequestHandler<DasRowOfferRequest>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encoded_sizes() {
+        let group = DasGroupCells {
+            cells: [[7; DAS_CELL_BYTES]; DAS_CELLS_PER_GROUP],
+            proof: [9; DAS_PROOF_BYTES],
+        };
+        // 512 cell bytes and 48 proof bytes, with no length prefixes for fixed arrays.
+        assert_eq!(group.encoded_size(), 560);
+        let response = DasSampleResponse {
+            groups: vec![Some(group.clone()), None],
+        };
+        // Vec length (1 byte compact), Option tags (1 byte each).
+        assert_eq!(response.encoded_size(), 1 + 1 + 560 + 1);
+        assert_eq!(
+            DasSampleResponse::decode(&mut response.encode().as_slice()).unwrap(),
+            response
+        );
+        let request = DasSampleRequest {
+            data_index: 5,
+            row: 3,
+            groups: vec![1, 4095],
+        };
+        assert_eq!(request.encoded_size(), 8 + 1 + 1 + 4);
+        let key = das_custody_multihash(&[1; 32]);
+        assert_eq!(key.digest(), &[1; 32]);
+        assert!(matches!(
+            MultihashCode::try_from(key.code()),
+            Ok(MultihashCode::DasCustodyKey)
+        ));
+    }
+}

@@ -13,11 +13,13 @@
 //! - [`proof_set`]: FK20 multi-proofs of all 4,096 groups of a row (the writer's proof set,
 //!   4,096 × 48 bytes = 192 KiB), a single group's multi-proof on demand, and the batched
 //!   check of a whole proof set with one random linear combination.
-//! - [`sample`]: the 664-byte [`sample::Sample`] and its verification (multi-proof against
-//!   `C_row` on the group's coset, and `C_row` against the segment commitment).
+//! - [`sample`]: the 568-byte [`sample::Sample`] (AIP-7 Section 2) and its verification: the
+//!   multi-proof against `C_row` on the group's coset, with `C_row` taken from the segment's
+//!   checked commitment manifest.
 //! - [`custody`]: strata, custody keys, and `S_e`.
 //! - [`manifest`]: the commitment-manifest consistency check (`extend_commitments` over the
-//!   128 source record commitments).
+//!   128 source record commitments), and [`manifest::CheckedManifest`], the 256 record
+//!   commitments a sampler keeps after the check.
 //!
 //! # Ordering (natural, not bit-reversed)
 //!
@@ -41,8 +43,7 @@
 //!
 //! Rows are piece positions within the segment: source and parity interleaved, as the
 //! archiver and `subspace-data-segments` lay them out (even rows source record `r / 2`, odd
-//! rows parity), and the row's witness opens the segment commitment at position `row` of the
-//! 256-point domain.
+//! rows parity); row `r`'s commitment is entry `r` of the extended manifest.
 
 pub mod custody;
 pub mod grid;
@@ -57,6 +58,7 @@ mod curve;
 pub use grid::{
     CELLS_PER_GROUP, COLUMNS, DataIndex, GROUPS_PER_ROW, GroupIndex, ROWS, RowIndex, SampleId,
 };
+pub use manifest::CheckedManifest;
 pub use proof_set::ProofSet;
 pub use row::Row;
 pub use sample::Sample;

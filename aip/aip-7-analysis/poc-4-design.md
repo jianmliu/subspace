@@ -131,7 +131,21 @@ The writer's push uses the same protocol in the other direction (`DasRowOffer`: 
 
 [`crates/subspace-das`](../../crates/subspace-das) implements the grid (columns in natural order: even columns are the record's chunks, odd ones the erasure-coding extension, as farmers' s-buckets), row extension, FK20 proof sets in natural group order, the 664-byte sample and its verification, the batched proof-set check, custody keys and strata, and the manifest check. Tests pin the ordering against the archiver and farmer code, compare FK20 with on-demand proofs, and reject every corrupted sample field and every single-bit flip of an encoded sample. On one core ([`das_costs/`](./das_costs/)): FK20 7.88 s per record (0.56 core-hours per segment; AIP-7 cites 8.0 s); a sample's multi-proof check 1.49 ms, and 2.5–2.8 ms with decoding and the row witness; the **batched check of a row's 4,096 proofs 113 ms**, against about 6.1 s one by one; a custodian's full check of a row about 0.6 s; the manifest check about 0.1 s.
 
-Two findings, adopted in AIP-7 Section 2: the sample's 8 index bytes carry a 40-bit `data_index`; and since a sampler that has checked the manifest already knows every record commitment, samples drop the row commitment and its witness (568 bytes, about 1.5 ms per check). `subspace-das` still encodes the 664-byte form with both fields; step 2 switches it to the 568-byte form.
+Two findings, adopted in AIP-7 Section 2: the sample's 8 index bytes carry a 40-bit `data_index`; and since a sampler that has checked the manifest already knows every record commitment, samples drop the row commitment and its witness (568 bytes, about 1.5 ms per check). Step 2 switched `subspace-das` to the 568-byte form.
+
+## 11b. Step 2 results
+
+`subspace-das` now encodes 568-byte samples and takes `C_row` from a `CheckedManifest` (a full sample check: 1.52 ms on one core). `subspace-networking` gained `/subspace/das-sample/0.1.0`, `/subspace/das-row/0.1.0` and `/subspace/das-row-offer/0.1.0` (the writer's push) and a DHT key type for custody keys. The new crate [`crates/sc-das`](../../crates/sc-das) holds custody, the sampler, the writer push and an in-process test network (`examples/das_testnet.rs`); full results in [`das_testnet/`](./das_testnet/).
+
+In networks of 16 and 32 nodes (2 segments, r_c = 4, S_e up to 4):
+
+- **Custody:** every row got exactly 4 holders; self-assigned custodians matched the true 4 closest for 100% of topics, and lookups matched them for 100% of up to 32,768 lookups (static network, complete routing tables). Filling custody took about 250 s per era, bound by 0.36 s per custodian row check on 3 shared cores; the writer uploads 2.4 times the source.
+- **Honest sampling:** every node found every segment available, with no failed requests; 75 groups (41.6 KiB) per node per segment. One node alone: median 0.15 s per segment, of which 0.10 s is the manifest check. All nodes at once: 2.4–5 s, bound by the shared CPU.
+- **Serving vs sampling:** the mean is 1.00 (an accounting identity), but per node it ranges from about 0.5 to 2.2, tracking the uneven number of custody topics XOR placement gives a node (correlation 0.97).
+- **Silent custodians** (a quarter of nodes): still available everywhere through retries; median about 8 s per segment.
+- **Withholding writer** (129 whole rows, or half the groups of 129 rows): 0 nodes found it available; the verdict comes at the timeout T_s ≈ 31 s. No false alarms in 400 honest node-segments.
+
+Fixed during the runs: `GenericRequestHandler` serves one request at a time and drops beyond a queue of 50, which caused 3 false alarms at 16 nodes. Custodians now keep the extension their check computed, and samplers retry in rounds with back-off and doubling timeouts. About 0.1% of lookups missed custodians in one era; samplers now look up once more after a failed round. Deviation: a custodian's check skips the record-commitment MSM, since the batched proof-set check already binds the record to `C_row`, which brings it from 0.6 s to 0.36 s (to revisit in AIP-7 Section 5). Not done: reconstructors, churn and handover at era change, selective custodians and fork choice, networks above 32 nodes, real bandwidth limits.
 
 ## 11. Work breakdown
 
