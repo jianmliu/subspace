@@ -295,6 +295,305 @@ Smaller changes, needed whichever rule is chosen:
 - Make reconstruction finish before archiving depth a stated requirement, not only a liveness aid. It is what removes the attacks at `α` ≤ 0.33. The measured 137–335 s also stays under `T_retry` × 6 s = 360 s, but only just.
 
 
+## Fourth round: several contested blocks, searched adversaries, propagation tails and halts (`sim4.py`)
+
+[`sim4.py`](./sim4.py) tests R5h, the archiving guard now in AIP-7 Section 4 (every node, both chains, persistent, `m` = 6, hold `H` = 12 s). It covers the four limitations that round 3 left open:
+- several contested blocks;
+- an adversary found by search instead of written by hand;
+- heavy-tailed propagation;
+- finality halts as a function of `α`, the healing time and `H`.
+
+R3p, R4 and R5 are kept as controls.
+
+Raw results:
+
+| File | Content |
+|---|---|
+| `sim4_valid1.csv` | Check against `sim3.py`, one contested block |
+| `sim4_multi.csv` | Several contested blocks, R5h |
+| `sim4_multi_ctrl.csv` | Several contested blocks, R3p and R5 |
+| `sim4_search.csv` | Evolutionary searches: top 3 per generation and the final checks |
+| `sim4_delays.csv` | Delay percentiles of each delay model |
+| `sim4_tails.csv` | Heavy-tailed propagation × `H` |
+| `sim4_halt.csv` | Halts vs `α`, healing time and `H`, and rule tweaks |
+| `sim4_margin4.csv` | Margin `m` = 0, 2, 4 and 6 |
+
+```bash
+python3 sim4.py valid1 100 R3p,R5h > sim4_valid1.csv
+python3 sim4.py multi 48 R5h > sim4_multi.csv          # or by layout: python3 sim4.py multi 48 R5h par2,par3
+python3 sim4.py multi 12 R3p,R5 > sim4_multi_ctrl.csv
+python3 sim4.py search R5h a33q50 1 10 20 40 1500 split [H]   # one search: RULE[:TWEAK] SCENARIO SEED GENS POP RUNS FINAL OBJECTIVE [H]
+python3 sim4.py search R5h a33q50 1 8 16 30 1000 halt
+python3 sim4.py delays > sim4_delays.csv
+python3 sim4.py tails 40 R5h unif,ln1,slow0.1x10       # delay models x H = 0, 6, 12, 24, 48 s
+python3 sim4.py halt 50 R5h 12 recon,early,reg,budget,tau700,tau900,never
+python3 sim4.py halt 30 R5h 12 never,budget,tau700 rel,relboth,gh
+python3 sim4.py margin4 100 R5h > sim4_margin4.csv
+python3 sim4.py trace 7 jump R5h 0.33 0.5 never par2 slow0.1x10 12
+```
+
+Every cell and every search evaluation has its own seed, so the files can be split across processes. They were made on 2 processes, on a machine shared with Rust builds (load average 7–65).
+
+### Method (changes from `sim3.py`)
+
+- **Chains** are identified, as in `sim2.py`, by the set of contested (`mark_live`) blocks they contain.
+  - Two chains share every block below their fork point `F` = min `h(B_j)` − 1, the minimum over the contested blocks in one chain but not the other.
+  - Every node is updated event by event, as in `sim3.py`.
+  - Contested block `B_j` is created by the adversary at `t_j` = `j` × spacing (30 s or 300 s), on the public tip of its base chain.
+- **Layouts:**
+
+  | Layout | Contested blocks | Kind |
+  |---|---|---|
+  | `chain2`, `chain3` | Each `B_j` on `B_{j-1}`'s chain | stacked, "sequential" |
+  | `par2`, `par3` | Each `B_j` on the chain without contested blocks | conflicting, "overlapping" |
+  | `mixed3` | `B_1` stacked on `B_0`; `B_2` conflicting with `B_0` | both |
+
+  Convinced sets are drawn independently per blob, or one set for all blobs (`corr`).
+- **R5h with several forks.** A *side* of `F` is the set of chains that share the block at `F` + 1; its height is the highest such chain the node has seen.
+  - Margin: a node does not archive past `F` while another side is heavier than its own chain or within `m`.
+  - Guard: once a side was seen at depth (`K` above `F`) while heavier than every other side or within `m` of it, the node never archives a branch without that side's block at `F` + 1. This applies from the point where the branch leaves that side, which can be below `F`.
+  - Hold: crossing the parent of any contested block the node has seen needs the conditions to hold for `H`. Each fork point has its own hold.
+  - With one contested block, this is `sim3.py`'s R5h.
+- **Adversaries.**
+  - `sim3.py`'s scripted strategies, each aimed at a pair of chains `X` (the adversary's own line of contested blocks) and `Y`:
+    - `/first` (default): the chain without contested blocks;
+    - `/last`: `X` without its last contested block;
+    - `/rival`: the latest conflicting contested chain.
+  - `param`: a parameterised strategy that generalises `rush`, `flip` and `jump`. It has 14 parameters:
+    - the public lead of `X` and how far below it `Y` is published;
+    - when to fire (depth + 0–32 blocks);
+    - the leads that group A sees for `X` and group B sees for `Y` (0–15 blocks each);
+    - who is in group A (fast, slow, random, convinced fast or slow; 10–90%);
+    - the delay between the two deliveries (−20 to +24 s);
+    - what happens after firing: all blocks to `Y` or to `X`, `split` (extend each side privately and hand it only to its group), `jump` to either side, or `level`;
+    - when the data goes to which nodes.
+- **Search.** Evolutionary search per scenario, with two objectives:
+  - split: share of runs that split, plus 0.01 × how far the second side got through its hold;
+  - halt: share of runs where every node stalled.
+  - Main scenarios: 10 generations × 20 parameter sets × 40 runs (8,000 runs). Others: 8 × 16 × 30 (3,840).
+  - The two best sets are then re-run on 1,000–1,500 fresh runs each. Only those re-runs are reported.
+- **Propagation tails.** Node `i` keeps its base delay `d_i` ~ U(0.5, 3) s. Delay models multiply it for each delivery, capped at 600 s:
+
+  | Model | Multiplier |
+  |---|---|
+  | `lnS` | log-normal, median 1, `σ` = `S` |
+  | `parA` | Pareto, shape `A`, minimum 1 |
+  | `slowFxM` | a share `F` of nodes always has `M` × `d_i` |
+
+  The adversary still reaches chosen nodes in 0.05 s.
+- **Healing time `τ`**, from PoC-4:
+
+  | Scenario | `τ` | Source |
+  |---|---|---|
+  | `recon` | U(141, 334) s | step 4, automatic trigger |
+  | `early` | 9.8 s + U(139, 234) s | step 4, early start |
+  | `reg` | U(305, 316) s | step 5, reconstructor registry |
+  | `budget` | U(563, 623) s | step 5, re-sampling budget, 593 s measured |
+  | `tau700`, `tau900` | 700 s, 900 s | stress |
+  | `never` | ∞ | no reconstructor, or unrecoverable data |
+
+- **Metrics.**
+  - A **halt** is a run in which no honest node finalizes past the fork within 700 blocks.
+  - **Zero counts** are given with their 95% upper bound, 3/`n`.
+
+### Check against `sim3.py` (one contested block, data never, 2,000 runs per row)
+
+| Rule, `α` | splits, `sim4` | splits, `sim3` (8,000 runs) | halts, `sim4` | halts, `sim3` |
+|---|---|---|---|---|
+| R3p, 0.33 | 3 (0.15%) | 21 (0.26%) | 0 | 0 |
+| R3p, 0.4 | 42 (2.1%) | 194 (2.4%) | 0 | 0 |
+| R5h, 0.33 | 0 | 0 | 66 (3.3%) | 347 (4.3%) |
+| R5h, 0.4 | 0 | 0 | 356 (17.8%) | 1,342 (16.8%) |
+
+### 1. Several contested blocks
+
+Two or three contested blocks; 12 layout configurations; 10–13 scripted strategies (`/first`, `/last`, `/rival` pairs); `q` ∈ {0.17, 0.5, 0.75}; 48 runs per cell. Halts are counted over runs.
+
+| Layout | R5h runs | splits | halts, never, `α` = 0.25 | 0.33 | 0.4 | halts, `recon`, `α` = 0.4 |
+|---|---|---|---|---|---|---|
+| `chain2` (spacing 30 s, both `corr` settings; 300 s, `corr`) | 17,280 | 0 | 0.9% | 3.1% | 11.8% | 2.2% |
+| `chain3` (same) | 17,280 | 0 | 0.3% | 2.7% | 10.1% | 1.7% |
+| `par2` (spacing 30 s and 300 s) | 11,520 | 0 | 1.0% | 5.9% | 16.6% | 2.3% |
+| `par3` (same) | 11,520 | 0 | 1.5% | 5.5% | 16.7% | 2.2% |
+| `mixed3` (same) | 14,976 | 0 | 2.1% | 4.8% | 12.6% | 2.2% |
+| **all** | **72,576** | **0** (≤ 4.1 × 10⁻⁵) | | | | |
+| one block, for comparison (`sim4_halt.csv`) | | | 0.8% | 3.7% | 16% | 2.3% |
+
+Controls on the same grid (12 runs per cell, 4,536 runs per column):
+
+| Rule | splits, never, `α` = 0.25 | 0.33 | 0.4 | splits, `recon`, `α` = 0.4 |
+|---|---|---|---|---|
+| R3p (AIP-7 before R5h) | 1 | 29 (0.64%) | 127 (2.8%) | 17 |
+| R5 (R5h without the hold) | 0 | 6 (0.13%) | 73 (1.6%) | 2 |
+
+- **R5h never split with several contested blocks.**
+- **Several contested blocks give weaker rules more room.**
+  - R5 split 2.5 times as often as with one block at `α` = 0.33 (0.13% against `sim3`'s 0.05%). R3p and R5 also split with reconstruction at `α` = 0.4.
+  - Most of these splits came from the new pairings: `jump/last` (R3p: 28 runs, R5: 25), `jump/rival` (12, 16) and `rush1/last` (59, 14).
+  - The adversary aims at the fork of one contested block while honest nodes are spread over three or four chains, so its group of target nodes is smaller and easier to hand a view.
+- **Halts are about as frequent as with one block.** They are somewhat more frequent with conflicting contested blocks: 5.5–5.9% at `α` = 0.33, against 3.7% with one block.
+
+### 2. A searched adversary (still not an optimal one)
+
+Final checks only; the counts are runs that split or halted. Except where noted, the data never reaches unconvinced nodes, with one contested block and uniform delays.
+
+| Rule | Scenario | Best scripted strategy | Searched |
+|---|---|---|---|
+| R4 | splits, `α` = 0.33, `q` = 0.5 | 0.9% (`sim3`, pooled) | **13.3%** (133 of 1,000) |
+| R5 | splits, `α` = 0.4, `q` = 0.5 | 0.9% (`sim3`, pooled) | **11.5%** (115 of 1,000) |
+| R5h | splits, 8 scenarios: `α` 0.33 and 0.4; `q` 0.17–0.75; `recon`; `chain3`; `par3` | 0 | **0** in 19,000 final runs, plus 43,200 runs during the search (≤ 4.8 × 10⁻⁵) |
+| R5h | halts, `α` = 0.33, `q` = 0.5 | 3.7% (pooled) | **35.2%** (352 of 1,000) |
+| R5h | halts, `α` = 0.25, `q` = 0.5 | 0.8% | **21.5%** (215 of 1,000) |
+| R5h | halts, `recon`, `α` = 0.4 | 2.3% | 5.3% |
+| R5h | halts, `budget` (593 s), `α` = 0.33 / 0.25 | 0 / 0 | 0.2% / 0 |
+
+- **The search is much stronger than the scripted strategies.** It found splits in R4 and R5 15 and 13 times as often as round 3 did, and halts in R5h nearly ten times as often.
+- **It found no split in R5h with delays bounded by 3 s.** That matches the argument of round 3: a split needs two groups whose views stay more than 2`m` + 1 blocks apart for the whole hold. Blocks handed to one group reach the other by honest relay within 3 s.
+- **Worst halt found** (`α` = 0.33, `q` = 0.5; 35% of runs):
+  - It never serves the data to unconvinced nodes, and keeps the chain through `B` five blocks ahead in public.
+  - At depth + 8 it gives the slower 40% of convinced nodes that chain ahead by 1. One second later it gives everyone else the other chain ahead by 8. Then it keeps the public chains level.
+  - Both guards fire on almost every node, and no node can archive either side.
+- **Healing at the budgeted speed is enough.** With the data healed in about 593 s, the halt search found 0 halts at `α` = 0.25 and 2 of 1,000 at 0.33.
+
+### 3. Propagation tails
+
+Delay per delivery (`sim4_delays.csv`), and runs that split with the scripted strategies `static`, `rush1`, `rushm`, `flip` and `jump`. Settings: `α` 0.33 and 0.4, `q` 0.5 and 0.75, data never; 800 runs per cell. `H` = 0 is R5.
+
+| Delay model | p99 | p99.9 | max | `H` = 0 | 6 s | 12 s | 24 s | 48 s |
+|---|---|---|---|---|---|---|---|---|
+| `unif` (`sim3`) | 3.0 s | 3.0 s | 3 s | 5 | 0 | 0 | 0 | 0 |
+| `ln0.5` | 6.9 s | 10.4 s | 27 s | 9 | 0 | 0 | 0 | 0 |
+| `par3` | 9.4 s | 19.3 s | 189 s | 16 | 1 | 0 | 0 | 0 |
+| `ln1` | 19.5 s | 42.4 s | 320 s | 18 | 6 | 1 | 0 | 0 |
+| `par2` | 19.0 s | 62.1 s | 600 s | 28 | 6 | 1 | 0 | 0 |
+| `slow0.1x10` | 27.9 s | 29.7 s | 30 s | 17 | 0 | 0 | 0 | 0 |
+| `par1.5` | 40.0 s | 193 s | 600 s | 31 | 14 | 4 | 0 | 0 |
+| `ln1.5` | 60.5 s | 206 s | 600 s | 39 | 18 | 5 | 1 | 0 |
+| `slow0.1x10+ln1` | 63.9 s | 197 s | 600 s | 40 | 15 | 2 | 0 | 0 |
+| `slow0.25x10` | 29.1 s | 29.9 s | 30 s | 50 | 1 | 1 | 1 | 0 |
+
+Searched adversary under R5h, `α` = 0.33, `q` = 0.5 (final checks, runs that split):
+
+| Delay model | `H` = 12 s | 24 s | 48 s |
+|---|---|---|---|
+| `ln1` | 7 of 1,500 (0.47%) | 0 of 3,000 | 0 of 3,000 |
+| `slow0.1x10` (10% of nodes always 5–30 s late) | 12 of 1,500; second search 13 of 1,500 (0.87%) | 2 of 1,500 (0.13%) | 0 of 3,000 |
+
+- **R5h splits once some honest deliveries take longer than `H`/2.**
+  - Almost every split was `jump` (scripted), or a searched variant of it. The fast group archives the chain through `B`; one or two nodes that receive blocks late archive the other chain.
+  - Example: with `slow0.1x10` and `H` = 12 s, the minority side was 1–2 nodes, mostly slow ones (30 s).
+- **What matters is how slow the slowest protected node is, not the median.**
+  - Per-delivery tails up to `ln1` (p99 19 s, p99.9 42 s) were covered by `H` = 24 s against both the scripted and the searched adversary.
+  - Nodes that are always 30 s late still split at `H` = 24 s (2 of 1,500) and only stopped at 48 s.
+  - Rule of thumb from these runs: `H` ≥ 2 × the delay of a persistently slow honest node, and `H` ≥ the p99.9 of per-delivery delay. `H` = 12 s is safe only if every honest node gets every block within about 6 s.
+- **A longer hold costs little.**
+  - Finality with the static adversary: 914–951 s for `H` from 0 to 48 s, under uniform delays.
+  - Halts rise with `H`: in the tails grid with uniform delays, 62 of 800 runs at `H` = 0 (R5), 114 at 6–24 s and 153 at 48 s.
+
+### 4. Finality halts
+
+R5h, `H` = 12 s, one contested block. Pooled over the five scripted strategies and `q` 0.17–0.88; 1,000 runs per cell.
+
+| Data reaches the unconvinced nodes | `α` = 0.1 | 0.2 | 0.25 | 0.33 | 0.4 (stress) |
+|---|---|---|---|---|---|
+| `recon`, 141–334 s | 0 | 0 | 0 | 0 | 2.3% |
+| `early`, 149–244 s | 0 | 0 | 0 | 0 | 2.9% |
+| `reg`, 305–316 s | 0 | 0 | 0 | 0 | 3.3% |
+| `budget`, about 593 s | 0 | 0 | 0 | 0 | 3.7% |
+| `tau700`, 700 s | 0 | 0 | 0 | 0 | 5.7% |
+| `tau900`, 900 s | 0 | 0 | 0 | 0.2% | 6.2% |
+| `never` | 0 | 0.3% | 0.8% | 3.7% | 16.0% |
+
+- **With healing before archiving depth there is no halt at `α` ≤ 0.33.** That holds for the 593 s of the re-sampling budget too (0 of 16,000 runs at `α` ≤ 0.33 across `recon`, `early`, `reg` and `budget`).
+- **Halts start once healing is later than depth.** At `α` = 0.33 they appear from about 900 s; at `α` = 0.4 (above AIP-7's assumptions) they occur even with `recon`.
+
+Halts by `H` (data never, 600 runs per cell; 1,000 at 12 s):
+
+| `α` | `H` = 6 s | 12 s | 24 s | 48 s |
+|---|---|---|---|---|
+| 0.33 | 4.5% | 3.7% | 5.2% | 6.3% |
+| 0.4 | 13.7% | 16.0% | 21.5% | 21.0% |
+
+**Rule tweaks** (R5h, `H` = 12 s, data never; 600 runs per cell; `margin4`: 2,000):
+
+| Tweak | Halts, `α` = 0.33 | Halts, 0.4 | Splits, 0.33 | Splits, 0.4 | Searched splits, `α` = 0.33 |
+|---|---|---|---|---|---|
+| none (R5h) | 3.7% | 16.0% | 0 | 0 | 0 |
+| `rel`: guard released after leading by 50 blocks for 600 s | 1.3% | 4.8% | **26** | **60** | **120 of 1,000** |
+| `relboth`: `rel`, only after both guards fired | 2.3% | 3.8% | **33** | **52** | 5 of 1,000 |
+| `gh`: the guard fires only after holding for `H` | 4.2% | 17.0% | 0 | 0 | not run |
+| `m` = 4 (`sim4_margin4.csv`) | 3.7% | 14.1% | 0 | 0 | not run |
+| `m` = 2 | 2.4% | 13.3% | 0 | 0 | not run |
+| **`m` = 0** | **0.75%** | **3.1%** | 0 | 0 | 0 (`α` 0.33 and 0.4, `par3`; 9,000 runs); 3 of 1,500 with `ln1` |
+
+The `m` = 6 baseline in `margin4` (2,000 runs) is 5.4% and 17.5%; the first row is from `sim4_halt.csv`.
+
+- **Releasing the guard after a clear win reintroduces splits.**
+  - Nodes that have archived the losing chain keep building on it. `overtake`-type play can then make the other chain win by 50 blocks.
+  - Releasing only after a level race (`relboth`) is no safer.
+- **A smaller margin lowers halts and found no new split.**
+  - With `m` = 0 (archive the heavier side once it has held for `H`), halts fell from 5.4% to 0.75% at `α` = 0.33 and from 17.5% to 3.1% at 0.4.
+  - The halt search fell from 35% to 7.8%.
+  - No split with delays bounded by 3 s, against the scripted or the searched adversary.
+  - Under `ln1` tails it split as R5h with `m` = 6 does (3 against 7 of 1,500).
+  - Why it helps: the guard fires on a side only if that side was not lighter at depth, so fewer races fire both guards.
+  - Not adopted: tested with one contested block only (and one `par3` search), and `m` is what protects against forks shorter than the hold.
+
+### Findings
+
+1. **R5h held in every test with propagation within `H`/2.**
+   - 0 splits in 72,576 runs with two or three contested blocks, stacked and conflicting.
+   - 0 in 62,200 searched runs (43,200 during the search, 19,000 in final checks).
+   - The search found splits in R4 and R5 13–15 times as often as the scripted strategies, so it was not weak.
+   - This is still evidence, not proof: the search covers a 14-parameter family, not all strategies.
+2. **`H` must be set from the slow end of the honest network.**
+   - With 10% of nodes always about 30 s late, `H` = 12 s split 0.9% of searched runs and `H` = 24 s 0.13%; `H` = 48 s split none.
+   - Per-delivery log-normal tails with p99.9 = 42 s needed `H` = 24 s.
+   - The nodes that split off are the slow ones. A node cannot be protected by a hold shorter than twice its own lag.
+3. **Halts are the real cost, and a stronger adversary makes them much more likely.**
+   - The searched adversary halted finality on every node in 35% of runs at `α` = 0.33 when the data was withheld past depth (round 3: 4%).
+   - Healing before depth removes halts at `α` ≤ 0.33. That includes the re-sampling budget's 593 s, but the margin to depth (about 600–1,100 s here) is thin.
+4. **No tweak tried lowers halts at no cost.** Releasing a fired guard splits. `m` = 0 cut halts by a factor of 5–7 with no split found, but needs more testing before it is proposed.
+
+### Proposed AIP-7 wording
+
+Section 4, third guard bullet (replacing "for `H` = 12 s, at least twice the block propagation bound"):
+
+> It archives past `F` only after the conditions to do so have held without interruption for `H`. `H` MUST be at least twice the propagation delay of the slowest honest node the guarantee is meant to cover, and at least the 99.9th percentile of block delivery delay measured on the network. The proposed value is `H` = 48 s; 12 s suffices only where every honest node receives every block within 6 s. A node that observes its own block arrival lag above `H`/2 SHOULD NOT archive past a contested fork point until its lag has stayed below `H`/2 for `H`.
+
+The self-check in the last sentence was not simulated. In Section 7, set `H` to 48 s with the note "≥ 2 × the slowest honest node's propagation delay; simulation: with 10% of nodes 30 s late, 12 s split 0.9% of searched runs, 24 s 0.13%, 48 s none".
+
+Security considerations: replace "Safety assumes block propagation within `H`/2" and the halt figure with:
+
+> Safety assumes that every block reaches every honest node within `H`/2. A node whose delay exceeds that can be split off from the rest (simulation: 1–2 slow nodes in 0.9% of runs with `H` = 12 s and 10% of nodes 30 s late). If the data is withheld from part of the honest nodes past archiving depth, an adversary with a third of block production can halt finality on every node: in 4% of runs with scripted strategies and in 35% with a searched one (`α` = 0.33). With the data healed before depth, including at the budgeted 593 s, no node halted for `α` ≤ 0.33 (16,000 runs).
+
+Not proposed, but worth a follow-up: margin `m` = 0 together with the hold. It cut halts by a factor of 5–7 with no split found.
+
+### Limitations
+
+- The searched adversary covers one parameterised family, with 3,840–8,000 runs per search and 1,000–1,500 runs per final check. It is stronger than round 3's, not optimal.
+- Several contested blocks were run with the scripted strategies, and the search covered only `chain3` and `par3`. Forks inside one chain are still merged by height.
+- Tail models are independent per delivery, or a fixed slow share. Real gossip has correlated delays (a slow region, an overloaded node), and the adversary in the simulation reaches its targets in 0.05 s whatever the tail.
+- The interpretation of R5h with several forks (a side, a guard applying below `F`, one hold per fork point) is `sim4.py`'s. AIP-7 does not spell it out.
+- Halts are counted at a horizon of 700 blocks, as in round 3. Healing times are drawn from PoC-4's measured ranges; the 593 s budget figure is one measurement.
+- The rule tweaks were tested with one contested block, and `m` = 0 against one tail model only.
+
+### 中文摘要（第四轮）
+
+- **范围**：第四轮（`sim4.py`）检验 AIP-7 现行的 R5h 规则（所有节点、两条链、持久保护、`m` = 6、保持时间 `H` = 12 秒），补上第三轮留下的四项局限：多个争议区块、搜索出的对手、重尾传播延迟、最终性全网停顿。
+- **多个争议区块**：2–3 个，叠加、冲突或混合，间隔 30 秒或 300 秒，配合各种自适应策略。R5h 在 72,576 次运行中分叉 0 次（95% 上界 4.1×10⁻⁵）。对照规则在多区块下更易分叉：R5 在 `α` = 0.33 时 0.13%，R3p 为 0.64%。
+- **进化搜索对手**（14 个参数，非最优）：
+  - 让 R4、R5 的分叉率达到 13.3% 和 11.5%，约为脚本策略的 15 倍；
+  - 传播延迟不超过 3 秒时，R5h 在 62,200 次运行中仍分叉 0 次；
+  - 数据扣到归档深度之后时，`α` = 0.33 下 35% 的运行全网停顿（脚本策略约 4%）。
+- **传播延迟重尾**：
+  - 部分投递超过 `H`/2 时 R5h 会分叉，被分出去的是慢节点。10% 的节点固定慢约 30 秒时，`H` = 12 秒分叉 0.9%，24 秒 0.13%，48 秒为 0；对数正态尾（p99.9 = 42 秒）需要 `H` = 24 秒。
+  - 结论：`H` 应不小于最慢的受保护诚实节点延迟的两倍，且不小于 p99.9 投递延迟。建议 `H` = 48 秒，最终性只增加数十秒。
+- **停顿**：数据在归档深度之前愈合（包括重抽样预算下的 593 秒）时，`α` ≤ 0.33 无停顿（16,000 次）；愈合晚于约 900 秒、或数据从不到达时才出现停顿。
+- **规则修改**：
+  - 胜出 50 块后解除保护会重新引入分叉；
+  - 把余量降到 `m` = 0 可将停顿减少 5–7 倍，未发现分叉，但只测了单个争议区块，暂不建议采用。
+
 ## Limitations
 
 - Block weight is block count; Subspace's solution-range weighting is not modelled.
