@@ -1112,16 +1112,13 @@ impl pallet_data_domain::Config for Runtime {
     type MaxOpenPublishChallenges = ConstU32<15>;
     type ExitDelay = ConstU32<20>;
     type WeightInfo = pallet_data_domain::weights::SubstrateWeight<Runtime>;
-    #[cfg(feature = "runtime-benchmarks")]
     type BenchmarkHelper = DataDomainBenchmarkHelper;
 }
 
 /// The benchmarks of `pallet-data-domain` start from empty storage: its randomness source
 /// (`pallet-subspace`) needs a block randomness.
-#[cfg(feature = "runtime-benchmarks")]
 pub struct DataDomainBenchmarkHelper;
 
-#[cfg(feature = "runtime-benchmarks")]
 impl pallet_data_domain::BenchmarkHelper for DataDomainBenchmarkHelper {
     fn prepare_randomness() {
         pallet_subspace::BlockRandomness::<Runtime>::put(

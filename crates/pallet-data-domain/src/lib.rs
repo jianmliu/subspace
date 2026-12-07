@@ -38,15 +38,15 @@ pub mod weights;
 pub use pallet::*;
 pub use weights::WeightInfo;
 
-/// What a runtime prepares for the benchmarks.
-#[cfg(feature = "runtime-benchmarks")]
+/// What a runtime prepares for the benchmarks. Always part of `Config` (not only with
+/// `runtime-benchmarks`), so that crates implementing `Config` do not need the feature when
+/// another crate turns it on.
 pub trait BenchmarkHelper {
     /// Makes `Config::Randomness` usable in a benchmark's empty state (for example, sets the
     /// block randomness it reads).
     fn prepare_randomness();
 }
 
-#[cfg(feature = "runtime-benchmarks")]
 impl BenchmarkHelper for () {
     fn prepare_randomness() {}
 }
@@ -351,8 +351,7 @@ pub mod pallet {
         type ExitDelay: Get<BlockNumberFor<Self>>;
         /// Weights of the calls (`weights.rs`, from `benchmarking.rs`).
         type WeightInfo: crate::WeightInfo;
-        /// Benchmark set-up the runtime provides.
-        #[cfg(feature = "runtime-benchmarks")]
+        /// Benchmark set-up the runtime provides (`()` outside benchmarks).
         type BenchmarkHelper: crate::BenchmarkHelper;
     }
 
