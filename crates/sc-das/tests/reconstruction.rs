@@ -5,9 +5,8 @@
 
 mod support;
 
-use sc_das::node::PullReport;
 use std::time::{Duration, Instant};
-use subspace_das::{DataIndex, ROWS};
+use subspace_das::{DataIndex, ROWS, RowIndex};
 use support::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -23,7 +22,7 @@ async fn reconstruction() {
     let rows: Vec<u8> = (0..127).map(|i| (2 * i + 1) as u8).collect();
     push_and_leave(&net, d, &rows).await;
     let (pulled, passes) = collect(&net, d).await;
-    assert_eq!(pulled, 127, "{}; {passes:?}", row_transfers(&net));
+    assert_eq!(pulled, 127, "{}; {passes}", row_transfers(&net));
     let report = net.reconstructor.reconstruct_segment(d, 2).await;
     assert_eq!(report.held, 127);
     assert!(!report.complete, "{report:?}");
@@ -42,7 +41,7 @@ async fn reconstruction() {
     rows.extend([0, 2, 4, 6]);
     push_and_leave(&net, d, &rows).await;
     let (pulled, passes) = collect(&net, d).await;
-    assert_eq!(pulled, 130, "{}; {passes:?}", row_transfers(&net));
+    assert_eq!(pulled, 130, "{}; {passes}", row_transfers(&net));
     let report = net.reconstructor.reconstruct_segment(d, 2).await;
     assert!(report.complete, "{report:?}");
     assert_eq!(report.recovered, ROWS - 130);
@@ -69,14 +68,29 @@ async fn reconstruction() {
 /// The reconstructor collects rows in passes of 4 s while a pass still gets rows, as the
 /// automatic reconstruction does (`ReconstructPolicy::collect_passes`). Within a pass, the rows
 /// that were never pushed hold their pull slots, retrying, until the pass ends; past that, each
-/// row is tried once, and a try can fail (a custodian lookup can miss: on Windows CI one pass
-/// got 124 of 127 rows). Returns the rows pulled and the reports of the passes.
-async fn collect(net: &Net, d: DataIndex) -> (usize, Vec<PullReport>) {
+/// row is tried once, with the custodians of its cached lookup, which under load can have missed
+/// them (on Windows CI two passes got 118 of 127 rows). So before each further pass, the
+/// lookups of the rows still missing are dropped. Returns the rows pulled and a description of
+/// the passes, with how many of the rows still missing some node holds.
+async fn collect(net: &Net, d: DataIndex) -> (usize, String) {
+    let reconstructor = &net.reconstructor;
+    let missing = || -> Vec<RowIndex> {
+        (0..=u8::MAX)
+            .map(RowIndex)
+            .filter(|&r| !reconstructor.store.contains(&(d, r)))
+            .collect()
+    };
     let mut passes = Vec::new();
     let mut pulled = 0;
-    for _ in 0..5 {
-        let report = net
-            .reconstructor
+    for pass in 0..5 {
+        if pass > 0 {
+            for r in missing() {
+                reconstructor
+                    .custody
+                    .forget(&reconstructor.custody.key(d, r));
+            }
+        }
+        let report = reconstructor
             .collect_segment(d, Instant::now() + Duration::from_secs(4))
             .await;
         pulled += report.pulled;
@@ -86,5 +100,16 @@ async fn collect(net: &Net, d: DataIndex) -> (usize, Vec<PullReport>) {
             break;
         }
     }
+    let held_elsewhere = missing()
+        .into_iter()
+        .filter(|r| holders(net, d, r.0) > 0)
+        .count();
+    let passes = format!(
+        "{held_elsewhere} missing rows held by custodians; passes (pulled, failed, elapsed): {:?}",
+        passes
+            .iter()
+            .map(|p| (p.pulled, p.failed, p.elapsed))
+            .collect::<Vec<_>>()
+    );
     (pulled, passes)
 }
