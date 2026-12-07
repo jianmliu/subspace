@@ -16091,6 +16091,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "subspace-history-roots"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-lock",
+ "clap",
+ "frame-system",
+ "futures",
+ "hex",
+ "jsonrpsee",
+ "rand 0.10.4",
+ "rayon",
+ "serde_json",
+ "sp-core",
+ "sp-keyring",
+ "subspace-archiving",
+ "subspace-core-primitives",
+ "subspace-erasure-coding",
+ "subspace-kzg",
+ "subspace-networking",
+ "subspace-poc2-tools",
+ "subspace-rpc-primitives",
+ "subspace-runtime",
+ "subspace-verification",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "subspace-kzg"
 version = "0.1.0"
 dependencies = [
