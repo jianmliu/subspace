@@ -1,0 +1,8 @@
+- era 1 β 0.125 segment 0: reconstructor collected 237 rows, recovered 19 (complete true) in 116 s
+- era 1 β 0.125 segment 1: reconstructor collected 237 rows, recovered 19 (complete true) in 93 s
+- era 1 β 0.25 segment 0: reconstructor collected 211 rows, recovered 45 (complete true) in 153 s
+- era 1 β 0.25 segment 1: reconstructor collected 211 rows, recovered 45 (complete true) in 155 s
+- era 2 β 0.125 segment 10: reconstructor collected 245 rows, recovered 11 (complete true) in 69 s
+- era 2 β 0.125 segment 11: reconstructor collected 245 rows, recovered 11 (complete true) in 69 s
+- era 2 β 0.25 segment 10: reconstructor collected 247 rows, recovered 9 (complete true) in 60 s
+- era 2 β 0.25 segment 11: reconstructor collected 247 rows, recovered 9 (complete true) in 59 s

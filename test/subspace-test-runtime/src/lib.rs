@@ -46,8 +46,8 @@ use frame_support::traits::fungible::Inspect;
 use frame_support::traits::fungible::Mutate;
 use frame_support::traits::tokens::WithdrawConsequence;
 use frame_support::traits::{
-    ConstU8, ConstU16, ConstU32, ConstU64, ConstU128, Currency, Everything, ExistenceRequirement,
-    Get, Imbalance, VariantCount, WithdrawReasons,
+    ConstBool, ConstU8, ConstU16, ConstU32, ConstU64, ConstU128, Currency, Everything,
+    ExistenceRequirement, Get, Imbalance, VariantCount, WithdrawReasons,
 };
 use frame_support::weights::constants::{ParityDbWeight, WEIGHT_REF_TIME_PER_SECOND};
 use frame_support::weights::{ConstantMultiplier, Weight};
@@ -314,6 +314,11 @@ parameter_types! {
     pub TransactionWeightFee: Balance = 100_000 * SHANNON;
 }
 
+parameter_types! {
+    pub const StorageTicketParams: pallet_subspace::tickets::TicketParams =
+        pallet_subspace::tickets::TicketParams::AIP6;
+}
+
 impl pallet_subspace::Config for Runtime {
     type SubspaceOrigin = pallet_subspace::EnsureSubspaceOrigin;
     type BlockAuthoringDelay = BlockAuthoringDelay;
@@ -334,6 +339,16 @@ impl pallet_subspace::Config for Runtime {
     type WeightInfo = pallet_subspace::weights::SubstrateWeight<Runtime>;
     type BlockSlotCount = BlockSlotCount;
     type ExtensionWeightInfo = pallet_subspace::extensions::weights::SubstrateWeight<Runtime>;
+    // PoC-2: D_v, live-set version activation delay (short for tests; AIP-3 proposes 100 blocks)
+    type LiveSetActivationDelay = ConstU32<5>;
+    // PoC-2: B_max and T_open (AIP-6 Section 8)
+    type MaxBlobSegments = ConstU32<4096>;
+    type BlobOpenTimeout = ConstU32<100>;
+    // PoC-2: G and x (AIP-3 Section 9: one era, 10% per era)
+    type HardExpiryGracePeriod = ConstU32<10>;
+    type HardExpiryRatePermille = ConstU32<100>;
+    // PoC-2: storage tickets (AIP-6 Sections 5.4 and 8)
+    type TicketParams = StorageTicketParams;
 }
 
 impl pallet_timestamp::Config for Runtime {
@@ -1059,6 +1074,43 @@ impl pallet_multisig::Config for Runtime {
     type BlockNumberProvider = System;
 }
 
+// PoC-5 (AIP-4 Data Domain): the pallet with the L1 test values of the PoC-5 design (short eras
+// and windows, as in the pallet's mock), balances in milli-AI3.
+parameter_types! {
+    pub const DataDomainPalletId: PalletId = PalletId(*b"datadomn");
+}
+
+impl pallet_data_domain::Config for Runtime {
+    type Currency = Balances;
+    type Randomness = Subspace;
+    type PalletId = DataDomainPalletId;
+    type Replicas = ConstU32<3>;
+    type MaxReplicas = ConstU32<8>;
+    type MarginNumerator = ConstU32<2>;
+    type MarginDenominator = ConstU32<1>;
+    type MinBond = ConstU128<{ AI3 }>;
+    type MaxRecords = ConstU32<4096>;
+    type MaxOperators = ConstU32<4096>;
+    type EraLength = ConstU32<100>;
+    type IngestionWindow = ConstU32<50>;
+    type MaxAssignmentAttempts = ConstU32<64>;
+    type IngestionChallenges = ConstBool<true>;
+    type ChallengeBond = ConstU128<{ AI3 }>;
+    type AnswerCompensation = ConstU128<{ AI3 / 10 }>;
+    type FaultCompensation = ConstU128<{ 3 * AI3 / 10 }>;
+    type BeaconDelay = ConstU32<2>;
+    type PublishWindow = ConstU32<10>;
+    type AnswerWindow = ConstU32<10>;
+    type SlashPerMille = ConstU32<100>;
+    type ChallengerSharePerMille = ConstU32<500>;
+    type MaxStrikes = ConstU8<2>;
+    type MaxWidth = ConstU32<4>;
+    type AuditVolume = ConstU64<{ 1 << 30 }>;
+    type PublishChallengeWindow = ConstU32<10>;
+    type PublishDeposit = ConstU128<{ AI3 / 20 }>;
+    type ExitDelay = ConstU32<20>;
+}
+
 construct_runtime!(
     pub struct Runtime {
         System: frame_system = 0,
@@ -1085,6 +1137,9 @@ construct_runtime!(
 
         // Multisig
         Multisig: pallet_multisig = 90,
+
+        // PoC-5: AIP-4 Data Domain
+        DataDomain: pallet_data_domain = 95,
 
         // Reserve some room for other pallets as we'll remove sudo pallet eventually.
         Sudo: pallet_sudo = 100,
@@ -1573,6 +1628,83 @@ impl_runtime_apis! {
 
         fn block_weight() -> Weight {
             System::block_weight().total()
+        }
+
+        // PoC-2: the φ split and data slots (AIP-3, AIP-6)
+        fn history_slots() -> u16 {
+            Subspace::history_slots()
+        }
+
+        fn data_slot_piece_check_params(
+            witness: subspace_core_primitives::solutions::DataSlotWitness,
+        ) -> sp_consensus_subspace::DataSlotPieceCheckParams {
+            Subspace::data_slot_piece_check_params_for_next_block(&witness)
+        }
+
+        fn active_live_set_version() -> Option<u32> {
+            Subspace::active_live_set_version_for_next_block()
+        }
+
+        fn live_set(
+            version: u32,
+        ) -> Option<Vec<subspace_core_primitives::segments::DataSegmentIndex>> {
+            Subspace::live_set(version)
+        }
+
+        fn live_set_memberships(
+            version: u32,
+            live_indexes: Vec<u64>,
+        ) -> Option<Vec<Option<(
+            subspace_core_primitives::segments::DataSegmentIndex,
+            subspace_core_primitives::solutions::LiveSetProof,
+        )>>> {
+            Subspace::live_set_memberships(version, &live_indexes)
+        }
+
+        fn data_segment_count() -> u64 {
+            Subspace::data_segment_count()
+        }
+
+        fn submit_ticket_extrinsic(
+            signed_ticket: sp_consensus_subspace::SignedTicket<PublicKey>,
+        ) -> Result<(), sp_consensus_subspace::TicketSubmissionError> {
+            let sp_consensus_subspace::SignedTicket { ticket, signature } = signed_ticket;
+            let sp_consensus_subspace::Ticket::V0 {
+                slot,
+                solution,
+                proof_of_time,
+            } = ticket;
+            Subspace::submit_ticket(sp_consensus_subspace::SignedTicket {
+                ticket: sp_consensus_subspace::Ticket::V0 {
+                    slot,
+                    solution: solution.into_reward_address_format::<RewardAddress, AccountId32>(),
+                    proof_of_time,
+                },
+                signature,
+            })
+        }
+
+        fn ticket_range() -> Option<subspace_core_primitives::solutions::SolutionRange> {
+            Subspace::ticket_range()
+        }
+
+        fn plotting_rate_estimate() -> Option<u64> {
+            Subspace::plotting_rate_estimate()
+        }
+
+        fn live_set_version_info(
+            version: u32,
+        ) -> Option<(subspace_core_primitives::hashes::Blake3Hash, u64)> {
+            Subspace::live_set_version_info(version)
+        }
+
+        fn data_segment(
+            index: subspace_core_primitives::segments::DataSegmentIndex,
+        ) -> Option<(
+            SegmentCommitment,
+            subspace_core_primitives::data_slots::DataSegmentStatus,
+        )> {
+            Subspace::data_segment(index)
         }
     }
 

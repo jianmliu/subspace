@@ -14,6 +14,7 @@ use prometheus_client::registry::Registry;
 use std::fs;
 use std::net::SocketAddr;
 use std::num::{NonZeroU8, NonZeroUsize};
+use std::path::PathBuf;
 use std::pin::pin;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -22,6 +23,7 @@ use subspace_core_primitives::PublicKey;
 use subspace_core_primitives::pieces::Record;
 use subspace_data_retrieval::piece_getter::PieceGetter;
 use subspace_erasure_coding::ErasureCoding;
+use subspace_farmer::data_slots::{DEFAULT_MAX_TICKETS_PER_SLOT, DataSlots};
 use subspace_farmer::farm::plotted_pieces::PlottedPieces;
 use subspace_farmer::farm::{PlottedSectors, SectorPlottingDetails, SectorUpdate};
 use subspace_farmer::farmer_cache::{FarmerCache, FarmerCaches};
@@ -238,6 +240,21 @@ pub(crate) struct FarmingArgs {
     /// By default, farmer will continue running if there are still other working farms.
     #[arg(long)]
     exit_on_farm_error: bool,
+    /// PoC-2: directory data-slot pieces are read from, laid out as
+    /// `<dir>/data-segment-<index>/piece-<position>.bin` (raw bytes of one piece each).
+    ///
+    /// Which piece a data slot gets, and the segment commitment it is checked against, come from
+    /// chain state; the files only supply bytes. Without this option data slots are left empty.
+    #[arg(long)]
+    poc2_data_pieces_dir: Option<PathBuf>,
+    /// PoC-2: seconds between data-slot refill passes over all sectors. A pass also runs on start
+    /// and every time the active live-set version changes.
+    #[arg(long, default_value_t = 300)]
+    poc2_refill_interval_secs: u64,
+    /// PoC-2: storage tickets each farm proves and submits per block slot at most (AIP-6 Section
+    /// 5.4.1), 0 for none. Tickets need the node's unsafe RPC `subspace_submitTicket`.
+    #[arg(long, default_value_t = DEFAULT_MAX_TICKETS_PER_SLOT)]
+    poc2_max_tickets_per_slot: usize,
 }
 
 fn cache_percentage_parser(s: &str) -> anyhow::Result<NonZeroU8> {
@@ -277,6 +294,9 @@ where
         disable_farm_locking,
         create,
         exit_on_farm_error,
+        poc2_data_pieces_dir,
+        poc2_refill_interval_secs,
+        poc2_max_tickets_per_slot,
     } = farming_args;
 
     let plot_cache = plot_cache.unwrap_or_else(|| {
@@ -382,6 +402,23 @@ where
         .await
         .map_err(|error| anyhow!("Failed to create caching proxy node client: {error}"))?;
 
+    // PoC-2: `H`, the active live set, data-slot pieces and witnesses for every plotter and farm
+    let data_slots = DataSlots::new(
+        Arc::new(node_client.clone()),
+        poc2_data_pieces_dir,
+        Duration::from_secs(poc2_refill_interval_secs),
+    )
+    .await
+    .map_err(|error| anyhow!("Failed to initialize data slots (PoC-2): {error}"))?;
+    data_slots.set_max_tickets_per_slot(poc2_max_tickets_per_slot);
+    if data_slots.max_pieces_in_sector() != farmer_app_info.protocol_info.max_pieces_in_sector {
+        return Err(anyhow!(
+            "Max pieces in sector from data slots info ({}) differs from farmer app info ({})",
+            data_slots.max_pieces_in_sector(),
+            farmer_app_info.protocol_info.max_pieces_in_sector
+        ));
+    }
+
     let out_connections = network_args.out_connections;
     let (node, mut node_runner) = {
         if network_args.bootstrap_nodes.is_empty() {
@@ -478,6 +515,7 @@ where
             kzg.clone(),
             erasure_coding.clone(),
             &mut registry,
+            Some(Arc::clone(&data_slots)),
         )
         .await?;
 
@@ -494,6 +532,7 @@ where
             kzg.clone(),
             erasure_coding.clone(),
             &mut registry,
+            Some(Arc::clone(&data_slots)),
         )?;
 
         if let Some(cpu_plotter) = maybe_cpu_plotter {
@@ -526,6 +565,7 @@ where
                     let erasure_coding = erasure_coding.clone();
                     let plotter = Arc::clone(&plotter);
                     let global_mutex = Arc::clone(&global_mutex);
+                    let data_slots = Arc::clone(&data_slots);
 
                     async move {
                     let farm_fut = SingleDiskFarm::new::<_, PosTable>(
@@ -550,6 +590,7 @@ where
                                 .unwrap_or(ReadSectorRecordChunksMode::ConcurrentChunks),
                             registry: Some(registry),
                             create,
+                            data_slots: Some(data_slots),
                         },
                         farm_index,
                     );
@@ -821,6 +862,7 @@ fn init_cpu_plotter<PG, PosTable>(
     kzg: Kzg,
     erasure_coding: ErasureCoding,
     registry: &mut Registry,
+    data_slots: Option<Arc<DataSlots>>,
 ) -> anyhow::Result<Option<CpuPlotter<PG, PosTable>>>
 where
     PG: PieceGetter + Clone + Send + Sync + 'static,
@@ -931,6 +973,7 @@ where
         kzg,
         erasure_coding,
         Some(registry),
+        data_slots,
     );
 
     Ok(Some(cpu_plotter))

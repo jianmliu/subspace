@@ -209,9 +209,14 @@ fn malformed_publications() {
     q.cts[0] = [0; 96];
     q.cts[0][0] = 0xc0; // the identity
     assert_eq!(check_published(&q, 1).err(), Some(Malformed::Ciphertext(0)));
+    // The identity commitment is accepted (an all-zero record commits to it); an identity
+    // ciphertext, above, is not, since it would make the key public for any record.
     let mut q = p.clone();
     q.com = [0; 48];
     q.com[0] = 0xc0;
+    assert!(check_published(&q, 1).is_ok());
+    let mut q = p.clone();
+    q.com[5] ^= 0x40; // off curve or not canonical
     assert_eq!(check_published(&q, 1).err(), Some(Malformed::Commitment));
     assert_eq!(check_published(&p, 2).err(), Some(Malformed::Width));
 }
@@ -268,6 +273,21 @@ fn publish_challenge() {
             &proof
         ),
         Ok(())
+    );
+    // the encoded form (ingestion and reads check the same proof, `poc5_fs_ingest`)
+    let com = rec.commitment_bytes();
+    let (yb, pb) = (y.to_bytes(), proof.to_bytes());
+    assert_eq!(
+        publish::verify_encoded(&setup.verifier(), &com, &data, &yb, &pb),
+        Ok(())
+    );
+    assert_eq!(
+        publish::verify_encoded(&setup.verifier(), &com, &data, &[0xff; 32], &pb),
+        Err(publish::PublishError::Encoding)
+    );
+    assert_eq!(
+        publish::verify_encoded(&setup.verifier(), &com, &data, &yb, &[0; 48]),
+        Err(publish::PublishError::Encoding)
     );
     // one wrong scalar: the point moves and the value no longer matches the opening
     let mut wrong = data.clone();

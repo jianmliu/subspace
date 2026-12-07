@@ -17,6 +17,8 @@ include = [
 
 [dependencies]
 parity-scale-codec.workspace = true
+# PoC-2: TypeInfo for DataSlotPieceCheckParams, returned by a runtime API
+scale-info = { workspace = true, features = ["derive"] }
 schnorrkel.workspace = true
 subspace-core-primitives.workspace = true
 subspace-kzg = { workspace = true, optional = true }
@@ -28,6 +30,7 @@ default = ["std", "kzg"]
 kzg = ["subspace-kzg"]
 std = [
     "parity-scale-codec/std",
+    "scale-info/std",
     "schnorrkel/std",
     "subspace-core-primitives/std",
     "subspace-kzg?/std",

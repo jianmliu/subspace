@@ -66,6 +66,24 @@ pub fn g1_decode(bytes: &[u8; 48]) -> Option<FsG1> {
     Some(FsG1(p))
 }
 
+/// A `G1` point from 48 compressed bytes: canonical, on the curve, in the subgroup, and the
+/// identity allowed. For KZG commitments and openings in the publish check: an all-zero record
+/// commits to the identity and opens to it at every point, and the check stays sound with it.
+pub fn g1_decode_or_identity(bytes: &[u8; 48]) -> Option<FsG1> {
+    let mut aff = blst_p1_affine::default();
+    let mut p = blst_p1::default();
+    unsafe {
+        if blst_p1_uncompress(&mut aff, bytes.as_ptr()) != BLST_ERROR::BLST_SUCCESS {
+            return None;
+        }
+        blst_p1_from_affine(&mut p, &aff);
+        if !blst_p1_in_g1(&p) {
+            return None;
+        }
+    }
+    Some(FsG1(p))
+}
+
 /// A `G2` point from 96 compressed bytes, with the same checks.
 pub fn g2_decode(bytes: &[u8; 96]) -> Option<FsG2> {
     let mut aff = blst_p2_affine::default();

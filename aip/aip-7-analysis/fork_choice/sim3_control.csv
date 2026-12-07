@@ -1,0 +1,7 @@
+table,rule,strategy,alpha,q,data,margin,nodes,runs,runs_split,runs_stalled,stalled_node_share,fin_p50_s,fin_p99_s,runs_held,held_node_share,held_lag_p50_s,held_lag_p90_s,held_lag_max_s
+control,R0,static,0.0,1.0,never,6,64,300,0,0,0.0,768.4,951.0,0,0.0,,,
+control,R3,static,0.0,1.0,never,6,64,300,0,0,0.0,776.4,908.1,0,0.0,,,
+control,R3p,static,0.0,1.0,never,6,64,300,0,0,0.0,769.3,924.3,0,0.0,,,
+control,R4,static,0.0,1.0,never,6,64,300,0,0,0.0,774.0,919.1,0,0.0,,,
+control,R5,static,0.0,1.0,never,6,64,300,0,0,0.0,771.1,936.8,0,0.0,,,
+control,R5h,static,0.0,1.0,never,6,64,300,0,0,0.0,787.1,926.2,0,0.0,,,

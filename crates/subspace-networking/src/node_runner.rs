@@ -55,7 +55,7 @@ const MAX_LISTEN_ADDRESSES: usize = 30;
 
 enum QueryResultSender {
     ClosestPeers {
-        sender: mpsc::UnboundedSender<PeerId>,
+        sender: mpsc::UnboundedSender<(PeerId, Vec<Multiaddr>)>,
         // Just holding onto permit while data structure is not dropped
         _permit: Option<OwnedSemaphorePermit>,
     },
@@ -923,7 +923,7 @@ impl NodeRunner {
                                 cancelled = Self::unbounded_send_and_cancel_on_error(
                                     &mut self.swarm.behaviour_mut().kademlia,
                                     sender,
-                                    peer.peer_id,
+                                    (peer.peer_id, peer.addrs),
                                     "GetClosestPeersOk",
                                     &id,
                                 ) || cancelled;
@@ -940,7 +940,7 @@ impl NodeRunner {
                                 cancelled = Self::unbounded_send_and_cancel_on_error(
                                     &mut self.swarm.behaviour_mut().kademlia,
                                     sender,
-                                    peer.peer_id,
+                                    (peer.peer_id, peer.addrs),
                                     "GetClosestPeersError::Timeout",
                                     &id,
                                 ) || cancelled;

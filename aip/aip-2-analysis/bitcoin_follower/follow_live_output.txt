@@ -1,0 +1,23 @@
+checkpoint: heights 977750..=977760 (retarget height), header-only, sources: mempool.space/api, blockstream.info/api
+is_validating: false; authoring allowed: Err(HeaderOnly)
+  poll 2: errors [("blockstream.info/api", "Transport(\"HTTP 429 Too Many Requests\")")]
+  poll 3: errors [("blockstream.info/api", "Transport(\"HTTP 429 Too Many Requests\")")]
+initial sync: 1201 headers (977760 -> 978961) in 221.8 s over 3 poll(s); tip 0000000000000000000136810f6daca8530dec869928324e0d5fe1d5f4158dc6
+tip timestamp 131 s before now; round 34574853: Synced at 978961; anchor 978947 (depth 15, MTP(h) − (T − Δ) = 42 s) 0000000000000000
+[1796527927] new tip 978962 00000000000000000001 (header time 43 s ago); round 34574853: Synced at 978962; anchor 978947 (depth 16, MTP(h) − (T − Δ) = 42 s) 0000000000000000
+[1796528050] new tip 978963 00000000000000000000 (header time 22 s ago); round 34574894: Synced at 978963; anchor 978948 (depth 16, MTP(h) − (T − Δ) = 263 s) 0000000000000000
+[1796528226] round 34574953: Synced at 978963; anchor 978948 (depth 16, MTP(h) − (T − Δ) = 86 s) 0000000000000000
+[1796528527] round 34575053: Synced at 978963; anchor 978949 (depth 15, MTP(h) − (T − Δ) = 1371 s) 0000000000000000
+[1796528782] new tip 978964 00000000000000000001 (header time 29 s ago); round 34575138: Synced at 978964; anchor 978949 (depth 16, MTP(h) − (T − Δ) = 1116 s) 0000000000000000
+[1796528828] round 34575153: Synced at 978964; anchor 978949 (depth 16, MTP(h) − (T − Δ) = 1071 s) 0000000000000000
+[1796529054] new tip 978966 00000000000000000000 (header time 11 s ago); round 34575229: Synced at 978966; anchor 978949 (depth 18, MTP(h) − (T − Δ) = 843 s) 0000000000000000
+[1796529128] round 34575253: Synced at 978966; anchor 978949 (depth 18, MTP(h) − (T − Δ) = 771 s) 0000000000000000
+[1796529266] new tip 978967 00000000000000000001 (header time -2 s ago); round 34575299: Synced at 978967; anchor 978949 (depth 19, MTP(h) − (T − Δ) = 633 s) 0000000000000000
+[1796529417] new tip 978968 00000000000000000000 (header time -338 s ago); round 34575350: Synced at 978968; anchor 978949 (depth 20, MTP(h) − (T − Δ) = 480 s) 0000000000000000
+[1796529429] round 34575354: Synced at 978968; anchor 978949 (depth 20, MTP(h) − (T − Δ) = 468 s) 0000000000000000
+[1796529568] new tip 978969 00000000000000000000 (header time -36 s ago); round 34575400: Synced at 978969; anchor 978949 (depth 21, MTP(h) − (T − Δ) = 330 s) 0000000000000000
+followed 30 min: 7 new tip(s), 0 reorganization(s), branches known: 0, splits: 0
+source blockstream.info/api: tip Some(978969), headers added 247, rejected 0, failed requests 3, last error Some("Transport(\"HTTP 429 Too Many Requests\")")
+source mempool.space/api: tip Some(978969), headers added 962, rejected 0, failed requests 2, last error Some("Transport(\"error sending request for url (https://mempool.space/api/block/00000000000000000001d4fcb9b5728fa668278a4767633a2026b5ea3f9745cc/header)\")")
+final: round 34575453: Synced at 978969; anchor 978949 (depth 21, MTP(h) − (T − Δ) = 171 s) 0000000000000000
+store: 1220 headers saved

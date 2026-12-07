@@ -1,0 +1,154 @@
+//! Shared set-up of the step-3 network tests.
+
+#![allow(dead_code)]
+
+use futures::future::join_all;
+use sc_das::testing::{start_node, zero_segment};
+use sc_das::writer::{load_segment, push_segment};
+use sc_das::{DasConfig, DasNode, EraParams, PendingFeed, ReconstructPolicy};
+
+use std::sync::Arc;
+
+use std::time::Duration;
+use subspace_das::{DasSetup, DataIndex, RowIndex};
+
+pub const NODES: usize = 8;
+
+pub struct Net {
+    pub nodes: Vec<Arc<DasNode>>,
+    pub writer: Arc<DasNode>,
+    pub reconstructor: Arc<DasNode>,
+    pub feed: Arc<PendingFeed>,
+}
+
+pub fn config() -> DasConfig {
+    DasConfig {
+        attempt_timeout: Duration::from_secs(2),
+        // Keep the requests a server receives at once below the 50 that the networking
+        // crate's request handler queues.
+        parallel_rows: 4,
+        sample_window: Duration::from_secs(30),
+        // Each node checks at most two pulled rows at a time, leaving CPU permits for
+        // verifying samples (all nodes share 4 cores here).
+        pull_parallel: 2,
+        extended_cache_rows: 256,
+        handover_overlap: Duration::from_secs(120),
+        // The availability loop (only `trigger.rs` starts it): short waits for a quick test.
+        resample_backoff: Duration::from_secs(3),
+        resample_backoff_max: Duration::from_secs(10),
+        reconstruct: ReconstructPolicy {
+            collect_window: Duration::from_secs(10),
+            backoff: Duration::from_secs(5),
+            max_attempts: 2,
+            ..ReconstructPolicy::default()
+        },
+        ..DasConfig::default()
+    }
+}
+
+pub async fn start() -> Net {
+    let setup = DasSetup::get();
+    let feed = Arc::new(PendingFeed::new(EraParams::default()));
+    let mut nodes = Vec::new();
+    let mut first = None;
+    for _ in 0..NODES {
+        let das = DasNode::new(Arc::clone(&setup), config(), Arc::clone(&feed));
+        let address = start_node(&das, first.iter().cloned().collect(), true).await;
+        first.get_or_insert(address);
+        nodes.push(das);
+    }
+    // The writer and the reconstructor are Kademlia clients: they custody nothing by placement.
+    let writer = DasNode::new(Arc::clone(&setup), config(), Arc::clone(&feed));
+    start_node(&writer, first.iter().cloned().collect(), false).await;
+    let reconstructor = DasNode::new(Arc::clone(&setup), config(), Arc::clone(&feed));
+    start_node(&reconstructor, first.iter().cloned().collect(), false).await;
+    reconstructor.set_reconstructor(true);
+    for _ in 0..2 {
+        join_all(nodes.iter().map(|n| async move {
+            let _ = n.node().bootstrap().await;
+        }))
+        .await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let _ = writer.node().bootstrap().await;
+    let _ = reconstructor.node().bootstrap().await;
+    let net = Net {
+        nodes,
+        writer,
+        reconstructor,
+        feed,
+    };
+    assign(&net, EraParams { era: 0, strata: 1 }).await;
+    net
+}
+
+pub async fn assign(net: &Net, params: EraParams) {
+    net.feed.set_era(params);
+    net.writer.custody.set_params(params);
+    net.reconstructor.custody.assign(params).await;
+    join_all(net.nodes.iter().map(|n| n.custody.assign(params))).await;
+}
+
+pub async fn settle(net: &Net) {
+    let mut stable = 0;
+    while stable < 4 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        if net.nodes.iter().all(|n| n.in_flight() == 0) {
+            stable += 1;
+        } else {
+            stable = 0;
+        }
+    }
+}
+
+pub fn holders(net: &Net, d: DataIndex, r: u8) -> usize {
+    net.nodes
+        .iter()
+        .filter(|n| n.store.contains(&(d, RowIndex(r))))
+        .count()
+}
+
+pub async fn sample_all(net: &Net, d: DataIndex) -> Vec<bool> {
+    let segment = net.feed.get(d).unwrap();
+    join_all(net.nodes.iter().map(|das| {
+        let segment = segment.clone();
+        async move {
+            let report = das.sample_segment(&segment).await;
+            if !report.available() && std::env::var("DAS_TEST_VERBOSE").is_ok() {
+                println!(
+                    "unavailable: verified {} of {}, custody missing {} pulled {}, failed rows {}, {:?}",
+                    report.verified,
+                    report.samples,
+                    report.custody_missing,
+                    report.custody_pulled,
+                    report.failed_rows.len(),
+                    report.elapsed
+                );
+            }
+            report.available()
+        }
+    }))
+    .await
+}
+
+/// The writer pushes `rows` of a zero segment and then leaves (its store is emptied).
+pub async fn push_and_leave(net: &Net, d: DataIndex, rows: &[u8]) {
+    let (announcement, all) = zero_segment(&DasSetup::get(), d);
+    net.feed.announce(announcement);
+    let pushed: Vec<_> = rows
+        .iter()
+        .map(|&r| (all[usize::from(r)].clone(), RowIndex(r)))
+        .collect();
+    load_segment(&net.writer, d, &pushed);
+    let report = push_segment(
+        &net.writer,
+        d,
+        rows.iter().map(|&r| RowIndex(r)).collect(),
+        16,
+    )
+    .await;
+    assert_eq!(report.pushed, rows.len(), "{report:?}");
+    settle(net).await;
+    net.writer.store.clear();
+    net.writer.set_silent(true);
+}

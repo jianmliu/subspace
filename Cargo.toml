@@ -169,6 +169,7 @@ parking_lot = "0.13.0"
 pem = "4.0.0"
 pin-project = "1.2.0"
 precompile-utils = { version = "0.1.0", git = "https://github.com/autonomys/frontier", rev = "599bdfa9da79fad8716e61ea14ab54f901981e50", default-features = false }
+primitive-types = { version = "0.13.1", default-features = false }
 prometheus = { version = "0.13.4", default-features = false }
 prometheus-client = "0.25.2"
 prop-test = "0.1.1"
@@ -217,7 +218,6 @@ sc-tracing = { git = "https://github.com/autonomys/polkadot-sdk", rev = "c2ece7a
 sc-transaction-pool = { git = "https://github.com/autonomys/polkadot-sdk", rev = "c2ece7ab11f8245193c3fe4c398e192e096e5394" }
 sc-transaction-pool-api = { git = "https://github.com/autonomys/polkadot-sdk", rev = "c2ece7ab11f8245193c3fe4c398e192e096e5394" }
 sc-utils = { git = "https://github.com/autonomys/polkadot-sdk", rev = "c2ece7ab11f8245193c3fe4c398e192e096e5394" }
-primitive-types = { version = "0.13.1", default-features = false }
 scale-info = { version = "2.11.6", default-features = false }
 schnellru = "0.2.4"
 schnorrkel = { version = "0.11.5", default-features = false }

@@ -1,0 +1,32 @@
+    Finished `release` profile [optimized] target(s) in 0.93s
+warning: the following packages contain code that will be rejected by a future version of Rust: static_init_macro v1.0.4
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running tests/measure.rs (target/release/build/data-domain-l1/8147c7edb2e49fae/out/measure-8147c7edb2e49fae)
+
+running 1 test
+test one_gib_live_and_migration ... load: 26.35 27.14 24.52 48/265 5042
+
+[gib] 1024 MiB, 1058 records: commitments and openings on 2 threads 487.4 s (921 ms per record per thread)
+[gib] upload to 3 operators: 26.1 s (3174 receipts)
+[gib] create to Live: 27.1 s, 6 blocks after the create block 2
+[gib] op Some(1): ingested 1058 records, verify 22.4 ms mean
+[gib] op Some(2): ingested 1058 records, verify 22.0 ms mean
+[gib] op Some(3): ingested 1058 records, verify 22.1 ms mean
+[gib] migration: 1058 records fetched in 12.5 s (84.4 records/s, 81.7 MiB/s); replacement Live after 13.5 s, 7 blocks
+[gib] call | n | apply median µs | apply max µs | validate median µs | len bytes | declared weight µs | fee (AI3)
+[gib] Balances::transfer_keep_alive | 7 | 183 | 238 | 314 | 150 | 97 | 0.000043
+[gib] DataDomain::challenge_answer | 4 | 332 | 424 | 338 | 170 | 60 | 0.000039
+[gib] DataDomain::challenge_commit | 5 | 206 | 368 | 229 | 162 | 80 | 0.000041
+[gib] DataDomain::challenge_publish | 4 | 1139 | 1158 | 308 | 733 | 152 | 0.000049
+[gib] DataDomain::create | 1 | 1257 | 1257 | 762 | 50987 | 221 | 0.000056
+[gib] DataDomain::migrate | 1 | 250 | 250 | 225 | 118 | 200 | 0.000053
+[gib] DataDomain::receipt | 4 | 182 | 306 | 431 | 114 | 60 | 0.000039
+[gib] DataDomain::register | 4 | 260 | 284 | 351 | 246 | 50 | 0.000038
+[gib] DataDomain::request_exit | 1 | 228 | 228 | 270 | 106 | 30 | 0.000036
+
+load: 24.79 27.80 26.85 3/236 5361
+
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 541.18s
+

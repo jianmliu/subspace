@@ -162,7 +162,51 @@ const_assert!(POT_ENTROPY_INJECTION_INTERVAL as u64 > POT_ENTROPY_INJECTION_DELA
 const_assert!(POT_ENTROPY_INJECTION_DELAY > BLOCK_AUTHORING_DELAY + 1);
 
 /// Era duration in blocks.
+#[cfg(not(feature = "poc2-dev-params"))]
 const ERA_DURATION_IN_BLOCKS: BlockNumber = 2016;
+/// PoC-2 dev chain: short eras, so that hard expiry (processed at era boundaries) happens within
+/// minutes. Solution range adjustment, when enabled, works with any era length.
+#[cfg(feature = "poc2-dev-params")]
+const ERA_DURATION_IN_BLOCKS: BlockNumber = 20;
+
+/// PoC-2: `D_v`, live-set version activation delay in blocks (AIP-3 proposes 100 blocks).
+#[cfg(not(feature = "poc2-dev-params"))]
+const LIVE_SET_ACTIVATION_DELAY: BlockNumber = 100;
+#[cfg(feature = "poc2-dev-params")]
+const LIVE_SET_ACTIVATION_DELAY: BlockNumber = 10;
+
+/// PoC-2: `T_open`, blocks within which an opened blob must be closed (AIP-6 Section 8: one era).
+#[cfg(not(feature = "poc2-dev-params"))]
+const BLOB_OPEN_TIMEOUT: BlockNumber = ERA_DURATION_IN_BLOCKS;
+#[cfg(feature = "poc2-dev-params")]
+const BLOB_OPEN_TIMEOUT: BlockNumber = 100;
+
+/// PoC-2: `G`, grace period between soft and hard expiry (AIP-3 Section 9: one era).
+#[cfg(not(feature = "poc2-dev-params"))]
+const HARD_EXPIRY_GRACE_PERIOD: BlockNumber = ERA_DURATION_IN_BLOCKS;
+#[cfg(feature = "poc2-dev-params")]
+const HARD_EXPIRY_GRACE_PERIOD: BlockNumber = 10;
+
+/// PoC-2: storage ticket parameters (AIP-6 Section 8).
+#[cfg(not(feature = "poc2-dev-params"))]
+const STORAGE_TICKET_PARAMS: pallet_subspace::tickets::TicketParams =
+    pallet_subspace::tickets::TicketParams::AIP6;
+/// PoC-2 dev chain: AIP-6 values, except that the ticket range is at least 3 times the voting
+/// range. A single farmer's sector then yields about 0.25 tickets a block for a one-segment live
+/// set (instead of about 0.08), so a blob reaches `Recoverable` within minutes of being plotted.
+/// At 16 times (about 1.3 a block) one farmer on a Mac mini M4 could not prove tickets fast
+/// enough (about 3 s each) and handled only about 40% of block slots, which the chain reads as
+/// low replication (implementation plan Section 5.4).
+#[cfg(feature = "poc2-dev-params")]
+const STORAGE_TICKET_PARAMS: pallet_subspace::tickets::TicketParams =
+    pallet_subspace::tickets::TicketParams {
+        min_range_multiplier: 3,
+        ..pallet_subspace::tickets::TicketParams::AIP6
+    };
+
+parameter_types! {
+    pub const StorageTicketParams: pallet_subspace::tickets::TicketParams = STORAGE_TICKET_PARAMS;
+}
 
 /// Tx range is adjusted every DOMAIN_TX_RANGE_ADJUSTMENT_INTERVAL blocks.
 const TX_RANGE_ADJUSTMENT_INTERVAL_BLOCKS: u64 = 100;
@@ -307,6 +351,16 @@ impl pallet_subspace::Config for Runtime {
     type WeightInfo = weights::pallet_subspace::WeightInfo<Runtime>;
     type BlockSlotCount = BlockSlotCount;
     type ExtensionWeightInfo = weights::pallet_subspace_extension::WeightInfo<Runtime>;
+    // PoC-2: D_v, live-set version activation delay (AIP-3 proposes 100 blocks)
+    type LiveSetActivationDelay = ConstU32<LIVE_SET_ACTIVATION_DELAY>;
+    // PoC-2: B_max and T_open (AIP-6 Section 8)
+    type MaxBlobSegments = ConstU32<4096>;
+    type BlobOpenTimeout = ConstU32<BLOB_OPEN_TIMEOUT>;
+    // PoC-2: G and x (AIP-3 Section 9: one era, 10% per era)
+    type HardExpiryGracePeriod = ConstU32<HARD_EXPIRY_GRACE_PERIOD>;
+    type HardExpiryRatePermille = ConstU32<100>;
+    // PoC-2: storage tickets (AIP-6 Sections 5.4 and 8)
+    type TicketParams = StorageTicketParams;
 }
 
 impl pallet_timestamp::Config for Runtime {
@@ -1573,6 +1627,83 @@ impl_runtime_apis! {
         fn block_weight() -> Weight {
             System::block_weight().total()
         }
+
+        // PoC-2: the φ split and data slots (AIP-3, AIP-6)
+        fn history_slots() -> u16 {
+            Subspace::history_slots()
+        }
+
+        fn data_slot_piece_check_params(
+            witness: subspace_core_primitives::solutions::DataSlotWitness,
+        ) -> sp_consensus_subspace::DataSlotPieceCheckParams {
+            Subspace::data_slot_piece_check_params_for_next_block(&witness)
+        }
+
+        fn active_live_set_version() -> Option<u32> {
+            Subspace::active_live_set_version_for_next_block()
+        }
+
+        fn live_set(
+            version: u32,
+        ) -> Option<Vec<subspace_core_primitives::segments::DataSegmentIndex>> {
+            Subspace::live_set(version)
+        }
+
+        fn live_set_memberships(
+            version: u32,
+            live_indexes: Vec<u64>,
+        ) -> Option<Vec<Option<(
+            subspace_core_primitives::segments::DataSegmentIndex,
+            subspace_core_primitives::solutions::LiveSetProof,
+        )>>> {
+            Subspace::live_set_memberships(version, &live_indexes)
+        }
+
+        fn data_segment_count() -> u64 {
+            Subspace::data_segment_count()
+        }
+
+        fn submit_ticket_extrinsic(
+            signed_ticket: sp_consensus_subspace::SignedTicket<PublicKey>,
+        ) -> Result<(), sp_consensus_subspace::TicketSubmissionError> {
+            let sp_consensus_subspace::SignedTicket { ticket, signature } = signed_ticket;
+            let sp_consensus_subspace::Ticket::V0 {
+                slot,
+                solution,
+                proof_of_time,
+            } = ticket;
+            Subspace::submit_ticket(sp_consensus_subspace::SignedTicket {
+                ticket: sp_consensus_subspace::Ticket::V0 {
+                    slot,
+                    solution: solution.into_reward_address_format::<RewardAddress, AccountId32>(),
+                    proof_of_time,
+                },
+                signature,
+            })
+        }
+
+        fn ticket_range() -> Option<subspace_core_primitives::solutions::SolutionRange> {
+            Subspace::ticket_range()
+        }
+
+        fn plotting_rate_estimate() -> Option<u64> {
+            Subspace::plotting_rate_estimate()
+        }
+
+        fn live_set_version_info(
+            version: u32,
+        ) -> Option<(subspace_core_primitives::hashes::Blake3Hash, u64)> {
+            Subspace::live_set_version_info(version)
+        }
+
+        fn data_segment(
+            index: subspace_core_primitives::segments::DataSegmentIndex,
+        ) -> Option<(
+            SegmentCommitment,
+            subspace_core_primitives::data_slots::DataSegmentStatus,
+        )> {
+            Subspace::data_segment(index)
+        }
     }
 
     impl sp_domains::DomainsApi<Block, DomainHeader> for Runtime {
@@ -1993,6 +2124,243 @@ impl_runtime_apis! {
 
             Ok(batches)
         }
+    }
+}
+
+#[cfg(test)]
+mod poc2_weight_bounds {
+    use crate::{Runtime, SubspaceBlockWeights};
+    use frame_support::dispatch::DispatchClass;
+    use frame_support::weights::Weight;
+    use frame_support::weights::constants::WEIGHT_REF_TIME_PER_MILLIS;
+    use pallet_subspace::WeightInfo as _;
+    use pallet_subspace::data_segments::{
+        ACTIVE_VERSION_LOOKUP_MAX_READS, OnInitializeBudget, hard_expiry_overhead,
+        live_set_changes_weight, on_initialize_budget, on_initialize_weight_bound,
+        soft_expiry_overhead,
+    };
+    use pallet_subspace::live_sum_tree::LIVE_SET_LEAF_UPDATES_PER_BLOCK;
+    use pallet_subspace::tickets::{
+        BLOB_TEST_WEIGHT_BUDGET, PROMOTION_SEGMENTS_PER_BLOCK, TICKET_ID_DELETIONS_PER_BLOCK,
+        max_blob_test_weight,
+    };
+
+    /// The runtime's benchmarked weights of `pallet-subspace`
+    type W = crate::weights::pallet_subspace::WeightInfo<Runtime>;
+    /// `B_max`
+    const MAX_BLOB_SEGMENTS: u32 = 4096;
+
+    fn millis(weight: Weight) -> u64 {
+        weight.ref_time() / WEIGHT_REF_TIME_PER_MILLIS
+    }
+
+    /// PoC-2 calls that declare their worst case must fit a block: a per-entry weight raised in
+    /// `process_live_set_changes` once made `advance_live_set_version` exceed it on the dev chain
+    /// while every pallet test (with zero database weights) still passed.
+    #[test]
+    fn poc2_declared_weights_fit_the_block() {
+        let weights = SubspaceBlockWeights::get();
+        let normal = weights
+            .get(DispatchClass::Normal)
+            .max_extrinsic
+            .expect("normal extrinsics are limited");
+        let operational = weights
+            .get(DispatchClass::Operational)
+            .max_extrinsic
+            .expect("operational extrinsics are limited");
+        let advance =
+            pallet_subspace::data_segments::advance_live_set_version_weight_bound::<Runtime>();
+        assert!(
+            advance.all_lte(normal),
+            "advance_live_set_version declares {advance:?}, more than {normal:?}"
+        );
+        // A ticket: verified by the extension, then counted
+        let ticket = pallet_subspace::tickets::submit_ticket_weight::<Runtime>().saturating_add(
+            pallet_subspace::tickets::ticket_verification_weight::<Runtime>(),
+        );
+        assert!(
+            ticket.all_lte(operational),
+            "ticket declares {ticket:?}, more than {operational:?}"
+        );
+        // A block's `T_blk` tickets together fit the operational class
+        let max_tickets = crate::StorageTicketParams::get().max_tickets_per_block;
+        let tickets = ticket.saturating_mul(u64::from(max_tickets));
+        let operational_total = weights
+            .get(DispatchClass::Operational)
+            .max_total
+            .expect("operational class is limited");
+        println!(
+            "{max_tickets} tickets a block: {} ms of the operational class's {} ms",
+            millis(tickets),
+            millis(operational_total)
+        );
+        assert!(
+            tickets.all_lte(operational_total),
+            "{max_tickets} tickets declare {tickets:?}, more than {operational_total:?}"
+        );
+        // Blob calls declare the largest blob
+        for (call, weight) in [
+            ("add_records", W::add_records()),
+            ("close_blob", W::close_blob(MAX_BLOB_SEGMENTS)),
+            ("set_blob_live", W::set_blob_live(MAX_BLOB_SEGMENTS)),
+            ("release_blob", W::release_blob(MAX_BLOB_SEGMENTS)),
+        ] {
+            assert!(
+                weight.all_lte(normal),
+                "{call} declares {weight:?}, more than {normal:?}"
+            );
+        }
+    }
+
+    /// Storage tickets rank below every signed transaction in the pool: `ChargeTransactionPayment`
+    /// gives even the largest untipped transaction a priority of at least 1.
+    #[test]
+    fn poc2_ticket_priority_below_normal_transactions() {
+        use frame_support::dispatch::DispatchInfo;
+        let max_block = SubspaceBlockWeights::get().max_block;
+        for (weight, len) in [(Weight::from_parts(1, 1), 1), (max_block, usize::MAX / 2)] {
+            let info = DispatchInfo {
+                call_weight: weight,
+                class: DispatchClass::Normal,
+                ..Default::default()
+            };
+            let priority =
+                pallet_transaction_payment::ChargeTransactionPayment::<Runtime>::get_priority(
+                    &info, len, 0, 0,
+                );
+            assert!(
+                pallet_subspace::tickets::TICKET_PRIORITY < priority,
+                "a ticket's priority is not below {priority}"
+            );
+        }
+    }
+
+    /// The measured blob tests of a block at the budget are within what the budget allows: the
+    /// budget plus one test of the largest blob.
+    #[test]
+    fn poc2_blob_test_budget_covers_the_measured_tests() {
+        let allowed = Weight::from_parts(BLOB_TEST_WEIGHT_BUDGET, 0)
+            .saturating_add(max_blob_test_weight::<Runtime>(MAX_BLOB_SEGMENTS));
+        let measured = W::run_blob_tests_at_budget();
+        assert!(
+            measured.ref_time() <= allowed.ref_time(),
+            "blob tests at the budget take {measured:?}, more than {allowed:?}"
+        );
+    }
+
+    /// PoC-2's mandatory work in one block's `on_initialize` (and the estimator's `on_finalize`,
+    /// charged there) at its worst: the shared PoC-2 budget, which the ticket work, expiry,
+    /// live-set changes and pruning share in that order, plus each lower-priority part's fixed
+    /// cost and guaranteed minimum once the budget is spent, plus the fixed per-block work outside
+    /// the budget. Each per-item weight is the larger of the benchmarked and the counted one. It
+    /// must fit a block (`max_block`).
+    #[test]
+    fn poc2_on_initialize_worst_case_fits_the_block() {
+        let max_block = SubspaceBlockWeights::get().max_block;
+        let db = <Runtime as frame_system::Config>::DbWeight::get();
+        let budget = on_initialize_budget::<Runtime>();
+
+        // The ticket work comes first, so its worst case must fit the budget whole: the slot
+        // bookkeeping (with the measured active-version lookup), the era start, blob tests at
+        // their own budget plus one test of the largest blob, promotions and identifier pruning
+        let tickets = [
+            (
+                "slot bookkeeping",
+                W::active_live_set_version_lookup()
+                    .max(db.reads(ACTIVE_VERSION_LOOKUP_MAX_READS))
+                    .saturating_add(db.reads_writes(10, 7)),
+            ),
+            ("ticket era", W::start_ticket_era()),
+            (
+                "blob tests",
+                Weight::from_parts(BLOB_TEST_WEIGHT_BUDGET, 0)
+                    .saturating_add(max_blob_test_weight::<Runtime>(MAX_BLOB_SEGMENTS)),
+            ),
+            (
+                "promotions",
+                W::process_promotions(PROMOTION_SEGMENTS_PER_BLOCK),
+            ),
+            (
+                "ticket identifiers",
+                W::prune_ticket_ids(TICKET_ID_DELETIONS_PER_BLOCK),
+            ),
+        ];
+        let ticket_total = tickets.iter().fold(Weight::zero(), |total, (_, weight)| {
+            total.saturating_add(*weight)
+        });
+        println!(
+            "PoC-2 ticket work at its worst: {} ms of the {} ms budget ({})",
+            millis(ticket_total),
+            millis(budget),
+            breakdown(&tickets)
+        );
+        assert!(
+            ticket_total.all_lte(budget),
+            "the ticket work's worst case {} ms exceeds the budget {} ms",
+            millis(ticket_total),
+            millis(budget)
+        );
+
+        let mut parts = on_initialize_weight_bound::<Runtime>().to_vec();
+        parts.extend([
+            // `PendingDataSlotHits` and `PendingBlockDataSlotHit`
+            ("pending data-slot hits", db.reads_writes(2, 4)),
+            ("block's data-slot hit", W::note_data_slot_solution()),
+            ("plotting rate", W::plotting_rate_on_finalize(0)),
+        ]);
+        let total = parts.iter().fold(Weight::zero(), |total, (_, weight)| {
+            total.saturating_add(*weight)
+        });
+        println!(
+            "PoC-2 on_initialize worst case: {} ms of {} ms ({})",
+            millis(total),
+            millis(max_block),
+            breakdown(&parts)
+        );
+        assert!(
+            total.all_lte(max_block),
+            "PoC-2 on_initialize worst case {} ms exceeds the block's {} ms: {}",
+            millis(total),
+            millis(max_block),
+            breakdown(&parts)
+        );
+
+        // Effective `B_live` (AIP-3 Section 4a): leaf updates (one change each, on the deepest
+        // tree) that fit what remains of the budget for live-set changes
+        let b_live = |remaining: Weight| {
+            let budget = OnInitializeBudget::with_limit(remaining);
+            (1..=LIVE_SET_LEAF_UPDATES_PER_BLOCK)
+                .take_while(|leaves| {
+                    budget.admits(live_set_changes_weight::<Runtime>(*leaves, *leaves))
+                })
+                .last()
+                .unwrap_or(0)
+        };
+        // Normal load: the ticket bookkeeping of every block and idle expiry
+        let normal = budget
+            .saturating_sub(tickets[0].1)
+            .saturating_sub(soft_expiry_overhead::<Runtime>())
+            .saturating_sub(hard_expiry_overhead::<Runtime>());
+        // Tickets at their worst, expiry idle (it waits for change-queue room, or has none)
+        let tickets_worst = normal.saturating_sub(ticket_total.saturating_sub(tickets[0].1));
+        println!(
+            "Effective B_live (deepest tree, one change per leaf): {} leaves under normal load \
+             ({} ms left), {} with the ticket work at its worst ({} ms left), {} guaranteed while \
+             expiry uses all that the ticket work leaves",
+            b_live(normal),
+            millis(normal),
+            b_live(tickets_worst),
+            millis(tickets_worst),
+            pallet_subspace::live_sum_tree::LIVE_SET_MIN_CHANGES_PER_BLOCK,
+        );
+    }
+
+    fn breakdown(parts: &[(&str, Weight)]) -> String {
+        parts
+            .iter()
+            .map(|(part, weight)| format!("{part} {} ms", millis(*weight)))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 

@@ -14,7 +14,15 @@ const BOND: Balance = 1_000;
 const C_ANS: Balance = 100;
 const G_RESP: Balance = 300;
 
+thread_local! {
+    /// The record objects are made of, if not the default one (see `all_zero_record_challenges`).
+    static RECORD: std::cell::RefCell<Option<Arc<Record>>> = const { std::cell::RefCell::new(None) };
+}
+
 fn record() -> Arc<Record> {
+    if let Some(r) = RECORD.with(|r| r.borrow().clone()) {
+        return r;
+    }
     static R: OnceLock<Arc<Record>> = OnceLock::new();
     R.get_or_init(|| {
         let setup = Setup::get();
@@ -465,6 +473,114 @@ fn publish_challenges() {
     });
 }
 
+/// An all-zero record commits to the identity and opens to the identity at every point: its
+/// publish answer is accepted (it used to be refused, so a replica holding such a record could
+/// not answer a publish challenge and was slashed).
+#[test]
+fn publish_answer_for_all_zero_record() {
+    new_test_ext(60, 1_000_000_000).execute_with(|| {
+        for a in 1..=3 {
+            assert_ok!(DataDomain::register(
+                RuntimeOrigin::signed(a),
+                100_000,
+                profile(a as u8),
+                BoundedVec::new(),
+                1
+            ));
+        }
+        let rec = Record::from_payload(&Setup::get(), &[]).unwrap();
+        let com = rec.commitment_bytes();
+        assert_eq!(com[0], 0xc0, "the identity");
+        let o = NextObjectId::<Test>::get();
+        assert_ok!(DataDomain::create(
+            RuntimeOrigin::signed(50),
+            H256([2; 32]),
+            ObjectKind::Mutable,
+            vec![com],
+            1_015_808,
+            3_000,
+            10,
+            50
+        ));
+        for op in replicas(o) {
+            assert_ok!(DataDomain::receipt(RuntimeOrigin::signed(owner(op)), o));
+        }
+        let a = replicas(o)[0];
+        let (y, pi) = publish::answer(&Setup::get(), &rec);
+        assert_ok!(DataDomain::publish_open(RuntimeOrigin::signed(45), o, a, 0));
+        assert_ok!(DataDomain::publish_answer(
+            RuntimeOrigin::signed(owner(a)),
+            0,
+            PublishAnswer {
+                data: vec![[0; 32]; RECORD_SCALARS],
+                com,
+                path: vec![],
+                y: y.to_bytes(),
+                proof: kzg::G1::to_bytes(&pi),
+            }
+        ));
+    });
+}
+
+/// A retrieval challenge on an all-zero record: the commitment is the identity, every share is
+/// the unit of GT and every honest opening is the identity. It used to be `Malformed`
+/// (`check_published` refused the identity) and the disputes refused identity openings, so a
+/// challenger that published a wrong β on such a record could not be disputed.
+#[test]
+fn all_zero_record_challenges() {
+    let zero = Arc::new(Record::from_payload(&Setup::get(), &[]).unwrap());
+    assert_eq!(zero.commitment_bytes()[0], 0xc0, "the identity");
+    RECORD.with(|r| *r.borrow_mut() = Some(zero.clone()));
+    new_test_ext(60, 1_000_000_000).execute_with(|| {
+        let o = setup_object(3, 3_000);
+        for op in replicas(o) {
+            assert_ok!(DataDomain::receipt(RuntimeOrigin::signed(owner(op)), o));
+        }
+        let target = replicas(o)[0];
+        let outsider = 40;
+
+        // An honest challenge is published and answered
+        let (id, key) = challenge(outsider, o, target, 1, |_| {});
+        assert!(Challenges::<Test>::get(id).unwrap().published.is_some());
+        let (k, proofs) = decapsulate(id);
+        assert_eq!(k, key);
+        assert!(proofs.iter().all(|p| p[0] == 0xc0));
+        assert_ok!(DataDomain::challenge_answer(
+            RuntimeOrigin::signed(owner(target)),
+            id,
+            k
+        ));
+        assert_eq!(outcome_of(id), Some(Outcome::Passed));
+
+        // D1: a wrong β, shown with the identity opening
+        let (id, _) = challenge(outsider, o, target, 2, |p| p.betas[0][31] ^= 1);
+        let c = Challenges::<Test>::get(id).unwrap();
+        let p = c.published.unwrap();
+        let d = ch::derive(&id, &p.beacon, &p.salt, 1, 1);
+        let beta = zero.evaluate(&d.alphas[0]).to_bytes();
+        let proof = kzg::G1::to_bytes(&zero.open(&Setup::get(), &d.alphas[0]));
+        assert_ok!(DataDomain::challenge_dispute_value(
+            RuntimeOrigin::signed(owner(target)),
+            id,
+            0,
+            beta,
+            proof
+        ));
+        assert_eq!(outcome_of(id), Some(Outcome::ChallengerFault));
+
+        // D2: an arbitrary key hash
+        let (id, _) = challenge(outsider, o, target, 3, |p| p.key_hash = [7; 32]);
+        let (_, proofs) = decapsulate(id);
+        assert_ok!(DataDomain::challenge_dispute_key(
+            RuntimeOrigin::signed(owner(target)),
+            id,
+            proofs
+        ));
+        assert_eq!(outcome_of(id), Some(Outcome::ChallengerFault));
+    });
+    RECORD.with(|r| *r.borrow_mut() = None);
+}
+
 #[test]
 fn exiting_operator_is_migrated() {
     new_test_ext(60, 1_000_000_000).execute_with(|| {
@@ -511,5 +627,32 @@ fn exiting_operator_is_migrated() {
         );
         go_to(System::block_number() + 20);
         assert_ok!(DataDomain::withdraw(RuntimeOrigin::signed(owner(leaving))));
+    });
+}
+
+/// Step 4 regression: a replica dropped for failing is not drawn again as its own replacement.
+/// With no other independent operator, repair waits (`RepairPending`).
+#[test]
+fn dropped_replica_is_not_its_own_replacement() {
+    new_test_ext(60, 1_000_000_000).execute_with(|| {
+        let o = setup_object(3, 3_000);
+        for op in replicas(o) {
+            assert_ok!(DataDomain::receipt(RuntimeOrigin::signed(owner(op)), o));
+        }
+        let reps = replicas(o);
+        let (auditor, target) = (reps[0], reps[1]);
+        for nonce in 1..=2 {
+            let (id, _) = challenge(owner(auditor), o, target, nonce, |_| {});
+            go_to(System::block_number() + 11);
+            assert_ok!(DataDomain::challenge_resolve(RuntimeOrigin::signed(99), id));
+            assert_eq!(outcome_of(id), Some(Outcome::Failed));
+            go_to(System::block_number() + 100);
+        }
+        assert!(!replicas(o).contains(&target));
+        assert_eq!(replicas(o).len(), 2);
+        assert!(System::events().iter().any(|r| matches!(
+            r.event,
+            RuntimeEvent::DataDomain(Event::RepairPending { object }) if object == o
+        )));
     });
 }

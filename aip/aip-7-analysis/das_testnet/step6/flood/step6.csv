@@ -1,0 +1,3 @@
+trial,run,mode,reconstructors,captured_rows,heal_all_ms,available_end,honest,convinced_first,recon_recovered,recon_covered,recon_left_to_others,recon_done_ms,recon_notices_sent,recon_started_received,recon_fk20_core_s,honest_recovered_notices,honest_fallback_hits,honest_fallback_requests,fake_requests_served,fakes_known_median,fakes_known_max,honest_knowing_all_reconstructors,registry_refused,honest_first_deferred
+1,RFO2,RFO,2,30,,32,48,24,30;30,0;0,0;0,579227;577509,63;65,0;0,792;782,20,62,149831,155556,39,40,0,0,0
+2,RF2,RF,2,30,561347,48,48,24,15;15,0;0,15;15,490065;487431,28;28,1;1,450;458,16,184,17724,8880,2,2,48,14964,0

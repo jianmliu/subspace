@@ -3,7 +3,7 @@
 use crate::curve::fr_decode;
 use crate::grid::{CELL_BYTES, CELLS_PER_GROUP, COLUMNS, GroupIndex, RECORD_SCALARS};
 use crate::setup::DasSetup;
-use kzg::{FFTFr, Fr as _, KZGSettings};
+use kzg::{FFTFr, Fr as _, G1 as _, KZGSettings};
 use rust_kzg_blst::types::fr::FsFr;
 use rust_kzg_blst::types::g1::FsG1;
 use rust_kzg_blst::types::poly::FsPoly;
@@ -56,6 +56,11 @@ impl Row {
             .ks
             .commit_to_poly(&self.poly)
             .expect("degree below the number of G1 powers")
+    }
+
+    /// Whether the record commitment (one 2^15-point MSM) equals `commitment`.
+    pub fn has_commitment(&self, setup: &DasSetup, commitment: &FsG1) -> bool {
+        self.commit(setup).equals(commitment)
     }
 
     /// The extended row: `f(ω^s)` for all 2^16 columns `s`, by one FFT of size 2^16 on the

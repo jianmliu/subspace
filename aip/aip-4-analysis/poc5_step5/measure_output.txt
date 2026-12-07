@@ -1,0 +1,47 @@
+    Finished `release` profile [optimized] target(s) in 1.04s
+warning: the following packages contain code that will be rejected by a future version of Rust: static_init_macro v1.0.4
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running tests/measure.rs (target/release/build/data-domain-l1/8147c7edb2e49fae/out/measure-8147c7edb2e49fae)
+
+running 2 tests
+test create_at_scale ... load: 23.63 28.80 24.83 12/177 4698
+
+[scale] 100 operators, 10 objects: create apply median 365 µs (last 10 calls)
+[scale] 100 operators, 100 objects: create apply median 331 µs (last 20 calls)
+[scale] 100 operators, 1000 objects: create apply median 333 µs (last 20 calls)
+[scale] 100 operators, 2000 objects: create apply median 383 µs (last 20 calls)
+[scale] state: object 309 bytes (1 record, 3 replicas), operator 201 bytes, 2000 handles
+[scale] call | n | apply median µs | apply max µs | validate median µs | len bytes | declared weight µs | fee (AI3)
+[scale] Balances::transfer_keep_alive | 101 | 191 | 373 | 340 | 150 | 97 | 0.000043
+[scale] DataDomain::create | 2000 | 340 | 4564 | 352 | 248 | 200 | 0.000053
+[scale] DataDomain::register | 100 | 227 | 4396 | 321 | 246 | 50 | 0.000038
+
+load: 15.56 26.14 24.11 3/168 4765
+
+ok
+test wasm_costs ... load: 15.56 26.14 24.11 3/152 4766
+
+[wasm] publish challenges opened in block 62, answered: [(62, 2), (62, 3), (62, 4), (63, 5), (63, 0), (63, 1)]
+[wasm] publish answers that failed dispatch: 0
+[wasm] block 63: 3 extrinsics, 3146571 bytes, weight 9.0 ms, build+import 170 ms
+[wasm] call | n | apply median µs | apply max µs | validate median µs | len bytes | declared weight µs | fee (AI3)
+[wasm] Balances::transfer_keep_alive | 6 | 194 | 270 | 338 | 150 | 97 | 0.000043
+[wasm] DataDomain::challenge_answer | 10 | 276 | 344 | 371 | 170 | 60 | 0.000039
+[wasm] DataDomain::challenge_commit | 16 | 268 | 352 | 279 | 162 | 80 | 0.000041
+[wasm] DataDomain::challenge_dispute_key | 4 | 46178 | 46410 | 450 | 259 | 3200 | 0.000233
+[wasm] DataDomain::challenge_dispute_value | 2 | 9721 | 9721 | 404 | 222 | 500 | 0.000083
+[wasm] DataDomain::challenge_publish | 16 | 1073 | 2613 | 373 | 533 | 158 | 0.000049
+[wasm] DataDomain::create | 1 | 438 | 438 | 540 | 296 | 200 | 0.000053
+[wasm] DataDomain::publish_answer | 6 | 51600 | 64149 | 8561 | 1048857 | 2000 | 0.000233
+[wasm] DataDomain::publish_open | 6 | 201 | 233 | 250 | 122 | 80 | 0.000041
+[wasm] DataDomain::receipt | 3 | 191 | 246 | 330 | 114 | 60 | 0.000039
+[wasm] DataDomain::register | 3 | 243 | 281 | 4701 | 246 | 50 | 0.000038
+[wasm] System::remark | 20 | 147 | 216 | 213 | 107 | 2 | 0.000034
+
+[wasm] fee multiplier FixedU128(0.997643228350234719), byte fee 1
+load: 12.61 24.78 23.70 3/191 4901
+
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 58.15s
+

@@ -1,0 +1,237 @@
+//! A small in-process network: custody push and replication, sampling, silent custodians,
+//! withholding, and a wrong proof set. Uses the all-zero segment (identity commitments and
+//! proofs), so no FK20 is needed; the cryptography itself is tested in `subspace-das`.
+
+use futures::future::join_all;
+use sc_das::custody::{LookupMode, closest};
+use sc_das::store::StoredRow;
+use sc_das::testing::{start_node, zero_segment};
+use sc_das::writer::{load_segment, push_segment};
+use sc_das::{DasConfig, DasNode, EraParams, PendingFeed};
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+use subspace_das::{DasSetup, DataIndex, ROWS, RowIndex};
+
+const NODES: usize = 10;
+
+struct Net {
+    nodes: Vec<Arc<DasNode>>,
+    writer: Arc<DasNode>,
+    feed: Arc<PendingFeed>,
+}
+
+async fn start() -> Net {
+    let setup = DasSetup::get();
+    let feed = Arc::new(PendingFeed::new(EraParams::default()));
+    let config = DasConfig {
+        attempt_timeout: Duration::from_secs(2),
+        // Each of 10 nodes custodies 40% of the rows: keep the requests a server receives at
+        // once below the 50 that `subspace-networking`'s request handler queues (it drops the
+        // rest).
+        parallel_rows: 4,
+        sample_window: Duration::from_secs(30),
+        extended_cache_rows: 256,
+        ..DasConfig::default()
+    };
+    let mut nodes = Vec::new();
+    let mut first = None;
+    for _ in 0..NODES {
+        let das = DasNode::new(Arc::clone(&setup), config.clone(), Arc::clone(&feed));
+        let address = start_node(&das, first.iter().cloned().collect(), true).await;
+        first.get_or_insert(address);
+        nodes.push(das);
+    }
+    let writer = DasNode::new(Arc::clone(&setup), config, Arc::clone(&feed));
+    start_node(&writer, first.iter().cloned().collect(), false).await;
+    for _ in 0..2 {
+        join_all(nodes.iter().map(|n| async move {
+            let _ = n.node().bootstrap().await;
+        }))
+        .await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let _ = writer.node().bootstrap().await;
+    let params = EraParams { era: 0, strata: 1 };
+    feed.set_era(params);
+    writer.custody.set_params(params);
+    join_all(nodes.iter().map(|n| n.custody.assign(params))).await;
+    Net {
+        nodes,
+        writer,
+        feed,
+    }
+}
+
+async fn settle(net: &Net) {
+    let mut stable = 0;
+    while stable < 4 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        if net.nodes.iter().all(|n| n.in_flight() == 0) {
+            stable += 1;
+        } else {
+            stable = 0;
+        }
+    }
+}
+
+fn holders(net: &Net, d: DataIndex, r: u8) -> usize {
+    net.nodes
+        .iter()
+        .filter(|n| n.store.contains(&(d, RowIndex(r))))
+        .count()
+}
+
+async fn push(net: &Net, d: DataIndex, rows: Vec<StoredRow>, pushed: &[u8]) {
+    let (announcement, _) = zero_segment(&DasSetup::get(), d);
+    net.feed.announce(announcement);
+    let rows: Vec<_> = rows
+        .into_iter()
+        .zip((0..ROWS).map(|r| RowIndex(r as u8)))
+        .filter(|(_, r)| pushed.contains(&r.0))
+        .collect();
+    load_segment(&net.writer, d, &rows);
+    let report = push_segment(
+        &net.writer,
+        d,
+        pushed.iter().map(|&r| RowIndex(r)).collect(),
+        16,
+    )
+    .await;
+    assert_eq!(report.pushed, pushed.len(), "{report:?}");
+    settle(net).await;
+}
+
+async fn sample_all(net: &Net, d: DataIndex, which: &[usize]) -> Vec<bool> {
+    let segment = net.feed.get(d).unwrap();
+    join_all(which.iter().map(|&i| {
+        let das = Arc::clone(&net.nodes[i]);
+        let segment = segment.clone();
+        async move {
+            let report = das.sample_segment(&segment).await;
+            if !report.available() {
+                println!("{report:?}");
+            }
+            report.available()
+        }
+    }))
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "multi-node network run with 2 s request timeouts: fails under machine load (CI runners); run with `cargo test -p sc-das --release -- --ignored` on an idle machine"]
+async fn custody_sampling_silence_and_withholding() {
+    let net = start().await;
+    let setup = DasSetup::get();
+    let all: Vec<usize> = (0..NODES).collect();
+    let peers: Vec<_> = net.nodes.iter().map(|n| n.id()).collect();
+
+    // Self-assignment from full routing tables equals the true r_c closest.
+    for r in 0..ROWS {
+        let key = net.writer.custody.key(DataIndex(0), RowIndex(r as u8));
+        let truth: HashSet<_> = closest(&key, peers.iter().copied(), 4)
+            .into_iter()
+            .collect();
+        let selfs: HashSet<_> = net
+            .nodes
+            .iter()
+            .filter(|n| n.custody.is_custodian(DataIndex(0), RowIndex(r as u8)))
+            .map(|n| n.id())
+            .collect();
+        assert_eq!(selfs, truth, "row {r}");
+    }
+
+    // Honest segment: every row reaches its 4 custodians (push to one, replication to the
+    // others), and every node finds it available.
+    let d = DataIndex(0);
+    let (_, rows) = zero_segment(&setup, d);
+    let every: Vec<u8> = (0..=u8::MAX).collect();
+    push(&net, d, rows.clone(), &every).await;
+    for r in 0..=u8::MAX {
+        assert_eq!(holders(&net, d, r), 4, "row {r}");
+    }
+    assert!(sample_all(&net, d, &all).await.into_iter().all(|a| a));
+    let served: u64 = net
+        .nodes
+        .iter()
+        .map(|n| n.metrics.snapshot().sample_groups_served)
+        .sum();
+    assert!(served > 0);
+
+    // A sampler whose cached lookups all missed the custodians (as a lookup in a churning
+    // DHT can): after the first failed round it looks them up again and succeeds.
+    let wrong = &net.nodes[5];
+    for r in 0..=u8::MAX {
+        let key = wrong.custody.key(d, RowIndex(r));
+        let truth = closest(&key, peers.iter().copied(), 4);
+        let others: Vec<_> = peers
+            .iter()
+            .copied()
+            .filter(|p| !truth.contains(p) && *p != wrong.id())
+            .take(4)
+            .collect();
+        wrong.custody.set_cached_lookup(key, others);
+    }
+    let report = wrong.sample_segment(&net.feed.get(d).unwrap()).await;
+    assert!(report.available(), "{report:?}");
+    assert!(report.relookups > 0);
+    wrong.custody.set_mode(LookupMode::Dht);
+
+    // Two silent nodes: samples are retried at other custodians.
+    net.nodes[0].set_silent(true);
+    net.nodes[1].set_silent(true);
+    let honest: Vec<usize> = (2..NODES).collect();
+    assert!(sample_all(&net, d, &honest).await.into_iter().all(|a| a));
+    let retries: u64 = net
+        .nodes
+        .iter()
+        .map(|n| n.metrics.snapshot().sample_retries)
+        .sum();
+    assert!(retries > 0);
+    net.nodes[0].set_silent(false);
+    net.nodes[1].set_silent(false);
+
+    // Withholding writer: 129 rows never pushed; every node finds the segment unavailable.
+    let d = DataIndex(1);
+    let kept: Vec<u8> = (0..127).map(|i| (2 * i) as u8).collect();
+    push(&net, d, rows.clone(), &kept).await;
+    assert!(sample_all(&net, d, &all).await.into_iter().all(|a| !a));
+
+    // A wrong proof set for row 3: custodians reject it.
+    let d = DataIndex(2);
+    let mut bad = rows.clone();
+    let mut proof_set = bad[3].proof_set.as_ref().clone();
+    proof_set[48 * 5..48 * 6].copy_from_slice(&net_g1_generator());
+    bad[3] = StoredRow {
+        record: Arc::clone(&bad[3].record),
+        proof_set: Arc::new(proof_set),
+    };
+    let (announcement, _) = zero_segment(&setup, d);
+    net.feed.announce(announcement);
+    load_segment(
+        &net.writer,
+        d,
+        &[(bad[3].clone(), RowIndex(3)), (bad[4].clone(), RowIndex(4))],
+    );
+    let report = push_segment(&net.writer, d, vec![RowIndex(3), RowIndex(4)], 2).await;
+    assert_eq!(report.pushed, 2);
+    settle(&net).await;
+    assert_eq!(holders(&net, d, 3), 0);
+    assert_eq!(holders(&net, d, 4), 4);
+    let rejected: u64 = net
+        .nodes
+        .iter()
+        .map(|n| n.metrics.snapshot().rows_rejected)
+        .sum();
+    assert!(rejected >= 1);
+}
+
+/// The compressed G1 generator.
+fn net_g1_generator() -> [u8; 48] {
+    let mut b = [0u8; 48];
+    let hex = "97f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb";
+    for (i, byte) in b.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap();
+    }
+    b
+}

@@ -8,6 +8,7 @@ use std::num::{NonZeroU8, NonZeroUsize};
 use std::sync::Arc;
 use subspace_data_retrieval::piece_getter::PieceGetter;
 use subspace_erasure_coding::ErasureCoding;
+use subspace_farmer::data_slots::DataSlots;
 use subspace_farmer::plotter::gpu::GpuPlotter;
 use subspace_farmer::plotter::gpu::wgpu::WgpuRecordsEncoder;
 use subspace_kzg::Kzg;
@@ -127,6 +128,7 @@ pub(in super::super) async fn init_wgpu_plotter<PG>(
     kzg: Kzg,
     erasure_coding: ErasureCoding,
     registry: &mut Registry,
+    data_slots: Option<Arc<DataSlots>>,
 ) -> anyhow::Result<Option<GpuPlotter<PG, WgpuRecordsEncoder>>>
 where
     PG: PieceGetter + Clone + Send + Sync + 'static,
@@ -278,6 +280,7 @@ where
             kzg,
             erasure_coding,
             Some(registry),
+            data_slots,
         )
         .map_err(|error| anyhow::anyhow!("Failed to initialize wgpu plotter: {error}"))?,
     ))

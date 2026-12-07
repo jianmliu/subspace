@@ -294,16 +294,19 @@ impl<T: Config> Pallet<T> {
         }
     }
 
-    /// Assigns one replacement replica, independent of the others.
+    /// Assigns one replacement replica, independent of the others and of `excluded` (a replica
+    /// just dropped for failing, which must not be drawn again as its own replacement).
     fn assign_replacement(
         id: ObjectId,
         obj: &mut Object<T>,
         replaces: Option<OperatorId>,
+        excluded: Option<OperatorId>,
     ) -> DispatchResult {
         let now = frame_system::Pallet::<T>::block_number();
         let (rand, _) = T::Randomness::random(&(b"data-domain-repair", id, now).encode());
         let seed = H256(*blake3::hash(&rand.encode()).as_bytes());
-        let existing: Vec<OperatorId> = obj.replicas.iter().map(|r| r.operator).collect();
+        let mut existing: Vec<OperatorId> = obj.replicas.iter().map(|r| r.operator).collect();
+        existing.extend(excluded);
         let reservation = Self::reservation(obj.value_at_risk);
         match Self::assign(seed, reservation, 1, &existing) {
             Ok(picks) => {
@@ -387,7 +390,7 @@ impl<T: Config> Pallet<T> {
         } else {
             Self::settle_object(id, obj, frame_system::Pallet::<T>::block_number())?;
             Self::remove_replica(id, obj, operator, true);
-            Self::assign_replacement(id, obj, None)?;
+            Self::assign_replacement(id, obj, None, Some(operator))?;
         }
         Ok(share)
     }
@@ -627,7 +630,8 @@ impl<T: Config> Pallet<T> {
         let j = j as usize;
         ensure!(j < alphas.len(), Error::<T>::DisputeRejected);
         let beta = curve::fr_decode(&beta).ok_or(Error::<T>::DisputeRejected)?;
-        let proof = curve::g1_decode(&proof).ok_or(Error::<T>::DisputeRejected)?;
+        // The identity is a valid opening of an all-zero (or constant) record.
+        let proof = curve::g1_decode_or_identity(&proof).ok_or(Error::<T>::DisputeRejected)?;
         ensure!(
             ch::dispute_d1(&Verifier::new(), &checked, &alphas[j], j, &beta, &proof),
             Error::<T>::DisputeRejected
@@ -646,7 +650,7 @@ impl<T: Config> Pallet<T> {
         let (checked, alphas) = Self::checked_and_alphas(&c, p)?;
         let proofs = proofs
             .iter()
-            .map(curve::g1_decode)
+            .map(curve::g1_decode_or_identity)
             .collect::<Option<Vec<_>>>()
             .ok_or(Error::<T>::DisputeRejected)?;
         match ch::dispute_d2(
@@ -762,7 +766,7 @@ impl<T: Config> Pallet<T> {
                 && !obj.replicas.iter().any(|r| r.replaces == Some(operator)),
             Error::<T>::NothingToMigrate
         );
-        Self::assign_replacement(object, &mut obj, Some(operator))?;
+        Self::assign_replacement(object, &mut obj, Some(operator), None)?;
         Objects::<T>::insert(object, obj);
         Ok(())
     }
@@ -843,7 +847,9 @@ impl<T: Config> Pallet<T> {
             Error::<T>::BadCommitmentPath
         );
         let y = curve::fr_decode(&answer.y).ok_or(Error::<T>::BadPublishAnswer)?;
-        let proof = curve::g1_decode(&answer.proof).ok_or(Error::<T>::BadPublishAnswer)?;
+        // The identity is a valid opening (an all-zero record commits and opens to it).
+        let proof =
+            curve::g1_decode_or_identity(&answer.proof).ok_or(Error::<T>::BadPublishAnswer)?;
         publish::verify(&Verifier::new(), &answer.com, &answer.data, &y, &proof)
             .map_err(|_| Error::<T>::BadPublishAnswer)?;
         PublishChallenges::<T>::remove(id);

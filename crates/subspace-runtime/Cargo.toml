@@ -136,6 +136,9 @@ std = [
     "subspace-runtime-primitives/std",
     "substrate-wasm-builder",
 ]
+# PoC-2 dev chain only: short live-set activation delay, grace period, blob open timeout and era,
+# so that the data segment lifecycle runs within minutes. Never for a real network.
+poc2-dev-params = []
 runtime-benchmarks = [
     "frame-benchmarking",
     "frame-benchmarking/runtime-benchmarks",

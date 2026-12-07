@@ -6,7 +6,7 @@ use schnorrkel::{ExpansionMode, Keypair, PublicKey, SecretKey, Signature};
 use std::ops::Deref;
 use std::path::Path;
 use std::{fmt, fs, io};
-use subspace_core_primitives::REWARD_SIGNING_CONTEXT;
+use subspace_core_primitives::{REWARD_SIGNING_CONTEXT, TICKET_SIGNING_CONTEXT};
 use substrate_bip39::mini_secret_from_entropy;
 use thiserror::Error;
 use tracing::debug;
@@ -149,5 +149,12 @@ impl Identity {
     /// Sign reward hash.
     pub fn sign_reward_hash(&self, header_hash: &[u8]) -> Signature {
         self.keypair.sign(self.substrate_ctx.bytes(header_hash))
+    }
+
+    /// PoC-2: sign a storage ticket's hash with the reward key, in the ticket signing context
+    /// (`TICKET_SIGNING_CONTEXT`), so that it is not a valid seal or vote signature
+    pub fn sign_ticket_hash(&self, ticket_hash: &[u8]) -> Signature {
+        self.keypair
+            .sign(schnorrkel::context::signing_context(TICKET_SIGNING_CONTEXT).bytes(ticket_hash))
     }
 }

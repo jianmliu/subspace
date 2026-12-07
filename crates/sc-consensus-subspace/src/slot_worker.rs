@@ -510,30 +510,52 @@ where
 
             let history_size = runtime_api.history_size(parent_hash).ok()?;
             let max_pieces_in_sector = runtime_api.max_pieces_in_sector(parent_hash).ok()?;
+            // PoC-2: `H` and the data-slot chain state come from the runtime, the one source
+            // that block import and `pallet-subspace` also use (AIP-3 Sections 5 and 7)
+            let history_slots = runtime_api.history_slots(parent_hash).ok()?;
+            let data_slot = match &solution.data_slot {
+                Some(witness) => {
+                    match runtime_api.data_slot_piece_check_params(parent_hash, witness.clone()) {
+                        Ok(data_slot) => Some(data_slot),
+                        Err(error) => {
+                            warn!(%slot, %error, "Failed to get data-slot check parameters");
+                            continue;
+                        }
+                    }
+                }
+                None => None,
+            };
 
-            let segment_index = sector_id
-                .derive_piece_index(
-                    solution.piece_offset,
-                    solution.history_size,
-                    max_pieces_in_sector,
-                    chain_constants.recent_segments(),
-                    chain_constants.recent_history_fraction(),
-                )
-                .segment_index();
-            let maybe_segment_commitment = self
-                .segment_headers_store
-                .get_segment_header(segment_index)
-                .map(|segment_header| segment_header.segment_commitment());
+            // Offsets from `H` up are data slots: their piece is checked against its data
+            // segment, not a history segment
+            // (one derivation over `H`, shared with the verifier)
+            let segment_commitment = match subspace_verification::history_piece_index(
+                &sector_id,
+                solution.piece_offset,
+                solution.history_size,
+                history_slots,
+                chain_constants.recent_segments(),
+                chain_constants.recent_history_fraction(),
+            ) {
+                None => subspace_core_primitives::segments::SegmentCommitment::default(),
+                Some(piece_index) => {
+                    let segment_index = piece_index.segment_index();
+                    let maybe_segment_commitment = self
+                        .segment_headers_store
+                        .get_segment_header(segment_index)
+                        .map(|segment_header| segment_header.segment_commitment());
 
-            let segment_commitment = match maybe_segment_commitment {
-                Some(segment_commitment) => segment_commitment,
-                None => {
-                    warn!(
-                        %slot,
-                        %segment_index,
-                        "Segment commitment not found",
-                    );
-                    continue;
+                    match maybe_segment_commitment {
+                        Some(segment_commitment) => segment_commitment,
+                        None => {
+                            warn!(
+                                %slot,
+                                %segment_index,
+                                "Segment commitment not found",
+                            );
+                            continue;
+                        }
+                    }
                 }
             };
             let sector_expiration_check_segment_index = match solution
@@ -558,12 +580,15 @@ where
                     solution_range: voting_solution_range,
                     piece_check_params: Some(PieceCheckParams {
                         max_pieces_in_sector,
+                        history_slots,
                         segment_commitment,
                         recent_segments: chain_constants.recent_segments(),
                         recent_history_fraction: chain_constants.recent_history_fraction(),
                         min_sector_lifetime: chain_constants.min_sector_lifetime(),
                         current_history_size: history_size,
                         sector_expiration_check_segment_commitment,
+                        // PoC-2: chain state the data-slot witness names (AIP-3 Section 7)
+                        data_slot,
                     }),
                 },
                 &self.subspace_link.kzg,

@@ -2,6 +2,9 @@ use crate::protocols::request_response::handlers::cached_piece_by_index::{
     CachedPieceByIndexRequest, CachedPieceByIndexRequestHandler, CachedPieceByIndexResponse,
     ClosestPeers, PieceResult,
 };
+use crate::protocols::request_response::handlers::piece_by_index::{
+    PieceByIndexRequest, PieceByIndexRequestHandler, PieceByIndexResponse,
+};
 use crate::utils::multihash::ToMultihash;
 use crate::utils::piece_provider::{KnownClosestPeers, NoPieceValidator, PieceProvider};
 use crate::{Config, KademliaMode, Node, construct};
@@ -177,4 +180,79 @@ fn known_closest_peers_merges_addresses() {
         known_closest_peers.iter().collect::<Vec<_>>(),
         [(&peer_id, &vec![address(1), address(2), address(3)])]
     );
+}
+
+/// Starts a server that answers piece-by-index requests with `piece`, bootstrapped from
+/// `bootstrap`
+async fn start_archival_server(
+    piece: Option<Piece>,
+    bootstrap: Vec<Multiaddr>,
+) -> (Node, Multiaddr) {
+    start_node(Config {
+        listen_on: vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()],
+        allow_non_global_addresses_in_dht: true,
+        kademlia_mode: KademliaMode::Static(Mode::Server),
+        bootstrap_addresses: bootstrap,
+        request_response_protocols: vec![PieceByIndexRequestHandler::create(
+            move |_, _: PieceByIndexRequest| {
+                let piece = piece.clone();
+
+                async move {
+                    Some(PieceByIndexResponse {
+                        piece,
+                        cached_pieces: Vec::new(),
+                    })
+                }
+            },
+        )],
+        ..Config::default()
+    })
+    .await
+}
+
+/// Archival retrieval from a holder that the client does not know at start: it is connected to a
+/// server without the piece and finds the holder by lookup (random walk), dialling it with the
+/// lookup's addresses. In a 3-node network the holder is also reachable without them (the
+/// client's connections from the lookup are still open), so this does not tell the two apart; at
+/// 128 nodes it did for `sc-das` (PoC-4 step 3b).
+#[tokio::test]
+async fn get_piece_from_archival_storage_by_random_walk() {
+    let piece_index = PieceIndex::ZERO;
+    let piece = Piece::default();
+
+    let (_referrer, referrer_address) = start_archival_server(None, Vec::new()).await;
+    let (holder, _holder_address) =
+        start_archival_server(Some(piece.clone()), vec![referrer_address.clone()]).await;
+    holder.bootstrap().await.unwrap();
+
+    let (node, _address) = start_node(Config {
+        listen_on: vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()],
+        allow_non_global_addresses_in_dht: true,
+        bootstrap_addresses: vec![referrer_address],
+        // Outbound requests need the protocol configured.
+        request_response_protocols: vec![PieceByIndexRequestHandler::create(|_, _| async { None })],
+        ..Config::default()
+    })
+    .await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while node.connected_servers().await.unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let piece_provider = PieceProvider::new(node, NoPieceValidator, Arc::new(Semaphore::new(1)));
+
+    // Until the referrer has the holder in its routing table, lookups do not find it.
+    let mut found = None;
+    for _ in 0..50 {
+        found = piece_provider
+            .get_piece_from_archival_storage(piece_index, 3)
+            .await;
+        if found.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(found, Some(piece));
 }

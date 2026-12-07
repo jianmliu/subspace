@@ -16,7 +16,7 @@ blake3.workspace = true
 blst.workspace = true
 kzg.workspace = true
 rust-kzg-blst.workspace = true
-subspace-kzg.workspace = true
+subspace-kzg = { workspace = true, optional = true }
 
 [dev-dependencies]
 hex = { workspace = true, features = ["std"] }

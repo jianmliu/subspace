@@ -9,11 +9,12 @@ use kzg::{FK20MultiSettings, Fr as _, G1};
 use rust_kzg_blst::types::fr::FsFr;
 use rust_kzg_blst::types::g1::FsG1;
 use std::sync::OnceLock;
-use subspace_core_primitives::pieces::{RecordCommitment, RecordWitness};
+use subspace_core_primitives::hashes::blake3_254_hash_to_scalar;
+use subspace_core_primitives::pieces::RecordCommitment;
 use subspace_core_primitives::segments::{ArchivedHistorySegment, SegmentCommitment};
 use subspace_das::custody::{self, custody_key, strata_count, stratum};
 use subspace_das::grid::{COLUMNS, GROUPS_PER_ROW, RECORD_SCALARS};
-use subspace_das::manifest::{self, ManifestError};
+use subspace_das::manifest::{self, CheckedManifest, ManifestError};
 use subspace_das::proof_set::{self, PROOF_SET_BYTES, ProofSet, group_proof, verify_proof_set};
 use subspace_das::row::{ExtendedRow, Row};
 use subspace_das::sample::{SAMPLE_BYTES, Sample, SampleError};
@@ -21,6 +22,7 @@ use subspace_das::{DasSetup, DataIndex, GroupIndex, RowIndex, SampleId};
 use subspace_data_segments::builder::{DataSegment, SEGMENT_SOURCE_BYTES, build_from_bytes};
 use subspace_data_segments::header::{DataSegmentIndex, DataSegmentMeta, RetentionPredicate};
 use subspace_kzg::Scalar;
+use subspace_verification::is_record_commitment_hash_valid;
 
 const DATA_INDEX: u64 = 7;
 
@@ -53,6 +55,8 @@ struct Fixture {
     row0: Row,
     ext0: ExtendedRow,
     proofs0: ProofSet,
+    /// The segment's checked manifest (what a sampler keeps)
+    manifest: CheckedManifest,
 }
 
 fn fixture() -> &'static Fixture {
@@ -72,12 +76,21 @@ fn fixture() -> &'static Fixture {
         let row0 = Row::from_chunks(&setup, pieces[0].record().as_slice()).unwrap();
         let ext0 = row0.extend(&setup);
         let proofs0 = ProofSet::compute(&setup, &row0);
+        let source: Vec<RecordCommitment> = segment
+            .record_commitments
+            .iter()
+            .step_by(2)
+            .copied()
+            .collect();
+        let manifest =
+            CheckedManifest::check(&setup, &source, &segment.header.segment_commitment()).unwrap();
         Fixture {
             segment,
             pieces: Box::new(pieces),
             row0,
             ext0,
             proofs0,
+            manifest,
         }
     })
 }
@@ -88,10 +101,6 @@ fn segment_commitment() -> SegmentCommitment {
 
 fn row_commitment(row: usize) -> [u8; 48] {
     *fixture().segment.record_commitments[row]
-}
-
-fn row_witness(row: usize) -> [u8; 48] {
-    *fixture().segment.record_witnesses[row]
 }
 
 #[test]
@@ -251,7 +260,7 @@ fn sample_of(group: u16) -> (SampleId, Sample) {
         row: RowIndex(0),
         group: GroupIndex::new(group).unwrap(),
     };
-    let sample = Sample::new(id, &f.ext0, &f.proofs0, row_commitment(0), row_witness(0));
+    let sample = Sample::new(id, &f.ext0, &f.proofs0);
     (id, sample)
 }
 
@@ -259,35 +268,33 @@ fn sample_of(group: u16) -> (SampleId, Sample) {
 fn sample_verifies_and_every_corrupted_field_fails() {
     let setup = DasSetup::get();
     let f = fixture();
-    let sc = segment_commitment();
+    let m = &f.manifest;
     let (id, sample) = sample_of(3000);
 
-    assert_eq!(SAMPLE_BYTES, 664);
+    assert_eq!(SAMPLE_BYTES, 568);
     let encoded = sample.encode().unwrap();
-    assert_eq!(encoded.len(), 664);
+    assert_eq!(encoded.len(), 568);
     assert_eq!(Sample::decode(&encoded).unwrap(), sample);
-    assert_eq!(sample.verify(&setup, &id, &sc), Ok(()));
-
-    // The witness in the sample is the piece's witness.
-    assert_eq!(*f.pieces[0].witness(), RecordWitness::from(row_witness(0)));
+    assert_eq!(sample.verify(&setup, &id, m), Ok(()));
 
     // Index fields.
     let mut s = sample.clone();
     s.id.data_index = DataIndex(DATA_INDEX + 1);
-    assert_eq!(s.verify(&setup, &id, &sc), Err(SampleError::WrongId));
+    assert_eq!(s.verify(&setup, &id, m), Err(SampleError::WrongId));
     let mut s = sample.clone();
     s.id.row = RowIndex(2);
-    assert_eq!(s.verify(&setup, &id, &sc), Err(SampleError::WrongId));
-    // ... and if the sampler had asked for row 2, the row witness check fails.
+    assert_eq!(s.verify(&setup, &id, m), Err(SampleError::WrongId));
+    // ... and if the sampler had asked for row 2, row 2's commitment from the manifest fails
+    // the multi-proof.
     assert_eq!(
-        s.verify(&setup, &s.id.clone(), &sc),
-        Err(SampleError::RowWitness)
+        s.verify(&setup, &s.id.clone(), m),
+        Err(SampleError::MultiProof)
     );
     let mut s = sample.clone();
     s.id.group = GroupIndex::new(3001).unwrap();
-    assert_eq!(s.verify(&setup, &id, &sc), Err(SampleError::WrongId));
+    assert_eq!(s.verify(&setup, &id, m), Err(SampleError::WrongId));
     assert_eq!(
-        s.verify(&setup, &s.id.clone(), &sc),
+        s.verify(&setup, &s.id.clone(), m),
         Err(SampleError::MultiProof)
     );
 
@@ -297,61 +304,38 @@ fn sample_verifies_and_every_corrupted_field_fails() {
         let v = FsFr::from_bytes(&s.cells[j]).unwrap().add(&FsFr::one());
         s.cells[j] = v.to_bytes();
         assert_eq!(
-            s.verify(&setup, &id, &sc),
+            s.verify(&setup, &id, m),
             Err(SampleError::MultiProof),
             "cell {j}"
         );
     }
     let mut s = sample.clone();
     s.cells[0] = [0xff; 32];
-    assert_eq!(s.verify(&setup, &id, &sc), Err(SampleError::InvalidCell(0)));
+    assert_eq!(s.verify(&setup, &id, m), Err(SampleError::InvalidCell(0)));
 
     // The multi-proof: another group's proof, and garbage.
     let mut s = sample.clone();
     s.proof = f.proofs0.proof_bytes(GroupIndex::new(2999).unwrap());
-    assert_eq!(s.verify(&setup, &id, &sc), Err(SampleError::MultiProof));
+    assert_eq!(s.verify(&setup, &id, m), Err(SampleError::MultiProof));
     let mut s = sample.clone();
     s.proof = [0x11; 48];
     assert_eq!(
-        s.verify(&setup, &id, &sc),
+        s.verify(&setup, &id, m),
         Err(SampleError::InvalidProofEncoding)
     );
 
-    // The row commitment: another row's commitment fails the multi-proof; with that row's
-    // own cells and proof, it would fail the witness.
-    let mut s = sample.clone();
-    s.row_commitment = row_commitment(2);
-    assert_eq!(s.verify(&setup, &id, &sc), Err(SampleError::MultiProof));
-    let mut s = sample.clone();
-    s.row_commitment = [0x22; 48];
+    // Another row's commitment (as a sampler with a wrong manifest would use).
+    let other = FsG1::from_bytes(&row_commitment(2)).unwrap();
     assert_eq!(
-        s.verify(&setup, &id, &sc),
-        Err(SampleError::InvalidCommitmentEncoding)
-    );
-
-    // The row witness.
-    let mut s = sample.clone();
-    s.row_witness = row_witness(2);
-    assert_eq!(s.verify(&setup, &id, &sc), Err(SampleError::RowWitness));
-    let mut s = sample.clone();
-    s.row_witness = [0x33; 48];
-    assert_eq!(
-        s.verify(&setup, &id, &sc),
-        Err(SampleError::InvalidWitnessEncoding)
-    );
-
-    // Another segment's commitment.
-    let other = SegmentCommitment::from(row_commitment(5));
-    assert_eq!(
-        sample.verify(&setup, &id, &other),
-        Err(SampleError::RowWitness)
+        sample.verify_against(&setup, &other),
+        Err(SampleError::MultiProof)
     );
 
     // Every single-bit flip of the encoding (one bit per byte) is rejected.
     for i in 0..SAMPLE_BYTES {
         let mut bytes = encoded;
         bytes[i] ^= 1 << (i % 8);
-        let result = Sample::decode(&bytes).and_then(|s| s.verify(&setup, &id, &sc));
+        let result = Sample::decode(&bytes).and_then(|s| s.verify(&setup, &id, m));
         assert!(result.is_err(), "byte {i}");
     }
     assert_eq!(Sample::decode(&encoded[1..]), Err(SampleError::Length));
@@ -361,20 +345,15 @@ fn sample_verifies_and_every_corrupted_field_fails() {
 fn samples_at_random_groups_and_a_parity_row() {
     let setup = DasSetup::get();
     let f = fixture();
-    let sc = segment_commitment();
+    let m = &f.manifest;
     for g in random_groups(8, 99) {
         let (id, sample) = sample_of(g.get());
         let decoded = Sample::decode(&sample.encode().unwrap()).unwrap();
-        assert_eq!(
-            decoded.verify(&setup, &id, &sc),
-            Ok(()),
-            "group {}",
-            g.get()
-        );
+        assert_eq!(decoded.verify(&setup, &id, m), Ok(()), "group {}", g.get());
     }
 
-    // Parity row 1: proof on demand (no FK20 run for it); the parity record's commitment is the
-    // extended commitment and its witness verifies.
+    // Parity row 1: proof on demand (no FK20 run for it), checked against the parity
+    // commitment the manifest implies.
     let row1 = Row::from_chunks(&setup, f.pieces[1].record().as_slice()).unwrap();
     let ext1 = row1.extend(&setup);
     let g = GroupIndex::new(77).unwrap();
@@ -387,17 +366,13 @@ fn samples_at_random_groups_and_a_parity_row() {
         id,
         cells: ext1.group_cell_bytes(g),
         proof: group_proof(&setup, &row1, g).to_bytes(),
-        row_commitment: row_commitment(1),
-        row_witness: row_witness(1),
     };
-    assert_eq!(sample.verify(&setup, &id, &sc), Ok(()));
-    // Row 1's cells against row 0's commitment fail.
+    assert_eq!(sample.verify(&setup, &id, m), Ok(()));
+    // Row 1's cells as row 0 fail.
     let mut s = sample.clone();
-    s.row_commitment = row_commitment(0);
-    s.row_witness = row_witness(0);
     s.id.row = RowIndex(0);
     assert_eq!(
-        s.verify(&setup, &s.id.clone(), &sc),
+        s.verify(&setup, &s.id.clone(), m),
         Err(SampleError::MultiProof)
     );
 
@@ -418,6 +393,32 @@ fn manifest_check() {
     assert_eq!(manifest::check_extended(&setup, &source, all), Ok(()));
     assert_eq!(manifest::check_manifest(&setup, &source, &sc), Ok(()));
     assert_eq!(manifest::segment_commitment(&setup, all), Ok(sc));
+
+    // The checked manifest gives the segment's 256 record commitments: the pieces'
+    // commitments, each with a valid witness against the segment commitment (so `C_row` from
+    // the manifest is what the row witness would have proven).
+    let checked = CheckedManifest::check(&setup, &source, &sc).unwrap();
+    assert_eq!(checked.record_commitments(), &all[..]);
+    for row in [0usize, 1, 128, 255] {
+        assert_eq!(*f.pieces[row].commitment(), all[row]);
+        assert_eq!(
+            checked.row_commitment(RowIndex(row as u8)).to_bytes(),
+            *all[row]
+        );
+        assert_eq!(checked.row_commitment_bytes(RowIndex(row as u8)), &all[row]);
+        let hash = Scalar::try_from(blake3_254_hash_to_scalar(all[row].as_ref())).unwrap();
+        assert!(is_record_commitment_hash_valid(
+            &setup.kzg,
+            &hash,
+            &sc,
+            f.pieces[row].witness(),
+            row as u32
+        ));
+    }
+    assert_eq!(
+        CheckedManifest::check(&setup, &source, &SegmentCommitment::from(*all[3])).err(),
+        Some(ManifestError::SegmentCommitment)
+    );
 
     // A writer that commits to a parity row that is not the extension.
     let mut bad = all.clone();

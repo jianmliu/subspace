@@ -9,8 +9,9 @@
 //! - [`BeaconClient::import`] takes entries from elsewhere (Autonomys gossip): they are
 //!   self-authenticating, so they are verified and cached like relay entries.
 //!
-//! Gossip over the Autonomys network (`/autonomys/beacon/1`) needs the node service and is part
-//! of the fork's step 3 (fork design, Section 3).
+//! - [`gossip`]: re-gossip of verified entries between Autonomys nodes, transport-agnostic, with
+//!   an in-memory network for tests. Wiring it to `sc-network-gossip` (`/autonomys/beacon/1`)
+//!   needs the node service and is part of the fork's step 3 (fork design, Section 3).
 
 use futures::stream::{FuturesUnordered, StreamExt};
 use parking_lot::Mutex;
@@ -21,6 +22,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
 use tracing::{debug, warn};
 
+pub mod gossip;
 mod http;
 pub use http::HttpRelay;
 

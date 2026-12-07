@@ -1,0 +1,7 @@
+2026-12-06T01:12:46.940239Z  WARN txpool::api: (offchain call) Error submitting a transaction to the pool: Transaction pool error: Invalid transaction validity: Stale
+2026-12-06T01:12:46.940300Z ERROR pallet_subspace::tickets: Error submitting storage ticket
+2026-12-06T01:12:49.144830Z  WARN txpool::api: (offchain call) Error submitting a transaction to the pool: Transaction pool error: Invalid transaction validity: Stale
+2026-12-06T01:12:49.144873Z ERROR pallet_subspace::tickets: Error submitting storage ticket
+2026-12-06T01:12:51.299871Z  WARN txpool::api: (offchain call) Error submitting a transaction to the pool: Transaction pool error: Invalid transaction validity: Stale
+2026-12-06T01:12:51.299903Z ERROR pallet_subspace::tickets: Error submitting storage ticket
+2026-12-06T01:13:38.434707Z  WARN Consensus: sc_consensus_subspace::slot_worker: Invalid solution received slot=2624 error=Data segment status HardExpired does not count for solutions

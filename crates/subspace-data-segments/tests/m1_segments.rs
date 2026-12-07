@@ -84,7 +84,10 @@ fn header_codec_and_chain() {
     // Each retention predicate round-trips with its codec index
     for r in [
         RetentionPredicate::Never,
-        RetentionPredicate::OnRelease { source: 3, object: [1; 32] },
+        RetentionPredicate::OnRelease {
+            source: 3,
+            object: [1; 32],
+        },
         RetentionPredicate::AtHeight { height: 42 },
     ] {
         let e = r.encode();
@@ -103,33 +106,70 @@ fn commitments_only_equals_bytes() {
     // Writer side: from bytes
     let (from_bytes, pieces) = build_from_bytes(&kzg, &ec, &bytes, m).unwrap();
     // Every node: from the source commitments alone (even positions)
-    let source: Vec<RecordCommitment> = from_bytes.record_commitments.iter().step_by(2).copied().collect();
+    let source: Vec<RecordCommitment> = from_bytes
+        .record_commitments
+        .iter()
+        .step_by(2)
+        .copied()
+        .collect();
     let from_commitments = build_from_commitments(&kzg, &ec, &source, m).unwrap();
 
     assert_eq!(from_commitments.header, from_bytes.header);
-    assert_eq!(from_commitments.record_commitments, from_bytes.record_commitments);
-    assert_eq!(from_commitments.record_witnesses, from_bytes.record_witnesses);
+    assert_eq!(
+        from_commitments.record_commitments,
+        from_bytes.record_commitments
+    );
+    assert_eq!(
+        from_commitments.record_witnesses,
+        from_bytes.record_witnesses
+    );
 
     // Every piece verifies against the header built from commitments
     for (position, piece) in pieces.iter().enumerate() {
         assert!(
-            piece_verifies(&kzg, &from_commitments.header, piece.commitment(), piece.witness(), position as u32),
+            piece_verifies(
+                &kzg,
+                &from_commitments.header,
+                piece.commitment(),
+                piece.witness(),
+                position as u32
+            ),
             "piece {position}"
         );
     }
     // Parity records' commitments, derived homomorphically, equal commitments to their bytes
     for position in [1usize, 3, 127, PIECES - 1] {
-        let direct = RecordCommitment::from(record_commitment(&kzg, pieces[position].record().as_slice()).unwrap());
-        assert_eq!(direct, from_commitments.record_commitments[position], "parity piece {position}");
+        let direct = RecordCommitment::from(
+            record_commitment(&kzg, pieces[position].record().as_slice()).unwrap(),
+        );
+        assert_eq!(
+            direct, from_commitments.record_commitments[position],
+            "parity piece {position}"
+        );
     }
     // A piece does not verify at another position or against another segment
-    assert!(!piece_verifies(&kzg, &from_commitments.header, pieces[0].commitment(), pieces[0].witness(), 1));
+    assert!(!piece_verifies(
+        &kzg,
+        &from_commitments.header,
+        pieces[0].commitment(),
+        pieces[0].witness(),
+        1
+    ));
     let other = build_from_commitments(&kzg, &ec, &source, meta(1, Blake3Hash::default())).unwrap();
-    assert_eq!(other.header.segment_commitment(), from_commitments.header.segment_commitment());
+    assert_eq!(
+        other.header.segment_commitment(),
+        from_commitments.header.segment_commitment()
+    );
     let mut tampered = source.clone();
     tampered.swap(0, 1);
     let other = build_from_commitments(&kzg, &ec, &tampered, m).unwrap();
-    assert!(!piece_verifies(&kzg, &other.header, pieces[0].commitment(), pieces[0].witness(), 0));
+    assert!(!piece_verifies(
+        &kzg,
+        &other.header,
+        pieces[0].commitment(),
+        pieces[0].witness(),
+        0
+    ));
 }
 
 #[test]
@@ -145,7 +185,13 @@ fn padded_two_segment_blob() {
         let (segment, pieces) = build_from_bytes(&kzg, &ec, part, meta(i as u64, prev)).unwrap();
         assert_eq!(segment.header.prev_segment_header_hash(), prev);
         for position in [0usize, PIECES - 1] {
-            assert!(piece_verifies(&kzg, &segment.header, pieces[position].commitment(), pieces[position].witness(), position as u32));
+            assert!(piece_verifies(
+                &kzg,
+                &segment.header,
+                pieces[position].commitment(),
+                pieces[position].witness(),
+                position as u32
+            ));
         }
         prev = segment.header.hash();
     }
