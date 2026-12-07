@@ -557,6 +557,8 @@ The `m` = 6 baseline in `margin4` (2,000 runs) is 5.4% and 17.5%; the first row 
 
 ### Proposed AIP-7 wording
 
+Adopted in AIP-7 Sections 4 and 7, Security considerations and Open question 3 (2026-12-07).
+
 Section 4, third guard bullet (replacing "for `H` = 12 s, at least twice the block propagation bound"):
 
 > It archives past `F` only after the conditions to do so have held without interruption for `H`. `H` MUST be at least twice the propagation delay of the slowest honest node the guarantee is meant to cover, and at least the 99.9th percentile of block delivery delay measured on the network. The proposed value is `H` = 48 s; 12 s suffices only where every honest node receives every block within 6 s. A node that observes its own block arrival lag above `H`/2 SHOULD NOT archive past a contested fork point until its lag has stayed below `H`/2 for `H`.

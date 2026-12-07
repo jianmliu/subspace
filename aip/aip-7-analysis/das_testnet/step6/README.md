@@ -24,7 +24,7 @@ cargo test --release -p subspace-networking das
 
 ## Proposed AIP-7 wording
 
-For AIP-7 Section 5 (*Finding reconstructors*, *Several reconstructors*) and Section 3 (*Re-sampling budget*). Not yet applied; to be confirmed.
+For AIP-7 Section 5 (*Finding reconstructors*, *Several reconstructors*) and Section 3 (*Re-sampling budget*). Adopted in AIP-7 (Sections 3 and 5, Security considerations, Costs) except the first-round budget, which stays open.
 
 > **Admission.** A reconstructor announcement carries the reconstructor's farmer public key and a signature by it over `"aip7-reconstructor-announcement" ‖ e ‖ t ‖ peer_id` (protocol `/subspace/das-reconstructors/0.2.0`). A registry node accepts it only if (1) the signature verifies, (2) the key signed a block or a vote in era `e − 1` (the set used for `n̂_e`), and (3) the node is among the `r_c` closest to `K_rec(e, t)` by its own lookup. It keeps one entry per key (the newest peer ID and addresses replace the old). When the key's list is full it refuses announcements from new keys rather than drop entries that are re-announced within their 180 s. A node receiving entries from a registry node verifies (1) and (2) itself and drops the rest. Samplers try fallback reconstructors in order of (rows served − rows refused), ties at random.
 >
@@ -115,4 +115,4 @@ What the trio shows: on this machine, with 12 unrecoverable segments being re-sa
 
 ## 中文摘要
 
-第 6 步处理第 5 步留下的四个问题。（1）**登记准入**：重建者用农民密钥签名公告，登记节点只接受上一 era 签过区块或投票的密钥、只接受自己负责的键、每个密钥一条、满时拒绝新密钥；抽样节点重新校验。40 个假重建者刷公告时，无准入则 0/48 个诚实节点知道两个真重建者、假重建者吸走 155,556 次请求、600 秒内未全部恢复；有准入则 48/48 知道、只有 2 个持合格密钥的假重建者进入、分工正常、561 秒全部恢复。（2）**"已开始"通知**：重建者只与发过"已开始"的重建者分工。一个重建者不工作时，恢复时间由 481 秒降到 208 秒。（3）**"已恢复"通知**：重建完成后通知曾向它要行的节点，它们立即重抽；23 个节点据此重抽。（4）**首轮抽样预算**（同时最多 4 个段的首轮）：12 个不可恢复段加 1 个可恢复段的对比**没有结论**——本机上一次重建就要 9–23 分钟，CPU 争用掩盖了规则本身的差别，需多台机器重测。建议的 AIP-7 条文见上，待确认后再写入。
+第 6 步处理第 5 步留下的四个问题。（1）**登记准入**：重建者用农民密钥签名公告，登记节点只接受上一 era 签过区块或投票的密钥、只接受自己负责的键、每个密钥一条、满时拒绝新密钥；抽样节点重新校验。40 个假重建者刷公告时，无准入则 0/48 个诚实节点知道两个真重建者、假重建者吸走 155,556 次请求、600 秒内未全部恢复；有准入则 48/48 知道、只有 2 个持合格密钥的假重建者进入、分工正常、561 秒全部恢复。（2）**"已开始"通知**：重建者只与发过"已开始"的重建者分工。一个重建者不工作时，恢复时间由 481 秒降到 208 秒。（3）**"已恢复"通知**：重建完成后通知曾向它要行的节点，它们立即重抽；23 个节点据此重抽。（4）**首轮抽样预算**（同时最多 4 个段的首轮）：12 个不可恢复段加 1 个可恢复段的对比**没有结论**——本机上一次重建就要 9–23 分钟，CPU 争用掩盖了规则本身的差别，需多台机器重测。登记准入和两种通知已写入 AIP-7，首轮抽样预算未写入、仍待解决。
