@@ -3235,6 +3235,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-domain-benchmark"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "frame-benchmarking-cli",
+ "sp-runtime",
+ "subspace-service",
+ "subspace-test-runtime",
+ "tempfile",
+]
+
+[[package]]
 name = "data-domain-client"
 version = "0.1.0"
 dependencies = [
@@ -9282,6 +9294,7 @@ name = "pallet-data-domain"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "frame-benchmarking",
  "frame-support",
  "frame-system",
  "kzg",
@@ -16621,6 +16634,7 @@ name = "subspace-test-runtime"
 version = "0.1.0"
 dependencies = [
  "domain-runtime-primitives",
+ "frame-benchmarking",
  "frame-executive",
  "frame-support",
  "frame-system",
