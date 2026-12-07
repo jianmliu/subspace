@@ -28,11 +28,17 @@
 //!   re-sampling with back-off after a failed verdict, and the reconstructors' automatic
 //!   trigger (on `mark_live` with failed sampling or failing samplers' requests), with FK20
 //!   split among several reconstructors.
+//! - [`discovery`] (step 5): reconstructors announce themselves per era and stratum to a
+//!   registry kept by the DHT servers closest to a well-known key; samplers look them up there.
+//!   Step 5 also added a re-sampling budget, a confirmation of the reconstructors' trigger (b)
+//!   by pulling the rows samplers asked for, and the eviction of undialable peers from cached
+//!   custodian sets.
 //! - [`metrics`]: per-node counters for the test network.
 //! - [`testing`]: helpers for in-process test networks.
 
 pub mod availability;
 pub mod custody;
+pub mod discovery;
 pub mod metrics;
 pub mod node;
 pub mod reconstructor;
@@ -42,5 +48,7 @@ pub mod store;
 pub mod testing;
 pub mod writer;
 
+pub use availability::ResampleBudget;
+pub use discovery::DiscoveryPolicy;
 pub use node::{DasConfig, DasNode, EarlyStart, ReconstructPolicy};
 pub use segments::{EraParams, PendingFeed, SegmentAnnouncement};

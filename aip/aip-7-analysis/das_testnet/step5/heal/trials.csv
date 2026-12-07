@@ -1,0 +1,6 @@
+trial,era,run,mode,reconstructors,captured_rows,honest,convinced_first,available_end,all_available,heal_all_ms,heal_median_unconvinced_ms,honest_requests_after_verdict,know_all_honest,know_median_ms,know_max_ms,discovery_lookups,discovery_requests,discovery_ms_per_node,registry_announces,registry_queries,recon_trigger,recon_trigger_ms,recon_confirmations,recon_dismissed,recon_confirm_pulled,recon_attempts,recon_held,recon_recovered,recon_done_ms,recon_check_core_s,recon_decode_core_s,recon_fk20_core_s,recon_row_fetches,recon_fallback_misses
+1,1,A1,A,1,23,48,25,48,true,316382,236604,20714,48,3323,12121,1.00,12.23,2867,18,456,OwnSampling,124,0,0,0,1,233,23,232854,88.3,20.7,282.2,933,2252
+2,1,A2,A,2,23,48,24,48,true,304870,227046,20463,25,11021,12538,0.00,21.77,1556,60,824,OwnSampling;OwnSampling,248;266,0;0,0;0,0;0,1;1,233;233,11;12,196761;221459,116.1;117.1,36.0;45.4,168.9;159.6,1067;1444,1932;1186
+3,1,AF1,AF,1,23,48,24,48,true,311456,238590,21548,48,13621,15646,0.00,14.92,4182,18,552,Evidence,10187,1,0,0,1,233,23,230978,124.1,23.4,225.5,1013,2048
+4,1,SY1,SY,1,23,48,48,48,true,0,NaN,0,48,10938,13363,0.00,10.15,2345,12,503,none,,8,8,63,0,0,0,,23.1,0.0,0.0,63,87
+5,1,SN1,SN,1,23,48,48,48,true,0,NaN,0,48,1382,11228,0.00,8.35,1277,12,416,Evidence,247,0,0,0,1,256,0,47150,93.3,0.0,0.0,256,18

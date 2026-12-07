@@ -359,7 +359,7 @@ impl DasNode {
             }
         }
 
-        let reconstructors = self.reconstructors();
+        let reconstructors = self.reconstructors_for(data_index);
         // During the handover overlap, the previous era's custodians of the row come after the
         // current ones and before reconstructors.
         let lookup_start = Instant::now();
@@ -510,6 +510,7 @@ impl DasNode {
                         }
                         Ok(Err(error)) => {
                             debug!(%error, %peer, "sample request failed");
+                            self.note_request_error(peer, &error);
                             outcome.failed += 1;
                             continue;
                         }
@@ -555,7 +556,14 @@ impl DasNode {
     /// The custodians of a topic ([`crate::custody::CustodyManager::custodians`]), or none if
     /// the lookup does not finish by `deadline`: a slow lookup must not delay the verdict past
     /// `T_s`.
-    async fn custodians_until(&self, key: CustodyKey, deadline: Instant) -> Arc<Vec<PeerId>> {
+    async fn custodians_until(
+        self: &Arc<Self>,
+        key: CustodyKey,
+        deadline: Instant,
+    ) -> Arc<Vec<PeerId>> {
+        // A set that lost a departed peer is used as it is now and looked up again in the
+        // background.
+        self.relookup_if_stale(key);
         tokio::time::timeout(
             deadline.saturating_duration_since(Instant::now()),
             self.custody.custodians(key),

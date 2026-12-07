@@ -97,6 +97,7 @@ fn parse_args() -> Args {
         let mut v = || it.next().expect("option needs a value");
         match a.as_str() {
             "--scenario" => args.scenario = v(),
+            "--no-evict" => NO_EVICT.store(true, std::sync::atomic::Ordering::Relaxed),
             "--nodes" => args.nodes = v().parse().unwrap(),
             "--cpu" => args.cpu = v().parse().unwrap(),
             "--cache" => args.cache = PathBuf::from(v()),
@@ -151,8 +152,12 @@ fn verify_cpu(cpu: &Arc<Semaphore>) -> Arc<Semaphore> {
     Arc::clone(VERIFY.get_or_init(|| Arc::new(Semaphore::new(cpu.available_permits().max(1)))))
 }
 
+/// `--no-evict`: keep peers that could not be dialled in cached custodian sets (before step 5).
+static NO_EVICT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn config(cpu: &Arc<Semaphore>) -> DasConfig {
     DasConfig {
+        evict_on_dial_failure: !NO_EVICT.load(std::sync::atomic::Ordering::Relaxed),
         cpu: Arc::clone(cpu),
         verify_cpu: Some(verify_cpu(cpu)),
         extended_cache_rows: 160,
@@ -706,6 +711,23 @@ async fn churn(args: Args, segments: Vec<SegmentData>, mut out: Out) {
         "- custody refreshes (256 lookups each, 4 at a time): {ran} run, {} skipped (the node's previous refresh still running); duration median {r50:.1} / p90 {r90:.1} / max {rmax:.1} s",
         refreshes.len() - ran
     ));
+    let totals = net
+        .nodes
+        .iter()
+        .map(|n| n.metrics.snapshot())
+        .fold((0, 0), |(e, r), m| {
+            (e + m.custodians_evicted, r + m.stale_relookups)
+        });
+    out.line(&format!(
+        "- evictions of undialable peers from cached custodian sets: {} (eviction {}); sets looked up again after an eviction: {}",
+        totals.0,
+        if NO_EVICT.load(std::sync::atomic::Ordering::Relaxed) {
+            "off"
+        } else {
+            "on"
+        },
+        totals.1
+    ));
     let summary = std::mem::take(&mut out.summary);
     out.file("summary.md", &summary);
 }
@@ -874,6 +896,7 @@ async fn selective(args: Args, segments: Vec<SegmentData>, mut out: Out) {
                     net.nodes[i].set_policy(ServePolicy {
                         samples_to: Some(Arc::clone(&served_peers)),
                         rows_to: Some(Arc::clone(&adversary_peers)),
+                        ..ServePolicy::default()
                     });
                 }
                 if mode == "AR" {
