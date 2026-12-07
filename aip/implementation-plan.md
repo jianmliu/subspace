@@ -379,7 +379,7 @@ PoC-2's runtime work was benchmarked with FRAME's benchmarking in wasm through t
 
 ## 7. PoC-3 fork: Bitcoin timestamps (`pallet-bitcoin-timestamps`)
 
-The runtime side of AIP-2 Section 6, wired into `subspace-runtime` at pallet index 15.
+The runtime side of AIP-2 Section 6, wired into `subspace-runtime` at pallet index 15. The Bitcoin rules (header checks, retargeting, work, transaction parsing, Merkle branches, the commitment format) are in `sp-bitcoin-anchor`, shared with the node's anchor code; the pallet has no Bitcoin code of its own.
 
 - **Header relay.** Starting from a trusted checkpoint of at least 11 headers, anyone relays Bitcoin headers in an unsigned extrinsic. Each header is checked as a Bitcoin node checks it:
   - the link to its parent and its proof of work;
@@ -387,7 +387,7 @@ The runtime side of AIP-2 Section 6, wired into `subspace-runtime` at pallet ind
   - a timestamp above the median time past and at most 2 h ahead of the chain's clock;
   - version 4 or more on mainnet.
   
-  The canonical chain is the one with the most work, and reorganizations rewrite it back to the common ancestor.
+  The canonical chain is the one with the most work, and reorganizations rewrite it back to the common ancestor. A reorganization that would replace more than 144 canonical blocks (a day; the deepest on record is 53, in 2010) is refused, in the transaction pool too, so a block that deep is final for the relay.
 - **Era ends.** `frame_system` keeps only 250 block hashes, but a commitment arrives hours after its era. So the pallet records each era's last block (number, hash, time) and the latest archived segment header hash at the start of the next block. `pallet-subspace` now keeps that segment header hash.
 - **Timestamps.** Anyone submits, unsigned, a Bitcoin transaction with the 72-byte commitment, its Merkle branch, and a Bitcoin block on the canonical chain with at least 6 confirmations.
   - The runtime checks the genesis prefix, the era's recorded end, and the segment header prefix.
@@ -401,11 +401,19 @@ The runtime side of AIP-2 Section 6, wired into `subspace-runtime` at pallet ind
   - Merkle branches of four real transactions of block 977,780 (4,872 transactions) reach its Merkle root: the coinbase, a segwit transaction, an `OP_RETURN` transaction, and the last one. Through the pallet they pass every inclusion check and stop only at the missing AIP-2 commitment. A wrong index, a changed sibling, or a truncated transaction is refused.
   - No AIP-2 commitment is on mainnet yet, so the commitment path runs on regtest chains mined in the tests. Those tests cover recording, timely and untimely eras, replacement by a lower block, wrong genesis, era, hash and segment header, too few confirmations, a commitment on a branch that lost a reorganization, and the 64-byte case.
 - **Reward.** The first timestamp of an era pays the reward to the account named by the first Taproot output after the commitment in the Bitcoin transaction, as AIP-2 Section 6 specifies, so the proof submission cannot be front-run. A later replacement by a lower block pays nothing. The runtime pays from the treasury (a placeholder amount until governance sets the AI3 rate). Tests: the named recipient is paid, a Taproot output before the commitment is ignored, a replacement pays nothing, no Taproot output means no reward, and an unpayable reward is recorded as unpaid.
-- **Pruning.** Only headers within 4,032 of the canonical tip are kept, with every branch at the pruned heights, at most 2,000 heights per submission. Stored headers carry their median-time and retarget context, so nothing older is needed. Tests: 100 headers relayed with 20 kept leave exactly the last 21 heights, branches at pruned heights are removed, a branch from a pruned header is refused, and a reorganization inside the kept window still works.
-- **Not done:**
-  - The relayer itself.
-  - Benchmarked weights.
-  - Revisiting a timestamp whose Bitcoin block is later reorganized away.
+- **Reorganized timestamps.** Records are indexed by the height of their Bitcoin block, at most 16 per block. When a reorganization replaces or removes that block, the record is removed with a `TimestampReverted` event, and the era can be timestamped again, typically by the same transaction mined on the new branch. The reward is not paid again: the first record settled it. Tests: a record reverted by a longer branch, its old proof refused, and the same transaction recorded again on the new branch without a second reward; with the tests' limits of 15 blocks and 4 timestamps, a reorganization replacing 17 blocks is refused (in the pool too) while one replacing 15 is followed, and a fifth timestamp in one block is refused.
+- **Pruning.** Only headers within 4,032 of the canonical tip are kept, with every branch at the pruned heights, at most 100 heights per submission. Stored headers carry their median-time and retarget context, so nothing older is needed. Tests: 100 headers relayed with 20 kept leave exactly the last 21 heights, branches at pruned heights are removed, a branch from a pruned header is refused, and a reorganization inside the kept window still works.
+- **Weights** are benchmarked (`benchmarking.rs`, generated into `crates/subspace-runtime/src/weights/pallet_bitcoin_timestamps.rs`): header submission, reorganization by depth with full blocks of timestamps, pruning, timestamp proofs by transaction size and Merkle depth, and the era-end hook. A header submission is charged for the deepest reorganization and the most pruning, and refunded what it did not use.
+  Measured on a cloud VM (Intel Xeon, wasm compiled; reference times, before database weights):
+  - a header: 9.5 µs;
+  - a timestamp proof: 49 µs, plus 5.6 ns per transaction byte and 1.0 µs per Merkle level;
+  - a reorganization: 107 µs per replaced block, with 16 timestamps in each;
+  - pruning: 22 µs per height;
+  - initialization: 2.1 µs per checkpoint header;
+  - the era-end hook: 7.3 µs.
+
+  In the runtime the database weights dominate. A replaced block costs 19 reads and 18 writes, so the 144-block limit and 100 pruned heights are what a submission is charged for in advance: with 1,000 headers, about 0.36 s of the 1.5 s a 2-second block allows normal extrinsics (ParityDb weights).
+- **Not done:** the relayer itself.
 
 ## 8. When the AIPs go to the forum
 

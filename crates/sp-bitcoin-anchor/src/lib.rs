@@ -5,16 +5,30 @@
 //!   `anchor(r) = the lowest height h with MTP(h) > T(r) − Δ`, used once it has `k` confirmations.
 //! - [`check_anchor`]: the verifier's side, given the claimed anchor height.
 //! - [`TimestampCommitment`]: the 72-byte `OP_RETURN` payload of AIP-2 Section 6.
-//! - [`merkle_root_from_branch`]: inclusion of a transaction in a Bitcoin block.
+//! - [`merkle_root_from_branch`] and [`Transaction`]: inclusion of a transaction in a Bitcoin
+//!   block, and the reward output of a commitment transaction.
+//! - [`Network`], [`check_header`] and [`retarget_bits`]: the rules a header must follow given
+//!   its parent, for the runtime's header relay.
 //!
 //! Everything here is a pure function over header data, so the node's follower, the runtime's
 //! header relay, and a light client or SNARK can share it.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
-use parity_scale_codec::{Decode, Encode, MaxEncodedLen};
+extern crate alloc;
+
+mod chain;
+mod transaction;
+
+pub use chain::{
+    MAX_FUTURE_BLOCK_TIME, Network, ParentContext, RETARGET_INTERVAL, TARGET_TIMESPAN, U256,
+    check_header, compact_from_target, header_work, retarget_bits, target_from_compact,
+    work_from_target,
+};
+use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
 use sha2::{Digest, Sha256};
+pub use transaction::{Transaction, TxOut};
 
 /// AIP-2 `Δ`, the anchor lag, in seconds.
 pub const ANCHOR_LAG_SECS: u64 = 4 * 3600;
@@ -30,7 +44,21 @@ pub fn sha256d(data: &[u8]) -> [u8; 32] {
 }
 
 /// A Bitcoin block hash in internal byte order (the reverse of how explorers display it).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Encode, Decode, MaxEncodedLen, TypeInfo)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Encode,
+    Decode,
+    DecodeWithMemTracking,
+    MaxEncodedLen,
+    TypeInfo,
+)]
 pub struct BlockHash(pub [u8; 32]);
 
 impl BlockHash {
@@ -49,7 +77,18 @@ impl BlockHash {
 }
 
 /// An anchor as carried in a block's pre-digest: height and hash (AIP-2 Section 5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, MaxEncodedLen, TypeInfo)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Encode,
+    Decode,
+    DecodeWithMemTracking,
+    MaxEncodedLen,
+    TypeInfo,
+)]
 pub struct AnchorRef {
     /// Bitcoin height of the anchor.
     pub height: u32,
@@ -58,7 +97,18 @@ pub struct AnchorRef {
 }
 
 /// A Bitcoin block header.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, MaxEncodedLen, TypeInfo)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Encode,
+    Decode,
+    DecodeWithMemTracking,
+    MaxEncodedLen,
+    TypeInfo,
+)]
 pub struct BtcHeader {
     /// Block version.
     pub version: i32,
@@ -77,10 +127,18 @@ pub struct BtcHeader {
 /// Errors of header and proof-of-work checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderError {
-    /// `bits` does not encode a valid positive target.
+    /// `bits` does not encode a valid positive target, or one above the network's limit.
     InvalidBits,
     /// The hash is above the target.
     InsufficientWork,
+    /// Version below the network's minimum.
+    BadVersion,
+    /// Bits are not what the parent and retargeting require.
+    BadBits,
+    /// Timestamp not above the parent's median time past.
+    TimeTooOld,
+    /// Timestamp more than [`MAX_FUTURE_BLOCK_TIME`] ahead of the verifier's clock.
+    TimeTooNew,
 }
 
 impl BtcHeader {
@@ -136,7 +194,7 @@ impl BtcHeader {
 }
 
 /// The 256-bit target encoded by compact `bits`, as big-endian bytes. `None` if negative, zero,
-/// or overflowing.
+/// or overflowing. [`target_from_compact`] is the same as a number.
 pub fn target_from_bits(bits: u32) -> Option<[u8; 32]> {
     let exponent = (bits >> 24) as usize;
     let mantissa = bits & 0x007f_ffff;
@@ -282,7 +340,18 @@ const OP_RETURN: u8 = 0x6a;
 const OP_PUSHBYTES_72: u8 = 72;
 
 /// AIP-2 Section 6: one era's commitment, carried in a 72-byte `OP_RETURN`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, MaxEncodedLen, TypeInfo)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Encode,
+    Decode,
+    DecodeWithMemTracking,
+    MaxEncodedLen,
+    TypeInfo,
+)]
 pub struct TimestampCommitment {
     /// First 4 bytes of the Autonomys genesis hash.
     pub genesis_prefix: [u8; 4],
@@ -352,13 +421,23 @@ impl TimestampCommitment {
     }
 }
 
+/// Longest Merkle branch accepted: enough for 2^32 transactions.
+pub const MAX_MERKLE_DEPTH: usize = 32;
+
 /// The Merkle root implied by a transaction id (internal byte order), its index in the block,
-/// and the sibling hashes from the leaf up, as Bitcoin computes it.
+/// and the sibling hashes from the leaf up, as Bitcoin computes it. `None` if the branch is
+/// longer than [`MAX_MERKLE_DEPTH`] or does not use every bit of `index`.
 ///
-/// Callers must also check that the proof's length matches the block's transaction count, or
-/// that the leaf is not a 64-byte inner node (CVE-2012-2459 and the 64-byte transaction
-/// ambiguity); the header relay knows the count from the proof's `gettxoutproof` form.
-pub fn merkle_root_from_branch(txid: [u8; 32], mut index: u32, branch: &[[u8; 32]]) -> [u8; 32] {
+/// Callers must also check that the leaf is not a 64-byte transaction, which could be an inner
+/// node ([`Transaction::is_ambiguous`], CVE-2017-12842).
+pub fn merkle_root_from_branch(
+    txid: [u8; 32],
+    mut index: u32,
+    branch: &[[u8; 32]],
+) -> Option<[u8; 32]> {
+    if branch.len() > MAX_MERKLE_DEPTH {
+        return None;
+    }
     let mut h = txid;
     let mut buf = [0u8; 64];
     for sibling in branch {
@@ -372,7 +451,7 @@ pub fn merkle_root_from_branch(txid: [u8; 32], mut index: u32, branch: &[[u8; 32
         h = sha256d(&buf);
         index >>= 1;
     }
-    h
+    (index == 0).then_some(h)
 }
 
 #[cfg(test)]
@@ -471,23 +550,28 @@ mod tests {
         let root = pair(&n01, &n23);
         assert_eq!(
             merkle_root_from_branch(leaves[0], 0, &[leaves[1], n23]),
-            root
+            Some(root)
         );
         assert_eq!(
             merkle_root_from_branch(leaves[1], 1, &[leaves[0], n23]),
-            root
+            Some(root)
         );
         assert_eq!(
             merkle_root_from_branch(leaves[2], 2, &[leaves[3], n01]),
-            root
+            Some(root)
         );
         assert_eq!(
             merkle_root_from_branch(leaves[3], 3, &[leaves[2], n01]),
-            root
+            Some(root)
         );
         assert_ne!(
             merkle_root_from_branch(leaves[3], 2, &[leaves[2], n01]),
-            root
+            Some(root)
+        );
+        // Index bits beyond the branch
+        assert_eq!(
+            merkle_root_from_branch(leaves[3], 7, &[leaves[2], n01]),
+            None
         );
     }
 }
