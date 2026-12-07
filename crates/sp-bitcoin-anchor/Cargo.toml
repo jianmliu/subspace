@@ -4,7 +4,7 @@ version = "0.1.0"
 authors = ["Jianming Liu"]
 edition.workspace = true
 license = "0BSD"
-description = "PoC-3 for AIP-2: Bitcoin headers, median time past, the anchor rule, and the timestamp commitment"
+description = "PoC-3 for AIP-2: Bitcoin headers and their chain rules, median time past, the anchor rule, transactions, and the timestamp commitment"
 publish = false
 include = [
     "/src",
@@ -13,7 +13,9 @@ include = [
 
 [dependencies]
 parity-scale-codec = { workspace = true, features = ["derive", "max-encoded-len"] }
+primitive-types = { workspace = true, features = ["codec", "scale-info"] }
 scale-info = { workspace = true, features = ["derive"] }
+serde = { workspace = true, features = ["alloc", "derive"], optional = true }
 sha2.workspace = true
 
 [dev-dependencies]
@@ -24,8 +26,11 @@ serde_json.workspace = true
 default = ["std"]
 std = [
     "parity-scale-codec/std",
+    "primitive-types/std",
     "scale-info/std",
+    "serde?/std",
 ]
+serde = ["dep:serde"]
 
 [lints]
 workspace = true
