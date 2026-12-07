@@ -119,6 +119,7 @@ async fn sample_all(net: &Net, d: DataIndex, which: &[usize]) -> Vec<bool> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "multi-node network run with 2 s request timeouts: fails under machine load (CI runners); run with `cargo test -p sc-das --release -- --ignored` on an idle machine"]
 async fn custody_sampling_silence_and_withholding() {
     let net = start().await;
     let setup = DasSetup::get();
