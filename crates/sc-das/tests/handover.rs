@@ -5,8 +5,8 @@
 
 mod support;
 
-use sc_das::EraParams;
 use sc_das::testing::zero_segment;
+use sc_das::{DasConfig, EraParams};
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -16,7 +16,16 @@ use support::*;
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "multi-node network run with 2 s request timeouts: fails under machine load (CI runners); run with `cargo test -p sc-das --release -- --ignored` on an idle machine"]
 async fn handover() {
-    let net = start().await;
+    // Every sampled row of a segment, and every custody row a node pulls while sampling, shares
+    // one deadline, `sample_window` after sampling starts; only `parallel_rows` rows are sampled
+    // and `pull_parallel` pulled at once. At the era change below, 8 nodes each pull ~70 rows
+    // while sampling: in a debug build on a 4-core CI runner that took over 100 s, so allow
+    // 240 s. The last check, which expects nodes to find the segment unavailable, waits it out.
+    let net = start_with(DasConfig {
+        sample_window: Duration::from_secs(240),
+        ..config()
+    })
+    .await;
     let d = DataIndex(0);
     let (announcement, rows) = zero_segment(&DasSetup::get(), d);
     net.feed.announce(announcement);
