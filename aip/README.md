@@ -16,6 +16,8 @@ Start with the [series overview](./aip-series-overview.md): the main line (AIP-2
 | 6 | [Blob ingestion and data availability for data segments](./aip-6-blob-ingestion-availability-draft.md) | 3 (stage 1 also 4) | [`space_history`](./aip-6-analysis/space_history/), [`solution_history`](./aip-6-analysis/solution_history/), [`tickets`](./aip-6-analysis/tickets/), [`plotted_stats`](./aip-6-analysis/plotted_stats/), [`recoverability_audit`](./aip-6-analysis/recoverability_audit/) |
 | 7 | [Data availability sampling for data segments](./aip-7-data-availability-sampling-draft.md) | 6 | [`custody`](./aip-7-analysis/custody/) |
 
+Cross-cutting analysis: [post-quantum analysis, and dual (KZG and hash) commitments to history](./pq-analysis/README.md).
+
 Notes:
 
 - References in the drafts to the research proposal, the Durable gate analysis, `analysis/...` directories, and the specifications `aigg:storage:kzg-we-challenge:v1` and `aigg:staking:we-slash-btc:v1` point to working documents that are not yet published. Only the AIP-1, AIP-2, AIP-3, AIP-6 and AIP-7 analyses, and the scale review's check (`scale-review/`), are in this repository.

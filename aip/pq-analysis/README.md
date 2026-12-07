@@ -1,0 +1,101 @@
+# Post-quantum analysis, and dual commitments to history as the first step
+
+**Status:** analysis, 2026-12-07. **Code:** `crates/subspace-archiving/src/hash_commitments.rs`, `crates/subspace-archiving/examples/pq_dual_commitment.rs`. **Measurements:** [`dual_commitment_measurements.md`](./dual_commitment_measurements.md).
+
+## Summary
+
+- A quantum computer running Shor's algorithm solves the discrete logarithm in any finite abelian group. Every elliptic-curve scheme Autonomys and the AIP series use is therefore breakable: the Schnorrkel (sr25519) keys of farmers and accounts, the KZG commitments on BLS12-381 that the proof of archival storage (PoAS) checks, and the pairing-based schemes of AIP-2 (drand), AIP-4, AIP-5 and AIP-7. BN254 is no exception and is already weaker classically (about 100 bits after the tower number field sieve, against about 117–120 for BLS12-381).
+- Hash functions and AES survive, with Grover halving their security bits at most. Proof of time (sequential AES), the BLAKE3 hash chains of blocks and segment headers, and the Chia-style proof-of-space tables stay.
+- The most valuable fix is the cheapest one now and impossible later: **commit to history with a hash as well as with KZG.** Once the KZG setup's secret can be computed, anyone can open any past segment commitment to anything, and the PoAS stops proving that a farmer stores history. A BLAKE3 Merkle root added today keeps every record verifiable after that, so the PoAS can switch to Merkle proofs without re-archiving or re-plotting.
+- Measured (4 threads): computing the hash roots adds **2.6 s per segment (16% of archiving; 21% on one thread)**; each piece needs **288 bytes** more (+0.027%); a segment header **32 bytes**. A storage proof in a solution grows from 176 to **832 bytes**, but verifies in **3.3 µs instead of 1.7 ms**, and a farmer proves a winning chunk in about 0.5 s instead of about 0.8 s.
+
+## 1. What breaks
+
+| Component | Today | Under a quantum attacker | Must it stay secure for good? |
+|---|---|---|---|
+| Proof of time | AES-128 iterated sequentially | **Stays.** No quantum speed-up of a sequential chain is known | – |
+| Block and segment-header chains | BLAKE3 hash links | **Stay** (Grover: about 128-bit preimage resistance) | yes, and they do |
+| Proof of space | Chia-style tables (k = 20) per sector | **Probably stays**; whether quantum search makes recomputing a table cheaper than storing it has not been analysed | – |
+| PoAS: chunk in record, record in segment | KZG openings on BLS12-381 | **Breaks.** The SRS publishes `g^τ^i`; Shor gives `τ`, and with it an opening of any commitment to any value. Farmers could then prove chunks they do not hold, and PoAS reduces to proof of space | **yes**: history is committed once and audited forever |
+| Erasure-coded commitments (`extend_commitments`), AIP-6 manifests | KZG homomorphism | Breaks with KZG | yes, for data kept |
+| Farmer and account keys | sr25519 | **Breaks.** Public keys are on chain (SS58 addresses are the public key), so funds are exposed as soon as an attack exists. A forger can also sign two blocks with an honest farmer's solution and have the farmer punished for equivocation | no, keys can rotate |
+| Network identities, AIP-7 reconstructor announcements | ed25519 (libp2p), farmer keys | Break | no |
+| AIP-2 beacon | drand BLS threshold signatures | Break: the group's secret follows from its public key, so future beacon values can be computed. AIP-2's Bitcoin anchoring bounds the look-ahead to about four hours, as for colluding signers | no |
+| AIP-4 retrieval challenges, AIP-5 slashing | KZG witness encryption, Groth16 / Praxis on BN254 | Break; ciphertexts stored in public can be decrypted later ("harvest now, decrypt later") | **yes** for anything stored |
+| AIP-7 samples | KZG multi-proofs | Break | only while a blob is `Pending` |
+
+Two things follow. First, consensus does not rest on signatures for its past: finalized history is protected by hash links, and rewriting a long stretch of it needs proof of time recomputed sequentially. Second, the long-lived weak point is the KZG commitments to history, because those must bind for as long as the data is kept, and they cannot be replaced after the fact without trusting whoever recomputes them.
+
+## 2. Dual commitments to history (built)
+
+### Format
+
+- **Record root.** The root of a binary BLAKE3 Merkle tree over the record's `2^16` erasure-coded chunks in s-bucket order (source and parity interleaved, exactly the chunks a farmer is audited on). Depth 16.
+- **Segment root.** The root of a binary BLAKE3 Merkle tree over the segment's 256 record roots in piece order. Depth 8.
+- **Domain separation.** Leaves are `H("pq-dual/chunk" ‖ chunk)` and `H("pq-dual/record" ‖ record_root)`, inner nodes `H("pq-dual/node" ‖ left ‖ right)`.
+- **Where they go.**
+  - Segment header: `segment_root` (32 bytes), next to `segment_commitment`. Every node's archiver derives segment headers, so the root is checked by consensus exactly as the KZG commitment is.
+  - Piece (or a farmer's record metadata): the record root and its 8-level path to the segment root (288 bytes). A farmer can recompute the record root from the record it holds, so strictly only the 256-byte path must be kept; it can also be rebuilt from the segment's 256 record roots (8 KiB per segment).
+- **Post-quantum storage proof.** The audited chunk, its 16-level path to the record root, the record root, and its 8-level path to the segment root: 832 bytes. Verification is 26 BLAKE3 calls.
+
+A Merkle root does not prove that the chunks form a valid erasure code; it does not need to here, because the archiver that computes it is deterministic and every node runs it. (For writer-computed data segments it does matter; see section 4.)
+
+### Measurements
+
+`cargo run --release -p subspace-archiving --features parallel --example pq_dual_commitment` (4-core cloud VM, load average below 2; one segment from 140 MiB of random data; three runs with 4 threads, one with `RAYON_NUM_THREADS=1`):
+
+| Item | KZG (today) | Hash (dual) |
+|---|---|---|
+| Archiving one segment | 15.4–15.8 s (47.6 s on one thread) | + 2.55–2.56 s (+16%) for record roots, segment root and paths (+9.9 s, +21%, on one thread) |
+| One record tree, one thread | – | 38–42 ms (row extension to `2^16` chunks and `2^17` BLAKE3 calls) |
+| Per-piece data | 96 B (record commitment and witness) | + 288 B (+0.027% of a piece) |
+| Segment header | 48 B | + 32 B |
+| Farmer proving a winning chunk (record recovered from half its chunks) | 763–828 ms (recover polynomial, create witness) | 504–544 ms (recover chunks, rebuild record tree, take path) |
+| Storage proof in a solution | 176 B | 832 B |
+| Verifying it | 1.70–1.76 ms (two openings) | 0.0032–0.0033 ms (two paths) |
+| Checking one archived piece against its segment commitment (`is_piece_valid`) | 287–303 ms, single-threaded (record commitment recomputed) | – |
+
+The extra archiving work is the row extension: the archiver erasure-codes across records, while the extension of each record to its `2^16` s-buckets is done today only by farmers when plotting. At one segment per 124 MiB of history (128 raw records), 2.6 s on 4 threads is small. A solution's 656 extra bytes, at one block and about 9 votes per slot, are about 6.6 KB per slot, about 95 MB a day.
+
+### Existing history
+
+Segments archived before the change have no hash root. Their roots can be computed by anyone holding their pieces, but only while KZG is still sound can the pieces be checked against the committed history. Two ways to commit them, both to be done well before a quantum attack is practical:
+
+1. **Checkpoint in a runtime upgrade.** Archival operators recompute every old segment's root from pieces checked with `is_piece_valid`, compare results independently, and a runtime upgrade records a Merkle root over all old segment roots (and publishes the list). Cost per TiB of history (8,456 segments of 256 pieces), from the single-thread measurements: about 23 core-hours for the hash roots and about 175 core-hours for checking every piece with `is_piece_valid`, about 200 core-hours in all, plus reading 2.06 TiB of pieces. Anyone with the history can re-verify the checkpoint offline. Simple, but it is a trusted step until re-verified.
+2. **Optimistic, with fraud proofs.** Old roots are submitted in batches and become final after a challenge window. A challenge is one piece with its valid KZG witness whose recomputed record root differs from the submitted one. This needs a runtime that verifies a KZG piece check and a record tree (cost in Wasm not measured), and it only works while KZG is sound.
+
+### What dual commitments do not do
+
+- They do not change PoAS today: solutions still carry KZG openings. The switch to the 832-byte Merkle proof is a later hard fork, to be made when a credible quantum threat appears; the dual commitments make it possible without re-archiving or re-plotting.
+- They do not protect keys, signatures or witness-encryption ciphertexts (section 3).
+
+## 3. Later steps (not built)
+
+| Step | What | Cost (estimates, per slot of 1 block + about 9 votes) |
+|---|---|---|
+| PoAS switch | Solutions carry the Merkle proof instead of the KZG openings; plotting and auditing unchanged | +6.6 KB per slot (measured sizes) |
+| Signatures | Blocks and votes signed with a hash-based scheme (SLH-DSA-128s: 7,856-byte signatures; XMSS: about 2.5 KB, stateful, which suits farmers who sign few messages) or a lattice scheme (ML-DSA-44: 2,420 bytes). Account keys migrate by a signed key-rotation while sr25519 is still sound | SLH-DSA about 79 KB, ML-DSA or XMSS about 24 KB per slot: about 1.1 GB or 0.35 GB a day |
+| Equivocation | Until signatures move, punishment for equivocation should not rest on two sr25519 signatures alone once forgery is plausible | – |
+| Data availability (AIP-6, AIP-7) | Replace KZG cell proofs with a hash-based scheme: FRI-based sampling (FRIDA, Hall-Andersen, Simkin and Wagner, 2024) or ZODA (Evans and Angeris, 2025). Larger samples; AIP-7's bandwidth figures must be redone | not estimated |
+| AIP-2 beacon | A post-quantum beacon, or rely on Bitcoin anchoring and AIP-2's timestamps, which already bound a beacon whose signers are compromised | – |
+| AIP-4, AIP-5 | No post-quantum witness encryption of comparable cost is known. Keep the existing rule: WE ciphertexts must not protect data that has to stay secret for long | – |
+
+## 4. Data segments (AIP-3, AIP-6)
+
+Data-segment commitments are computed by the writer, not by every node's archiver, and nodes check them through the commitment manifest (AIP-6, Section 5.1a). A dual root for a data segment would come with the writer's manifest: the 256 record roots (8 KiB) next to the 6 KiB manifest. Custodians (AIP-7) and farmers hold whole rows, so each can check its rows' roots, and a wrong root is shown by one row and its KZG opening, a fraud proof of the kind AIP-6 already has. Not built.
+
+## 5. Open questions
+
+1. The proof-of-space tables under quantum search: is recomputing a k = 20 table on demand cheaper than storing it?
+2. Where pieces carry the 288 bytes: in the piece itself (a format change for the DSN and plotting), or in farmers' record metadata with the record roots of each segment published once (8 KiB per segment). The second leaves the piece format alone.
+3. The checkpoint for existing history: who recomputes it, and how many independent parties are enough.
+4. When to switch PoAS and signatures: this analysis does not estimate when a quantum computer able to break 256-bit elliptic curves will exist.
+
+## 中文摘要
+
+- 量子计算机的 Shor 算法能解任何有限交换群上的离散对数，所以 Autonomys 和这套 AIP 用到的椭圆曲线密码都会被破解：农民和账户的 sr25519 密钥、PoAS 校验的 BLS12-381 KZG 承诺、AIP-2 的 drand、AIP-4/5 的见证加密、AIP-7 的样本证明。BN254 也一样，而且经典安全本来就只有约 100 位。哈希和 AES 不受影响（Grover 至多减半安全位数），所以时间证明、区块和段头的哈希链、PoS 表都能继续用。
+- 最该现在就做、以后做不了的一件事：**给历史同时加一层哈希承诺**。KZG 的陷门一旦能算出来，任何人都能把过去的段承诺打开成任意内容，PoAS 就不再证明农民存了历史；现在加上 BLAKE3 Merkle 根，以后 PoAS 可以直接改用 Merkle 证明，不用重新归档或重新绘图。
+- 格式：每条记录对其 `2^16` 个纠删码 chunk（按 s-bucket 顺序）建 16 层 Merkle 树得到记录根；每段对 256 个记录根建 8 层树得到段根，写进段头（32 字节）；每个 piece 带记录根和 8 层路径（288 字节）。抗量子的存储证明为 832 字节：chunk、16 层路径、记录根、8 层路径。
+- 实测（4 线程）：每段归档多 2.6 秒（+16%，单线程 +21%）；piece 增大 0.027%；解里的存储证明从 176 字节变成 832 字节，但校验从 1.7 ms 降到 3.3 µs；农民出块时生成证明从约 0.8 秒降到约 0.5 秒。
+- 已有历史须趁 KZG 仍安全时补上哈希根：由归档节点独立重算后写进运行时升级（每 TiB 历史约 23 核时的哈希计算，加约 175 核时逐个校验 piece 的 KZG，合计约 200 核时），或者乐观提交加欺诈证明。
+- 之后的步骤（未实现）：PoAS 改用 Merkle 证明（每个 slot 多约 6.6 KB）；签名换成 SLH-DSA、XMSS 或 ML-DSA（每天多 0.35–1.1 GB）；AIP-6/7 的数据可用性换成基于哈希的方案（FRIDA、ZODA）；见证加密没有抗量子的替代，继续只用于不需要长期保密的数据。

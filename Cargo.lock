@@ -15796,6 +15796,7 @@ name = "subspace-archiving"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "hex",
  "parity-scale-codec",
  "rand 0.10.4",
  "rayon",
