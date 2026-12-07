@@ -376,6 +376,7 @@ async fn run(args: Args, seg: SegmentData, mut out: Out) {
                         net.nodes[i].set_policy(ServePolicy {
                             samples_to: Some(Arc::clone(&served)),
                             rows_to: Some(Arc::clone(&adversary_peers)),
+                            ..ServePolicy::default()
                         });
                     }
                 }

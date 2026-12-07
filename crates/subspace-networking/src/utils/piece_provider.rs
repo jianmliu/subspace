@@ -282,13 +282,15 @@ where
         let key = PeerId::random();
 
         let request_batch = self.node.get_requests_batch_handle().await;
+        // The query's addresses: a peer it found need not be in the routing table, and once the
+        // query has ended its addresses are known nowhere else.
         let mut get_closest_peers_stream = request_batch
-            .get_closest_peers(key.into())
+            .get_closest_peers_with_addresses(key.into())
             .await
             .inspect_err(|err| warn!(%piece_index, ?key, ?err, %round, "get_closest_peers returned an error"))
             .ok()?;
 
-        while let Some(peer_id) = get_closest_peers_stream.next().await {
+        while let Some((peer_id, addresses)) = get_closest_peers_stream.next().await {
             trace!(%piece_index, %peer_id, %round, "get_closest_peers returned an item");
 
             let Ok(PieceByIndexResponse {
@@ -297,7 +299,7 @@ where
             }) = request_batch
                 .send_generic_request(
                     peer_id,
-                    Vec::new(),
+                    addresses,
                     PieceByIndexRequest {
                         piece_index,
                         cached_pieces: Arc::default(),

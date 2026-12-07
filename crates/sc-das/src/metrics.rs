@@ -130,4 +130,29 @@ counters! {
     reconstructions_given_up,
     /// Segments a reconstructor decoded and re-seeded
     reconstructions_done,
+    /// Sample requests sent in re-sampling rounds (rounds after the first)
+    resample_requests,
+    /// Re-sampling rounds that were due but held back by the re-sampling budget (counted once
+    /// per due round)
+    resample_deferred,
+    /// Trigger (b) confirmations started (pulls of rows that other peers asked for)
+    evidence_confirmations,
+    /// Of those, confirmations in which every row was obtained (no reconstruction)
+    evidence_dismissed,
+    /// Rows pulled by confirmations
+    evidence_rows_pulled,
+    /// Registry lookups (DHT) for reconstructor discovery
+    discovery_lookups,
+    /// Registry requests sent (announcements and queries)
+    discovery_requests,
+    /// Time in registry exchanges (lookup and requests), microseconds
+    discovery_micros,
+    /// Announcements received as a registry node
+    registry_announces,
+    /// Queries answered as a registry node
+    registry_queries,
+    /// Removals of a peer from a cached custodian set after a dial failure
+    custodians_evicted,
+    /// Custodian sets looked up again after an eviction
+    stale_relookups,
 }

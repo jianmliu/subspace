@@ -9,6 +9,10 @@
 //! - `/subspace/das-row-offer/0.1.0` ([`DasRowOfferRequest`]): the push in the other direction.
 //!   The offerer names rows; the receiver answers which it accepts and then fetches them from the
 //!   offerer with [`DasRowRequest`], so that a node never accepts unsolicited megabytes.
+//! - `/subspace/das-reconstructors/0.1.0` ([`DasReconstructorsRequest`]): a small registry of
+//!   reconstructors per era and stratum, kept by the DHT servers closest to a well-known key.
+//!   Reconstructors are Kademlia clients, which lookups never return; they announce themselves
+//!   to the registry, and samplers ask it for their peer IDs and addresses (PoC-4 step 5).
 //!
 //! Messages carry plain bytes; checking them (`subspace-das`) and serving them (`sc-das`) is up
 //! to the caller. A sample's index fields are those of the request.
@@ -127,6 +131,40 @@ pub struct DasRowOfferResponse {
 
 /// Row offer request handler
 pub type DasRowOfferRequestHandler = GenericRequestHandler<DasRowOfferRequest>;
+
+/// Announce, or look up, the reconstructors of one stratum in one era at a registry node (one
+/// of the DHT servers closest to the stratum's registry key).
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode)]
+pub struct DasReconstructorsRequest {
+    /// Era
+    pub era: u64,
+    /// Stratum
+    pub stratum: u64,
+    /// If set, the sender announces itself (the connection's peer ID) as a reconstructor of the
+    /// stratum, reachable at these addresses (encoded multiaddresses)
+    pub announce: Option<Vec<Vec<u8>>>,
+}
+
+impl DasReconstructorsRequest {
+    /// Max addresses per announcement.
+    pub const MAX_ADDRESSES: usize = 8;
+}
+
+impl GenericRequest for DasReconstructorsRequest {
+    const PROTOCOL_NAME: &'static str = "/subspace/das-reconstructors/0.1.0";
+    const LOG_TARGET: &'static str = "das-reconstructors-request-response-handler";
+    type Response = DasReconstructorsResponse;
+}
+
+/// The reconstructors a registry node knows for the stratum and era.
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode)]
+pub struct DasReconstructorsResponse {
+    /// Per reconstructor, its encoded peer ID and encoded multiaddresses
+    pub reconstructors: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
+}
+
+/// Reconstructor registry request handler
+pub type DasReconstructorsRequestHandler = GenericRequestHandler<DasReconstructorsRequest>;
 
 #[cfg(test)]
 mod tests {
