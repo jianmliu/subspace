@@ -5,6 +5,7 @@
 
 mod support;
 
+use sc_das::node::PullReport;
 use std::time::{Duration, Instant};
 use subspace_das::{DataIndex, ROWS};
 use support::*;
@@ -21,11 +22,8 @@ async fn reconstruction() {
     let d = DataIndex(1);
     let rows: Vec<u8> = (0..127).map(|i| (2 * i + 1) as u8).collect();
     push_and_leave(&net, d, &rows).await;
-    let collected = net
-        .reconstructor
-        .collect_segment(d, collect_deadline())
-        .await;
-    assert_eq!(collected.pulled, 127, "{collected:?}");
+    let (pulled, passes) = collect(&net, d).await;
+    assert_eq!(pulled, 127, "{passes:?}");
     let report = net.reconstructor.reconstruct_segment(d, 2).await;
     assert_eq!(report.held, 127);
     assert!(!report.complete, "{report:?}");
@@ -43,11 +41,8 @@ async fn reconstruction() {
     let mut rows: Vec<u8> = (0..126).map(|i| (2 * i + 1) as u8).collect();
     rows.extend([0, 2, 4, 6]);
     push_and_leave(&net, d, &rows).await;
-    let collected = net
-        .reconstructor
-        .collect_segment(d, collect_deadline())
-        .await;
-    assert_eq!(collected.pulled, 130, "{collected:?}");
+    let (pulled, passes) = collect(&net, d).await;
+    assert_eq!(pulled, 130, "{passes:?}");
     let report = net.reconstructor.reconstruct_segment(d, 2).await;
     assert!(report.complete, "{report:?}");
     assert_eq!(report.recovered, ROWS - 130);
@@ -71,9 +66,25 @@ async fn reconstruction() {
     assert!(sample_all(&net, d).await.into_iter().all(|a| a));
 }
 
-/// Until when the reconstructor collects rows. Past it, each row is still tried once; before it,
-/// a row whose fetch failed is retried. 4 s left no retry on Windows CI (debug build), where 3 of
-/// 127 rows failed their one try.
-fn collect_deadline() -> Instant {
-    Instant::now() + Duration::from_secs(30)
+/// The reconstructor collects rows in passes of 4 s while a pass still gets rows, as the
+/// automatic reconstruction does (`ReconstructPolicy::collect_passes`). Within a pass, the rows
+/// that were never pushed hold their pull slots, retrying, until the pass ends; past that, each
+/// row is tried once, and a try can fail (a custodian lookup can miss: on Windows CI one pass
+/// got 124 of 127 rows). Returns the rows pulled and the reports of the passes.
+async fn collect(net: &Net, d: DataIndex) -> (usize, Vec<PullReport>) {
+    let mut passes = Vec::new();
+    let mut pulled = 0;
+    for _ in 0..5 {
+        let report = net
+            .reconstructor
+            .collect_segment(d, Instant::now() + Duration::from_secs(4))
+            .await;
+        pulled += report.pulled;
+        let done = report.pulled == 0;
+        passes.push(report);
+        if done {
+            break;
+        }
+    }
+    (pulled, passes)
 }
