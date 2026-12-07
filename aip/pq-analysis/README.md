@@ -59,7 +59,7 @@ The extra archiving work is the row extension: the archiver erasure-codes across
 
 ### Existing history
 
-Segments archived before the change have no hash root. Their roots can be computed by anyone holding their pieces, but only while KZG is still sound can the pieces be checked against the committed history. Two ways to commit them, both to be done well before a quantum attack is practical:
+Segments archived before the change have no hash root. Their roots can be computed by anyone holding their pieces, but only while KZG is still sound can the pieces be checked against the committed history. Two ways to commit them, both to be done well before a quantum attack is practical (the first was chosen; specified in [AIP-8](../aip-8-pq-history-commitments-draft.md)). Mainnet history is about 1,500 segments (solutions carry `history_size` up to 1,477 at block 10.7 million), so recomputing it takes about 35 core-hours and reading about 375 GiB of pieces:
 
 1. **Checkpoint in a runtime upgrade.** Archival operators recompute every old segment's root from pieces checked with `is_piece_valid`, compare results independently, and a runtime upgrade records a Merkle root over all old segment roots (and publishes the list). Cost per TiB of history (8,456 segments of 256 pieces), from the single-thread measurements: about 23 core-hours for the hash roots and about 175 core-hours for checking every piece with `is_piece_valid`, about 200 core-hours in all, plus reading 2.06 TiB of pieces. Anyone with the history can re-verify the checkpoint offline. Simple, but it is a trusted step until re-verified.
 2. **Optimistic, with fraud proofs.** Old roots are submitted in batches and become final after a challenge window. A challenge is one piece with its valid KZG witness whose recomputed record root differs from the submitted one. This needs a runtime that verifies a KZG piece check and a record tree (cost in Wasm not measured), and it only works while KZG is sound.
@@ -87,8 +87,8 @@ Data-segment commitments are computed by the writer, not by every node's archive
 ## 5. Open questions
 
 1. The proof-of-space tables under quantum search: is recomputing a k = 20 table on demand cheaper than storing it?
-2. Where pieces carry the 288 bytes: in the piece itself (a format change for the DSN and plotting), or in farmers' record metadata with the record roots of each segment published once (8 KiB per segment). The second leaves the piece format alone.
-3. The checkpoint for existing history: who recomputes it, and how many independent parties are enough.
+2. ~~Where pieces carry the 288 bytes.~~ Decided in AIP-8: not in pieces; archiving nodes keep and serve each segment's 256 record roots (8 KiB), and farmers derive their paths from them.
+3. The checkpoint for existing history: AIP-8 proposes at least 3 independent parties; who they are is open.
 4. When to switch PoAS and signatures: this analysis does not estimate when a quantum computer able to break 256-bit elliptic curves will exist.
 
 ## 中文摘要
@@ -97,5 +97,5 @@ Data-segment commitments are computed by the writer, not by every node's archive
 - 最该现在就做、以后做不了的一件事：**给历史同时加一层哈希承诺**。KZG 的陷门一旦能算出来，任何人都能把过去的段承诺打开成任意内容，PoAS 就不再证明农民存了历史；现在加上 BLAKE3 Merkle 根，以后 PoAS 可以直接改用 Merkle 证明，不用重新归档或重新绘图。
 - 格式：每条记录对其 `2^16` 个纠删码 chunk（按 s-bucket 顺序）建 16 层 Merkle 树得到记录根；每段对 256 个记录根建 8 层树得到段根，写进段头（32 字节）；每个 piece 带记录根和 8 层路径（288 字节）。抗量子的存储证明为 832 字节：chunk、16 层路径、记录根、8 层路径。
 - 实测（4 线程）：每段归档多 2.6 秒（+16%，单线程 +21%）；piece 增大 0.027%；解里的存储证明从 176 字节变成 832 字节，但校验从 1.7 ms 降到 3.3 µs；农民出块时生成证明从约 0.8 秒降到约 0.5 秒。
-- 已有历史须趁 KZG 仍安全时补上哈希根：由归档节点独立重算后写进运行时升级（每 TiB 历史约 23 核时的哈希计算，加约 175 核时逐个校验 piece 的 KZG，合计约 200 核时），或者乐观提交加欺诈证明。
+- 已有历史须趁 KZG 仍安全时补上哈希根（已选定由归档节点独立重算、写进运行时升级，见 AIP-8；主网约 1,500 段，重算约 35 核时）：由归档节点独立重算后写进运行时升级（每 TiB 历史约 23 核时的哈希计算，加约 175 核时逐个校验 piece 的 KZG，合计约 200 核时），或者乐观提交加欺诈证明。
 - 之后的步骤（未实现）：PoAS 改用 Merkle 证明（每个 slot 多约 6.6 KB）；签名换成 SLH-DSA、XMSS 或 ML-DSA（每天多 0.35–1.1 GB）；AIP-6/7 的数据可用性换成基于哈希的方案（FRIDA、ZODA）；见证加密没有抗量子的替代，继续只用于不需要长期保密的数据。

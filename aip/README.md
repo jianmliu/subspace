@@ -15,6 +15,7 @@ Start with the [series overview](./aip-series-overview.md): the main line (AIP-2
 | 5 | [Native BTC stake for Data Domain operators, slashed by witness encryption](./aip-5-btc-stake-we-slashing-draft.md) | 3, 4, 6 (`Recoverable`), verifiable WE; 2 only for the Autonomys slashing path (bounded MVP: 4 + Bitcoin path + `Burn`, shipped after 2) | |
 | 6 | [Blob ingestion and data availability for data segments](./aip-6-blob-ingestion-availability-draft.md) | 3 (stage 1 also 4) | [`space_history`](./aip-6-analysis/space_history/), [`solution_history`](./aip-6-analysis/solution_history/), [`tickets`](./aip-6-analysis/tickets/), [`plotted_stats`](./aip-6-analysis/plotted_stats/), [`recoverability_audit`](./aip-6-analysis/recoverability_audit/) |
 | 7 | [Data availability sampling for data segments](./aip-7-data-availability-sampling-draft.md) | 6 | [`custody`](./aip-7-analysis/custody/) |
+| 8 | [Hash commitments to archived history, ahead of quantum attacks](./aip-8-pq-history-commitments-draft.md) | — | [`pq-analysis`](./pq-analysis/) |
 
 Cross-cutting analysis: [post-quantum analysis, and dual (KZG and hash) commitments to history](./pq-analysis/README.md).
 
