@@ -33,7 +33,6 @@ use kzg::{G1, G1Mul, G2, G2Mul};
 use rust_kzg_blst::consts::{G1_GENERATOR, G2_GENERATOR};
 use rust_kzg_blst::types::g1::FsG1;
 use rust_kzg_blst::types::g2::FsG2;
-use subspace_kzg::{EMBEDDED_KZG_SETTINGS_BYTES, NUM_G1_POWERS};
 #[cfg(feature = "std")]
 use {
     kzg::{FFTFr, FFTSettings, Fr as _, KZGSettings},
@@ -42,8 +41,20 @@ use {
     rust_kzg_blst::types::kzg_settings::FsKZGSettings,
     rust_kzg_blst::types::poly::FsPoly,
     std::sync::{Arc, OnceLock},
-    subspace_kzg::NUM_G2_POWERS,
+    subspace_kzg::{EMBEDDED_KZG_SETTINGS_BYTES, NUM_G1_POWERS, NUM_G2_POWERS},
 };
+
+/// `[τ]_2` of `subspace-kzg`'s embedded parameters (`EMBEDDED_KZG_SETTINGS_BYTES` at
+/// `48 · NUM_G1_POWERS + 96`), compressed. A constant, so that the runtime does not link
+/// `subspace-kzg` (which is `std` only) or its 1.5 MB of parameters; a test checks it.
+pub const TAU_G2: [u8; 96] = [
+    0xa7, 0x8b, 0x94, 0x34, 0x2f, 0x7d, 0x47, 0xa9, 0x2f, 0x86, 0x18, 0xd0, 0xcf, 0x60, 0xcd, 0x3f,
+    0x8c, 0x77, 0x27, 0x9f, 0xfa, 0xfb, 0x2f, 0x0d, 0x71, 0xe4, 0xbe, 0x07, 0x49, 0x79, 0xf1, 0xb2,
+    0xf5, 0x36, 0x00, 0x7e, 0x9d, 0xcd, 0x23, 0x6a, 0xba, 0xab, 0xca, 0xc3, 0x76, 0x99, 0x30, 0x79,
+    0x12, 0x24, 0x55, 0x68, 0x39, 0xc0, 0xc3, 0xb5, 0xbf, 0x3f, 0x3b, 0xad, 0x97, 0x27, 0xdf, 0xc5,
+    0xc3, 0x32, 0x65, 0x39, 0x88, 0x3a, 0x6b, 0x79, 0x8b, 0xef, 0x53, 0x02, 0x77, 0x6e, 0xde, 0x7b,
+    0x93, 0x93, 0x74, 0xa2, 0x36, 0xe9, 0x66, 0x58, 0xb2, 0x69, 0xc3, 0xf4, 0xa2, 0xea, 0x85, 0x9e,
+];
 
 /// What a verifier needs from the reference string: `[τ]_2`.
 #[derive(Clone)]
@@ -53,11 +64,9 @@ pub struct Verifier {
 }
 
 impl Verifier {
-    /// Reads `[τ]_2` from the embedded parameters (one point, no other setup).
+    /// `[τ]_2` of the embedded parameters (one point, no other setup).
     pub fn new() -> Self {
-        let off = 48 * NUM_G1_POWERS + 96;
-        let tau_g2 = FsG2::from_bytes(&EMBEDDED_KZG_SETTINGS_BYTES[off..off + 96])
-            .expect("embedded parameters are valid");
+        let tau_g2 = FsG2::from_bytes(&TAU_G2).expect("embedded parameters are valid");
         Self { tau_g2 }
     }
 }
@@ -203,6 +212,13 @@ impl Record {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tau_g2_is_the_embedded_one() {
+        let off = 48 * NUM_G1_POWERS + 96;
+        assert_eq!(&EMBEDDED_KZG_SETTINGS_BYTES[off..off + 96], &TAU_G2[..]);
+        assert_eq!(Setup::get().tau_g2().to_bytes(), TAU_G2);
+    }
 
     #[test]
     fn commitment_matches_subspace_kzg() {

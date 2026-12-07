@@ -1,0 +1,52 @@
+[package]
+name = "data-domain-l1"
+version = "0.1.0"
+authors = ["Jianming Liu"]
+edition.workspace = true
+license = "0BSD"
+description = "PoC-5 for AIP-4, step 5: the Data Domain on the farmerless development chain (subspace-test-runtime in a MockConsensusNode), a Chain for operators and clients, L1 scenarios and Wasm measurements"
+publish = false
+include = [
+    "/src",
+    "/Cargo.toml",
+]
+
+[dependencies]
+data-domain-client = { path = "../data-domain-client" }
+frame-support = { workspace = true, features = ["std"] }
+frame-system = { workspace = true, features = ["std"] }
+pallet-balances = { workspace = true, features = ["std"] }
+pallet-data-domain = { path = "../pallet-data-domain" }
+pallet-domains = { workspace = true, features = ["std"] }
+pallet-messenger = { workspace = true, features = ["std"] }
+pallet-subspace = { workspace = true, features = ["std"] }
+pallet-transaction-payment = { workspace = true, features = ["std"] }
+pallet-transaction-payment-rpc-runtime-api = { workspace = true, features = ["std"] }
+parity-scale-codec = { workspace = true, features = ["std"] }
+parking_lot.workspace = true
+sc-block-builder.workspace = true
+sc-client-api.workspace = true
+sc-service.workspace = true
+sp-api = { workspace = true, features = ["std"] }
+sp-blockchain.workspace = true
+sp-consensus-slots = { workspace = true, features = ["std"] }
+sp-consensus-subspace = { workspace = true, features = ["std"] }
+sp-core = { workspace = true, features = ["std"] }
+sp-inherents = { workspace = true, features = ["std"] }
+sp-keyring.workspace = true
+sp-runtime = { workspace = true, features = ["std"] }
+sp-state-machine = { workspace = true, features = ["std"] }
+sp-timestamp = { workspace = true, features = ["std"] }
+subspace-core-primitives = { workspace = true, features = ["std"] }
+subspace-runtime-primitives = { workspace = true, features = ["std"] }
+subspace-test-client.workspace = true
+subspace-test-runtime.workspace = true
+subspace-test-service.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[dev-dependencies]
+data-domain-operator = { path = "../data-domain-operator" }
+
+[lints]
+workspace = true

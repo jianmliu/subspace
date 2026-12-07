@@ -46,8 +46,8 @@ use frame_support::traits::fungible::Inspect;
 use frame_support::traits::fungible::Mutate;
 use frame_support::traits::tokens::WithdrawConsequence;
 use frame_support::traits::{
-    ConstU8, ConstU16, ConstU32, ConstU64, ConstU128, Currency, Everything, ExistenceRequirement,
-    Get, Imbalance, VariantCount, WithdrawReasons,
+    ConstBool, ConstU8, ConstU16, ConstU32, ConstU64, ConstU128, Currency, Everything,
+    ExistenceRequirement, Get, Imbalance, VariantCount, WithdrawReasons,
 };
 use frame_support::weights::constants::{ParityDbWeight, WEIGHT_REF_TIME_PER_SECOND};
 use frame_support::weights::{ConstantMultiplier, Weight};
@@ -1074,6 +1074,43 @@ impl pallet_multisig::Config for Runtime {
     type BlockNumberProvider = System;
 }
 
+// PoC-5 (AIP-4 Data Domain): the pallet with the L1 test values of the PoC-5 design (short eras
+// and windows, as in the pallet's mock), balances in milli-AI3.
+parameter_types! {
+    pub const DataDomainPalletId: PalletId = PalletId(*b"datadomn");
+}
+
+impl pallet_data_domain::Config for Runtime {
+    type Currency = Balances;
+    type Randomness = Subspace;
+    type PalletId = DataDomainPalletId;
+    type Replicas = ConstU32<3>;
+    type MaxReplicas = ConstU32<8>;
+    type MarginNumerator = ConstU32<2>;
+    type MarginDenominator = ConstU32<1>;
+    type MinBond = ConstU128<{ AI3 }>;
+    type MaxRecords = ConstU32<4096>;
+    type MaxOperators = ConstU32<4096>;
+    type EraLength = ConstU32<100>;
+    type IngestionWindow = ConstU32<50>;
+    type MaxAssignmentAttempts = ConstU32<64>;
+    type IngestionChallenges = ConstBool<true>;
+    type ChallengeBond = ConstU128<{ AI3 }>;
+    type AnswerCompensation = ConstU128<{ AI3 / 10 }>;
+    type FaultCompensation = ConstU128<{ 3 * AI3 / 10 }>;
+    type BeaconDelay = ConstU32<2>;
+    type PublishWindow = ConstU32<10>;
+    type AnswerWindow = ConstU32<10>;
+    type SlashPerMille = ConstU32<100>;
+    type ChallengerSharePerMille = ConstU32<500>;
+    type MaxStrikes = ConstU8<2>;
+    type MaxWidth = ConstU32<4>;
+    type AuditVolume = ConstU64<{ 1 << 30 }>;
+    type PublishChallengeWindow = ConstU32<10>;
+    type PublishDeposit = ConstU128<{ AI3 / 20 }>;
+    type ExitDelay = ConstU32<20>;
+}
+
 construct_runtime!(
     pub struct Runtime {
         System: frame_system = 0,
@@ -1100,6 +1137,9 @@ construct_runtime!(
 
         // Multisig
         Multisig: pallet_multisig = 90,
+
+        // PoC-5: AIP-4 Data Domain
+        DataDomain: pallet_data_domain = 95,
 
         // Reserve some room for other pallets as we'll remove sudo pallet eventually.
         Sudo: pallet_sudo = 100,

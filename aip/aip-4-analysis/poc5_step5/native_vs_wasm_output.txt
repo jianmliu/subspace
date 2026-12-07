@@ -1,0 +1,31 @@
+21.36 26.96 26.59 4/166 5380
+test tests_challenges::disputes_protect_honest_replicas ... D1 in the pallet (native): 1.12 ms
+D2 in the pallet (native): 1.65 ms
+test tests_challenges::publish_challenges ... publish answer in the pallet (native, 1 MiB record): 12.0 ms
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.18s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+15.30 25.08 25.97 5/147 5543
+test wasm_costs ... load: 12.73 24.04 25.62 3/148 5608
+[wasm] publish challenges opened in block 62, answered: [(62, 2), (62, 3), (62, 4), (63, 5), (63, 0), (63, 1)]
+[wasm] publish answers that failed dispatch: 0
+[wasm] block 63: 3 extrinsics, 3146571 bytes, weight 9.0 ms, build+import 158 ms
+[wasm] call | n | apply median µs | apply max µs | validate median µs | len bytes | declared weight µs | fee (AI3)
+[wasm] Balances::transfer_keep_alive | 6 | 213 | 289 | 371 | 150 | 97 | 0.000043
+[wasm] DataDomain::challenge_answer | 10 | 295 | 556 | 669 | 170 | 60 | 0.000039
+[wasm] DataDomain::challenge_commit | 16 | 268 | 323 | 474 | 162 | 80 | 0.000041
+[wasm] DataDomain::challenge_dispute_key | 4 | 44597 | 44878 | 728 | 259 | 3200 | 0.000233
+[wasm] DataDomain::challenge_dispute_value | 2 | 9581 | 9581 | 6436 | 222 | 500 | 0.000083
+[wasm] DataDomain::challenge_publish | 16 | 1237 | 2557 | 481 | 533 | 158 | 0.000049
+[wasm] DataDomain::create | 1 | 406 | 406 | 496 | 296 | 200 | 0.000053
+[wasm] DataDomain::publish_answer | 6 | 48134 | 55358 | 10413 | 1048857 | 2000 | 0.000233
+[wasm] DataDomain::publish_open | 6 | 170 | 279 | 486 | 122 | 80 | 0.000041
+[wasm] DataDomain::receipt | 3 | 139 | 150 | 477 | 114 | 60 | 0.000039
+[wasm] DataDomain::register | 3 | 208 | 335 | 304 | 246 | 50 | 0.000038
+[wasm] System::remark | 20 | 234 | 318 | 413 | 107 | 2 | 0.000034
+[wasm] fee multiplier FixedU128(0.997643228350234719), byte fee 1
+load: 10.75 22.85 25.19 6/190 5697
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 19.47s
+test tests_challenges::disputes_protect_honest_replicas ... D1 in the pallet (native): 1.16 ms
+D2 in the pallet (native): 1.63 ms
+test tests_challenges::publish_challenges ... publish answer in the pallet (native, 1 MiB record): 12.1 ms
+10.53 22.60 25.10 7/152 5741

@@ -155,4 +155,16 @@ counters! {
     custodians_evicted,
     /// Custodian sets looked up again after an eviction
     stale_relookups,
+    /// Announcements refused as a registry node (not admissible, not responsible, or cap full)
+    registry_refused,
+    /// Sample requests to reconstructors that returned verified groups
+    fallback_hits,
+    /// Reconstruction notices sent (started and recovered)
+    notices_sent,
+    /// "Started" notices received from known reconstructors
+    started_received,
+    /// "Recovered" notices received that moved a re-sampling round forward
+    recovered_received,
+    /// First sampling rounds held back by the first-round budget
+    first_deferred,
 }

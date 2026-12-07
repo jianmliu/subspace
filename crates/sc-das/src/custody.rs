@@ -520,6 +520,11 @@ impl CustodyManager {
     pub fn cached_lookups(&self) -> HashMap<CustodyKey, Arc<Vec<PeerId>>> {
         self.lookups.lock().clone()
     }
+
+    /// The cached lookup of one key, if any.
+    pub fn cached_lookup(&self, key: &CustodyKey) -> Option<Arc<Vec<PeerId>>> {
+        self.lookups.lock().get(key).cloned()
+    }
 }
 
 #[cfg(test)]

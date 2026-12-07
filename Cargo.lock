@@ -3260,6 +3260,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-domain-l1"
+version = "0.1.0"
+dependencies = [
+ "data-domain-client",
+ "data-domain-operator",
+ "frame-support",
+ "frame-system",
+ "pallet-balances",
+ "pallet-data-domain",
+ "pallet-domains",
+ "pallet-messenger",
+ "pallet-subspace",
+ "pallet-transaction-payment",
+ "pallet-transaction-payment-rpc-runtime-api",
+ "parity-scale-codec",
+ "parking_lot 0.13.0",
+ "sc-block-builder",
+ "sc-client-api",
+ "sc-service",
+ "sp-api",
+ "sp-blockchain",
+ "sp-consensus-slots",
+ "sp-consensus-subspace",
+ "sp-core",
+ "sp-inherents",
+ "sp-keyring",
+ "sp-runtime",
+ "sp-state-machine",
+ "sp-timestamp",
+ "subspace-core-primitives",
+ "subspace-runtime-primitives",
+ "subspace-test-client",
+ "subspace-test-runtime",
+ "subspace-test-service",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "data-domain-operator"
 version = "0.1.0"
 dependencies = [
@@ -16587,6 +16626,7 @@ dependencies = [
  "frame-system",
  "frame-system-rpc-runtime-api",
  "pallet-balances",
+ "pallet-data-domain",
  "pallet-domains",
  "pallet-messenger",
  "pallet-mmr",

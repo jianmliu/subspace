@@ -13,6 +13,11 @@
 //!   reconstructors per era and stratum, kept by the DHT servers closest to a well-known key.
 //!   Reconstructors are Kademlia clients, which lookups never return; they announce themselves
 //!   to the registry, and samplers ask it for their peer IDs and addresses (PoC-4 step 5).
+//!   Since 0.2.0 an announcement may be signed by a farmer key, which registry nodes and samplers
+//!   check against the keys eligible in the era ([`DasReconstructorAnnouncement`]).
+//! - `/subspace/das-reconstruction/0.1.0` ([`DasReconstructionNotice`]): a reconstructor tells
+//!   the other reconstructors that it started on a segment, and the samplers that asked it for
+//!   rows it lacked that it recovered them (PoC-4 step 6).
 //!
 //! Messages carry plain bytes; checking them (`subspace-das`) and serving them (`sc-das`) is up
 //! to the caller. A sample's index fields are those of the request.
@@ -141,8 +146,30 @@ pub struct DasReconstructorsRequest {
     /// Stratum
     pub stratum: u64,
     /// If set, the sender announces itself (the connection's peer ID) as a reconstructor of the
-    /// stratum, reachable at these addresses (encoded multiaddresses)
-    pub announce: Option<Vec<Vec<u8>>>,
+    /// stratum
+    pub announce: Option<DasReconstructorAnnouncement>,
+}
+
+/// A reconstructor's announcement: its addresses and, optionally, a farmer key and the key's
+/// signature over [`das_reconstructor_announcement_message`].
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode)]
+pub struct DasReconstructorAnnouncement {
+    /// Encoded multiaddresses
+    pub addresses: Vec<Vec<u8>>,
+    /// Encoded public key (libp2p protobuf encoding), empty if unsigned
+    pub farmer_key: Vec<u8>,
+    /// Signature by the farmer key, empty if unsigned
+    pub signature: Vec<u8>,
+}
+
+/// What a reconstructor's farmer key signs: the era, the stratum and the reconstructor's peer ID,
+/// so that a signature cannot be replayed for another peer, era or stratum.
+pub fn das_reconstructor_announcement_message(era: u64, stratum: u64, peer: &[u8]) -> Vec<u8> {
+    let mut m = b"aip7-reconstructor-announcement".to_vec();
+    m.extend_from_slice(&era.to_le_bytes());
+    m.extend_from_slice(&stratum.to_le_bytes());
+    m.extend_from_slice(peer);
+    m
 }
 
 impl DasReconstructorsRequest {
@@ -151,7 +178,7 @@ impl DasReconstructorsRequest {
 }
 
 impl GenericRequest for DasReconstructorsRequest {
-    const PROTOCOL_NAME: &'static str = "/subspace/das-reconstructors/0.1.0";
+    const PROTOCOL_NAME: &'static str = "/subspace/das-reconstructors/0.2.0";
     const LOG_TARGET: &'static str = "das-reconstructors-request-response-handler";
     type Response = DasReconstructorsResponse;
 }
@@ -159,12 +186,46 @@ impl GenericRequest for DasReconstructorsRequest {
 /// The reconstructors a registry node knows for the stratum and era.
 #[derive(Debug, Clone, Eq, PartialEq, Encode, Decode)]
 pub struct DasReconstructorsResponse {
-    /// Per reconstructor, its encoded peer ID and encoded multiaddresses
-    pub reconstructors: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
+    /// Per reconstructor, its encoded peer ID and its announcement (so that the asker can check
+    /// the signature itself)
+    pub reconstructors: Vec<(Vec<u8>, DasReconstructorAnnouncement)>,
 }
 
 /// Reconstructor registry request handler
 pub type DasReconstructorsRequestHandler = GenericRequestHandler<DasReconstructorsRequest>;
+
+/// What a reconstruction notice says.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Encode, Decode)]
+pub enum DasReconstructionEvent {
+    /// The sender started reconstructing the segment (to other reconstructors: count it in the
+    /// split of the missing rows)
+    Started,
+    /// The sender recovered rows of the segment and serves them (to samplers that asked it for
+    /// rows it lacked: sample again now)
+    Recovered,
+}
+
+/// A reconstruction notice about one data segment.
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode)]
+pub struct DasReconstructionNotice {
+    /// Data segment index
+    pub data_index: u64,
+    /// What happened
+    pub event: DasReconstructionEvent,
+}
+
+impl GenericRequest for DasReconstructionNotice {
+    const PROTOCOL_NAME: &'static str = "/subspace/das-reconstruction/0.1.0";
+    const LOG_TARGET: &'static str = "das-reconstruction-request-response-handler";
+    type Response = DasReconstructionAck;
+}
+
+/// Acknowledgement of a notice.
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode)]
+pub struct DasReconstructionAck;
+
+/// Reconstruction notice handler
+pub type DasReconstructionNoticeHandler = GenericRequestHandler<DasReconstructionNotice>;
 
 #[cfg(test)]
 mod tests {

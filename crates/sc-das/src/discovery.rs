@@ -21,6 +21,16 @@
 //! This is a provider-record scheme on the application layer: the DSN's Kademlia keeps no records
 //! (`DummyRecordStore`), so a registry node keeps entries in memory, at most
 //! [`DiscoveryPolicy::registry_cap`] per era and stratum.
+//!
+//! **Admission** (PoC-4 step 6). Without it anyone can announce itself, and a flood of
+//! announcements pushes honest entries out (the oldest is dropped). With a set of eligible farmer
+//! keys ([`DasNode::set_eligible_farmers`]; on chain, the keys that signed a block or vote in the
+//! previous era, as for `n̂_e`), an announcement must carry an eligible key and its signature over
+//! (era, stratum, peer ID); a registry node keeps one entry per key and drops unsigned ones, and
+//! samplers check the signatures of what registry nodes return, so a registry node cannot inject
+//! entries either. An entry is not pushed out by a newcomer while it is re-announced in time: when
+//! the cap is full, a new key is refused. A registry node also keeps announcements only for keys
+//! it is responsible for (its own lookup of the key returns it among the `r_c` closest).
 
 use crate::node::DasNode;
 use std::collections::{HashMap, HashSet};
@@ -30,9 +40,11 @@ use std::time::{Duration, Instant};
 use subspace_core_primitives::hashes::blake3_hash;
 use subspace_das::DataIndex;
 use subspace_das::custody::stratum;
+use subspace_networking::libp2p::identity::PublicKey;
 use subspace_networking::libp2p::{Multiaddr, PeerId};
 use subspace_networking::protocols::request_response::handlers::das::{
-    DasReconstructorsRequest, DasReconstructorsResponse,
+    DasReconstructorAnnouncement, DasReconstructorsRequest, DasReconstructorsResponse,
+    das_reconstructor_announcement_message,
 };
 use tracing::debug;
 
@@ -51,9 +63,12 @@ pub struct DiscoveryPolicy {
     pub query_interval: Duration,
     /// A node asks again this soon while it knows none, and this soon after its first query
     pub empty_requery: Duration,
-    /// Entries a registry node keeps per era and stratum (the oldest announcement is dropped
-    /// first)
+    /// Entries a registry node keeps per era and stratum (without admission the oldest
+    /// announcement is dropped first; with it a new key is refused while the cap is full)
     pub registry_cap: usize,
+    /// A registry node keeps announcements only for registry keys its own lookup places it at
+    /// (when it has looked the key up)
+    pub responsibility_check: bool,
 }
 
 impl Default for DiscoveryPolicy {
@@ -65,6 +80,7 @@ impl Default for DiscoveryPolicy {
             query_interval: Duration::from_secs(120),
             empty_requery: Duration::from_secs(10),
             registry_cap: 32,
+            responsibility_check: true,
         }
     }
 }
@@ -81,8 +97,32 @@ pub fn reconstructors_key(era: u64, stratum: u64) -> [u8; 32] {
 #[derive(Debug, Clone)]
 pub(crate) struct RegistryEntry {
     peer: PeerId,
-    addresses: Vec<Multiaddr>,
+    announcement: DasReconstructorAnnouncement,
     announced: Instant,
+}
+
+/// Whether an announcement is admissible: without a set of eligible keys, always; with one, it
+/// must be signed by an eligible key for this era, stratum and peer.
+pub fn admissible(
+    eligible: Option<&HashSet<Vec<u8>>>,
+    era: u64,
+    stratum: u64,
+    peer: &PeerId,
+    announcement: &DasReconstructorAnnouncement,
+) -> bool {
+    let Some(eligible) = eligible else {
+        return true;
+    };
+    if !eligible.contains(&announcement.farmer_key) {
+        return false;
+    }
+    let Ok(key) = PublicKey::try_decode_protobuf(&announcement.farmer_key) else {
+        return false;
+    };
+    key.verify(
+        &das_reconstructor_announcement_message(era, stratum, &peer.to_bytes()),
+        &announcement.signature,
+    )
 }
 
 /// What a node knows about the reconstructors of one stratum and era.
@@ -165,18 +205,45 @@ impl DasNode {
         state.registry.retain(|(e, _), _| e.abs_diff(era) <= 1);
         let entries = state.registry.entry(key).or_default();
         entries.retain(|e| now.duration_since(e.announced) < policy.registry_ttl);
-        if let Some(addresses) = request.announce {
+        if let Some(mut announcement) = request.announce {
             self.metrics
                 .registry_announces
                 .fetch_add(1, Ordering::Relaxed);
-            let addresses: Vec<Multiaddr> = addresses
-                .into_iter()
-                .take(DasReconstructorsRequest::MAX_ADDRESSES)
-                .filter_map(|a| Multiaddr::try_from(a).ok())
-                .collect();
-            if let Some(e) = entries.iter_mut().find(|e| e.peer == peer) {
-                e.addresses = addresses;
+            announcement
+                .addresses
+                .truncate(DasReconstructorsRequest::MAX_ADDRESSES);
+            let eligible = self.eligible.read().clone();
+            let responsible = !policy.responsibility_check
+                || peer == self.id()
+                || self
+                    .custody
+                    .cached_lookup(&reconstructors_key(request.era, request.stratum))
+                    .is_none_or(|closest| closest.contains(&self.id()));
+            let admitted = responsible
+                && admissible(
+                    eligible.as_deref(),
+                    request.era,
+                    request.stratum,
+                    &peer,
+                    &announcement,
+                );
+            if !admitted {
+                self.metrics
+                    .registry_refused
+                    .fetch_add(1, Ordering::Relaxed);
+            } else if let Some(e) = entries.iter_mut().find(|e| {
+                e.peer == peer
+                    || (eligible.is_some() && e.announcement.farmer_key == announcement.farmer_key)
+            }) {
+                // One entry per peer, and with admission one per farmer key (the newest peer).
+                e.peer = peer;
+                e.announcement = announcement;
                 e.announced = now;
+            } else if eligible.is_some() && entries.len() >= policy.registry_cap.max(1) {
+                // Entries re-announced in time are not pushed out by newcomers.
+                self.metrics
+                    .registry_refused
+                    .fetch_add(1, Ordering::Relaxed);
             } else {
                 if entries.len() >= policy.registry_cap.max(1) {
                     // Drop the oldest announcement.
@@ -191,7 +258,7 @@ impl DasNode {
                 }
                 entries.push(RegistryEntry {
                     peer,
-                    addresses,
+                    announcement,
                     announced: now,
                 });
             }
@@ -203,14 +270,54 @@ impl DasNode {
         Some(DasReconstructorsResponse {
             reconstructors: entries
                 .iter()
-                .map(|e| {
-                    (
-                        e.peer.to_bytes(),
-                        e.addresses.iter().map(|a| a.to_vec()).collect(),
-                    )
-                })
+                .map(|e| (e.peer.to_bytes(), e.announcement.clone()))
                 .collect(),
         })
+    }
+
+    /// This node's announcement for an era and stratum: its listen addresses, signed by its
+    /// farmer key if it has one.
+    pub fn announcement(&self, era: u64, stratum: u64) -> DasReconstructorAnnouncement {
+        let addresses = self
+            .node()
+            .listeners()
+            .into_iter()
+            .take(DasReconstructorsRequest::MAX_ADDRESSES)
+            .map(|a| a.to_vec())
+            .collect();
+        let (farmer_key, signature) = match self.farmer_key.read().as_ref() {
+            Some(key) => (
+                key.public().encode_protobuf(),
+                key.sign(&das_reconstructor_announcement_message(
+                    era,
+                    stratum,
+                    &self.id().to_bytes(),
+                ))
+                .unwrap_or_default(),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
+        DasReconstructorAnnouncement {
+            addresses,
+            farmer_key,
+            signature,
+        }
+    }
+
+    /// Announce this node to the registry of a stratum now, whether or not it is a reconstructor
+    /// (test harnesses: a node that claims to be one).
+    pub async fn announce_now(self: &Arc<Self>, era: u64, stratum: u64) {
+        self.registry_exchange(era, stratum, true).await;
+    }
+
+    /// The entries a registry node holds for an era and stratum (diagnostics).
+    pub fn registry_entries(&self, era: u64, stratum: u64) -> Vec<PeerId> {
+        self.discovery
+            .lock()
+            .registry
+            .get(&(era, stratum))
+            .map(|v| v.iter().map(|e| e.peer).collect())
+            .unwrap_or_default()
     }
 
     /// From the availability loop: announce (at a reconstructor) and ask the registry when due.
@@ -291,27 +398,26 @@ impl DasNode {
                 .discovery_lookups
                 .fetch_add(1, Ordering::Relaxed);
         }
-        let addresses: Option<Vec<Vec<u8>>> = announce.then(|| {
-            self.node()
-                .listeners()
-                .into_iter()
-                .take(DasReconstructorsRequest::MAX_ADDRESSES)
-                .map(|a| a.to_vec())
-                .collect()
-        });
+        let announcement = announce.then(|| self.announcement(era, t));
         let request = DasReconstructorsRequest {
             era,
             stratum: t,
-            announce: addresses,
+            announce: announcement,
         };
+        let eligible = self.eligible.read().clone();
         let mut answered = 0;
         let mut found: Vec<(PeerId, Vec<Multiaddr>)> = Vec::new();
         let mut record = |response: DasReconstructorsResponse| {
-            for (peer, addrs) in response.reconstructors {
+            for (peer, announcement) in response.reconstructors {
                 let Ok(peer) = PeerId::from_bytes(&peer) else {
                     continue;
                 };
-                let addrs: Vec<Multiaddr> = addrs
+                // A registry node cannot add entries: check what it returns.
+                if !admissible(eligible.as_deref(), era, t, &peer, &announcement) {
+                    continue;
+                }
+                let addrs: Vec<Multiaddr> = announcement
+                    .addresses
                     .into_iter()
                     .filter_map(|a| Multiaddr::try_from(a).ok())
                     .collect();
@@ -393,6 +499,51 @@ impl DasNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_announcements() {
+        use subspace_networking::libp2p::identity::Keypair;
+        let farmer = Keypair::generate_ed25519();
+        let other = Keypair::generate_ed25519();
+        let peer = PeerId::random();
+        let sign = |key: &Keypair, era: u64, t: u64, peer: &PeerId| DasReconstructorAnnouncement {
+            addresses: Vec::new(),
+            farmer_key: key.public().encode_protobuf(),
+            signature: key
+                .sign(&das_reconstructor_announcement_message(
+                    era,
+                    t,
+                    &peer.to_bytes(),
+                ))
+                .unwrap(),
+        };
+        let eligible: HashSet<Vec<u8>> = [farmer.public().encode_protobuf()].into();
+        let good = sign(&farmer, 3, 0, &peer);
+        assert!(admissible(Some(&eligible), 3, 0, &peer, &good));
+        // Without a set of eligible keys anything goes (step 5's registry).
+        let unsigned = DasReconstructorAnnouncement {
+            addresses: Vec::new(),
+            farmer_key: Vec::new(),
+            signature: Vec::new(),
+        };
+        assert!(admissible(None, 3, 0, &peer, &unsigned));
+        assert!(!admissible(Some(&eligible), 3, 0, &peer, &unsigned));
+        // Not replayable for another era, stratum or peer.
+        assert!(!admissible(Some(&eligible), 4, 0, &peer, &good));
+        assert!(!admissible(Some(&eligible), 3, 1, &peer, &good));
+        assert!(!admissible(Some(&eligible), 3, 0, &PeerId::random(), &good));
+        // A key that is not eligible, or an eligible key with another key's signature.
+        assert!(!admissible(
+            Some(&eligible),
+            3,
+            0,
+            &peer,
+            &sign(&other, 3, 0, &peer)
+        ));
+        let mut forged = sign(&other, 3, 0, &peer);
+        forged.farmer_key = farmer.public().encode_protobuf();
+        assert!(!admissible(Some(&eligible), 3, 0, &peer, &forged));
+    }
 
     #[test]
     fn registry_keys_differ_by_era_and_stratum() {
