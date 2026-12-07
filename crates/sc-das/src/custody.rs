@@ -108,6 +108,8 @@ pub struct CustodyManager {
     refreshing: AtomicBool,
     /// Addresses of peers learned by lookups, latest first-hand
     addresses: Mutex<HashMap<PeerId, Vec<Multiaddr>>>,
+    /// Cached sets a peer was evicted from, to be looked up again when next used
+    stale: Mutex<HashSet<CustodyKey>>,
 }
 
 impl CustodyManager {
@@ -134,6 +136,7 @@ impl CustodyManager {
             background: Semaphore::new(background_lookups.max(1)),
             refreshing: AtomicBool::new(false),
             addresses: Mutex::default(),
+            stale: Mutex::default(),
         }
     }
 
@@ -461,6 +464,48 @@ impl CustodyManager {
             .await;
     }
 
+    /// Remove a peer from every cached custodian set (a request could not dial it: it left).
+    /// The sets it was in are marked stale and looked up again when next used
+    /// ([`CustodyManager::take_stale`]). Returns the number of sets it was removed from.
+    pub fn evict(&self, peer: &PeerId) -> usize {
+        let mut affected = Vec::new();
+        {
+            let mut lookups = self.lookups.lock();
+            for (key, set) in lookups.iter_mut() {
+                if set.contains(peer) {
+                    *set = Arc::new(set.iter().copied().filter(|p| p != peer).collect());
+                    affected.push(*key);
+                }
+            }
+        }
+        if !affected.is_empty() {
+            self.addresses.lock().remove(peer);
+            self.metrics
+                .custodians_evicted
+                .fetch_add(affected.len() as u64, Ordering::Relaxed);
+        }
+        let n = affected.len();
+        self.stale.lock().extend(affected);
+        n
+    }
+
+    /// Whether a cached set lost a peer to [`CustodyManager::evict`] since it was looked up; the
+    /// mark is cleared (the caller looks it up again).
+    pub fn take_stale(&self, key: &CustodyKey) -> bool {
+        self.stale.lock().remove(key)
+    }
+
+    /// Look a topic up again in the background budget and replace the cached set (after an
+    /// eviction).
+    pub async fn relookup(&self, key: CustodyKey) {
+        let _permit = self.background.acquire().await.expect("never closed");
+        let (found, cache) = self.lookup(key).await;
+        if cache {
+            self.lookups.lock().insert(key, found);
+        }
+        self.metrics.stale_relookups.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// Drop a cached lookup (a sampler whose custodians all failed looks them up again).
     pub fn forget(&self, key: &CustodyKey) {
         self.lookups.lock().remove(key);
@@ -474,5 +519,36 @@ impl CustodyManager {
     /// Lookups cached this era (for measuring agreement).
     pub fn cached_lookups(&self) -> HashMap<CustodyKey, Arc<Vec<PeerId>>> {
         self.lookups.lock().clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evict_removes_a_peer_from_cached_sets_and_marks_them_stale() {
+        let peers: Vec<PeerId> = (0..6).map(|_| PeerId::random()).collect();
+        let custody = CustodyManager::new(
+            4,
+            LookupMode::KnownPeers(Arc::new(peers.clone())),
+            Arc::new(NodeMetrics::default()),
+            4,
+        );
+        let (a, b) = ([1u8; 32], [2u8; 32]);
+        custody.set_cached_lookup(a, peers[..4].to_vec());
+        custody.set_cached_lookup(b, peers[2..6].to_vec());
+        custody.remember_addresses(peers[0], vec!["/ip4/127.0.0.1/tcp/1".parse().unwrap()]);
+        assert_eq!(custody.evict(&peers[0]), 1);
+        let cached = custody.cached_lookups();
+        assert_eq!(*cached[&a], peers[1..4].to_vec());
+        assert_eq!(*cached[&b], peers[2..6].to_vec());
+        assert!(custody.addresses(&peers[0]).is_empty());
+        assert!(custody.take_stale(&a));
+        assert!(!custody.take_stale(&a));
+        assert!(!custody.take_stale(&b));
+        // A peer in both sets.
+        assert_eq!(custody.evict(&peers[3]), 2);
+        assert!(custody.take_stale(&a) && custody.take_stale(&b));
     }
 }

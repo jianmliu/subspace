@@ -436,6 +436,16 @@ impl NodeRequestsBatchHandle {
             .await?
             .map(|(peer_id, _)| peer_id))
     }
+
+    /// Get closest peers by key, with the addresses the query learned for each (see
+    /// [`Node::get_closest_peers_with_addresses`]).
+    pub async fn get_closest_peers_with_addresses(
+        &self,
+        key: Multihash,
+    ) -> Result<impl Stream<Item = (PeerId, Vec<Multiaddr>)>, GetClosestPeersError> {
+        self.node.get_closest_peers_internal(key, false).await
+    }
+
     /// Sends the generic request to the peer and awaits the result.
     ///
     /// Optional addresses will be used for dialing if connection to peer isn't established yet.

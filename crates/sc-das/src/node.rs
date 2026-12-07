@@ -1,7 +1,8 @@
 //! One node's DAS state, its request handlers, and custody intake.
 
-use crate::availability::SegmentStatus;
+use crate::availability::{Evidence, ResampleBudget, SegmentStatus};
 use crate::custody::{CustodyManager, LookupMode};
+use crate::discovery::{DiscoveryPolicy, DiscoveryState};
 use crate::metrics::NodeMetrics;
 use crate::segments::{ManifestCache, PendingFeed};
 use crate::store::{CustodyStore, RowKey, StoredRow};
@@ -19,9 +20,9 @@ use subspace_das::{CheckedManifest, DasSetup, DataIndex, GroupIndex, RowIndex};
 use subspace_networking::Node;
 use subspace_networking::libp2p::{Multiaddr, PeerId};
 use subspace_networking::protocols::request_response::handlers::das::{
-    DasGroupCells, DasRowOfferRequest, DasRowOfferRequestHandler, DasRowOfferResponse,
-    DasRowRequest, DasRowRequestHandler, DasRowResponse, DasSampleRequest, DasSampleRequestHandler,
-    DasSampleResponse,
+    DasGroupCells, DasReconstructorsRequest, DasReconstructorsRequestHandler, DasRowOfferRequest,
+    DasRowOfferRequestHandler, DasRowOfferResponse, DasRowRequest, DasRowRequestHandler,
+    DasRowResponse, DasSampleRequest, DasSampleRequestHandler, DasSampleResponse,
 };
 use subspace_networking::protocols::request_response::request_response_factory::RequestHandler;
 use tokio::sync::Semaphore;
@@ -94,6 +95,14 @@ pub struct DasConfig {
     pub driver_tick: Duration,
     /// The automatic reconstruction trigger of a reconstructor
     pub reconstruct: ReconstructPolicy,
+    /// A node's budget for re-sampling segments it found unavailable (PoC-4 step 5)
+    pub resample_budget: ResampleBudget,
+    /// How reconstructors announce themselves and samplers find them (PoC-4 step 5)
+    pub discovery: DiscoveryPolicy,
+    /// Whether a peer that a request could not dial (`DialFailure`, as after it left) is
+    /// removed from every cached custodian set at once; the sets it was in are looked up again
+    /// when next used (PoC-4 step 5)
+    pub evict_on_dial_failure: bool,
 }
 
 /// When and how a reconstructor reconstructs a segment on its own ([`DasNode::start_driver`],
@@ -128,6 +137,16 @@ pub struct ReconstructPolicy {
     /// What a reconstructor does before a block marks the segment `Live`
     /// ([`EarlyStart::No`] by default, as AIP-7 is written)
     pub early: EarlyStart,
+    /// Trigger (b) confirmation (PoC-4 step 5): before reconstructing on other peers' requests
+    /// alone, pull up to this many of the rows they asked for (rows this node lacks) from their
+    /// custodians; reconstruct only if one of them cannot be obtained. Rows obtained are kept
+    /// and served. 0: no confirmation (step 4's rule)
+    pub confirm_rows: usize,
+    /// How long a confirmation pulls before a row counts as unobtainable
+    pub confirm_window: Duration,
+    /// Least time between confirmations of one segment (each needs fresh requests from
+    /// `evidence_peers` peers)
+    pub confirm_interval: Duration,
 }
 
 /// What a reconstructor does about a segment its own sampling found unavailable before any block
@@ -157,6 +176,9 @@ impl Default for ReconstructPolicy {
             fk20_row_estimate: Duration::from_secs(10),
             collect_passes: 4,
             early: EarlyStart::No,
+            confirm_rows: 8,
+            confirm_window: Duration::from_secs(10),
+            confirm_interval: Duration::from_secs(15),
         }
     }
 }
@@ -187,6 +209,9 @@ impl Default for DasConfig {
             resample_backoff_max: Duration::from_secs(60),
             driver_tick: Duration::from_millis(250),
             reconstruct: ReconstructPolicy::default(),
+            resample_budget: ResampleBudget::default(),
+            discovery: DiscoveryPolicy::default(),
+            evict_on_dial_failure: true,
         }
     }
 }
@@ -233,6 +258,9 @@ pub struct ServePolicy {
     pub samples_to: Option<Arc<HashSet<PeerId>>>,
     /// Answer row requests only from these peers; `None`: everyone
     pub rows_to: Option<Arc<HashSet<PeerId>>>,
+    /// As a registry node of reconstructors, drop announcements and answer queries with an
+    /// empty list ([`crate::discovery`])
+    pub hide_reconstructors: bool,
 }
 
 /// One node's data availability sampling: custody store and manager, server, sampler.
@@ -256,15 +284,23 @@ pub struct DasNode {
     in_flight: Mutex<HashSet<RowKey>>,
     reconstructors: RwLock<Vec<PeerId>>,
     reconstructor: AtomicBool,
-    policy: RwLock<ServePolicy>,
+    pub(crate) policy: RwLock<ServePolicy>,
     sample_previous: AtomicBool,
     pub(crate) request_log: Mutex<Option<Vec<crate::sampler::RequestRecord>>>,
     /// Per pending segment: sampling rounds, verdicts, reconstruction ([`crate::availability`])
     pub(crate) status: Mutex<HashMap<DataIndex, SegmentStatus>>,
     /// At a reconstructor: peers that asked it for samples of rows it does not hold, by segment
-    pub(crate) evidence: Mutex<HashMap<DataIndex, HashSet<PeerId>>>,
+    pub(crate) evidence: Mutex<HashMap<DataIndex, Evidence>>,
     pub(crate) reconstructions: Arc<Semaphore>,
     pub(crate) early: Mutex<EarlyStart>,
+    /// Reconstructor registry, found reconstructors, announcements ([`crate::discovery`])
+    pub(crate) discovery: Mutex<DiscoveryState>,
+    /// Re-sampling budget: request tokens and when they were last refilled
+    pub(crate) budget: Mutex<(f64, Instant)>,
+    /// Custodian sets being looked up again after an eviction
+    pub(crate) relooking: Mutex<HashSet<crate::custody::CustodyKey>>,
+    pub(crate) confirm_rows: std::sync::atomic::AtomicUsize,
+    pub(crate) resample_budget: RwLock<ResampleBudget>,
 }
 
 impl DasNode {
@@ -295,6 +331,14 @@ impl DasNode {
             evidence: Mutex::default(),
             reconstructions: Arc::new(Semaphore::new(config.reconstruct.max_concurrent.max(1))),
             early: Mutex::new(config.reconstruct.early),
+            discovery: Mutex::default(),
+            budget: Mutex::new((
+                config.resample_budget.requests_per_minute as f64,
+                Instant::now(),
+            )),
+            relooking: Mutex::default(),
+            confirm_rows: std::sync::atomic::AtomicUsize::new(config.reconstruct.confirm_rows),
+            resample_budget: RwLock::new(config.resample_budget.clone()),
             setup,
             config,
             feed,
@@ -302,13 +346,14 @@ impl DasNode {
         })
     }
 
-    /// The handlers of `/subspace/das-sample/0.1.0`, `/subspace/das-row/0.1.0` and
-    /// `/subspace/das-row-offer/0.1.0`, to put in `subspace_networking::Config`'s
+    /// The handlers of `/subspace/das-sample/0.1.0`, `/subspace/das-row/0.1.0`,
+    /// `/subspace/das-row-offer/0.1.0` and `/subspace/das-reconstructors/0.1.0`, to put in `subspace_networking::Config`'s
     /// `request_response_protocols`, as other protocols are registered.
     pub fn request_handlers(self: &Arc<Self>) -> Vec<Box<dyn RequestHandler>> {
         let sample = Arc::downgrade(self);
         let row = Arc::downgrade(self);
         let offer = Arc::downgrade(self);
+        let registry = Arc::downgrade(self);
         vec![
             DasSampleRequestHandler::create(move |peer, request: DasSampleRequest| {
                 let das = sample.upgrade();
@@ -322,6 +367,14 @@ impl DasNode {
                 let das = offer.upgrade();
                 async move { das?.handle_offer(peer, request).await }
             }),
+            DasReconstructorsRequestHandler::create(
+                move |peer, request: DasReconstructorsRequest| {
+                    let response = registry
+                        .upgrade()
+                        .and_then(|das| das.handle_reconstructors(peer, request));
+                    async move { response }
+                },
+            ),
         ]
     }
 
@@ -366,6 +419,18 @@ impl DasNode {
     /// Set [`ReconstructPolicy::early`] (initially from the configuration).
     pub fn set_early_start(&self, early: EarlyStart) {
         *self.early.lock() = early;
+    }
+
+    /// Set [`ReconstructPolicy::confirm_rows`] (initially from the configuration).
+    pub fn set_confirm_rows(&self, rows: usize) {
+        self.confirm_rows.store(rows, Ordering::Relaxed);
+    }
+
+    /// Set the re-sampling budget (initially [`DasConfig::resample_budget`]).
+    pub fn set_resample_budget(&self, budget: ResampleBudget) {
+        let mut tokens = self.budget.lock();
+        *tokens = (budget.requests_per_minute as f64, Instant::now());
+        *self.resample_budget.write() = budget;
     }
 
     /// Whether this node is a reconstructor.
@@ -423,6 +488,40 @@ impl DasNode {
 
     pub(crate) fn reconstructors(&self) -> Vec<PeerId> {
         self.reconstructors.read().clone()
+    }
+
+    /// After a failed request: a peer that could not be dialled (it left) is evicted from
+    /// cached custodian sets ([`DasConfig::evict_on_dial_failure`]).
+    pub(crate) fn note_request_error(
+        &self,
+        peer: PeerId,
+        error: &subspace_networking::SendRequestError,
+    ) {
+        use subspace_networking::SendRequestError;
+        use subspace_networking::protocols::request_response::request_response_factory::{
+            OutboundFailure, RequestFailure,
+        };
+        if self.config.evict_on_dial_failure
+            && matches!(
+                error,
+                SendRequestError::ProtocolFailure(RequestFailure::Network(
+                    OutboundFailure::DialFailure
+                ))
+            )
+        {
+            self.custody.evict(&peer);
+        }
+    }
+
+    /// Look a custodian set up again in the background if a peer was evicted from it.
+    pub(crate) fn relookup_if_stale(self: &Arc<Self>, key: crate::custody::CustodyKey) {
+        if self.custody.take_stale(&key) && self.relooking.lock().insert(key) {
+            let das = Arc::clone(self);
+            tokio::spawn(async move {
+                das.custody.relookup(key).await;
+                das.relooking.lock().remove(&key);
+            });
+        }
     }
 
     /// Rows being fetched or checked.
@@ -498,7 +597,7 @@ impl DasNode {
         let key = (DataIndex(request.data_index), RowIndex(request.row));
         let stored = self.store.get(&key);
         if stored.is_none() && self.is_reconstructor() {
-            self.note_fallback_miss(key.0, peer);
+            self.note_fallback_miss(key.0, key.1, peer);
         }
         let ext = match stored {
             Some(_) => self.extended_row(key).await,
@@ -631,6 +730,7 @@ impl DasNode {
             Ok(Ok(response)) => response,
             Ok(Err(error)) => {
                 debug!(%error, %from, "row fetch failed");
+                self.note_request_error(from, &error);
                 self.metrics
                     .row_fetches_failed
                     .fetch_add(1, Ordering::Relaxed);
@@ -860,7 +960,7 @@ impl DasNode {
                 .custodians(self.custody.key(key.0, key.1))
                 .await;
             let mut candidates: Vec<(PeerId, bool)> = previous.iter().map(|&p| (p, true)).collect();
-            for &p in current.iter().chain(self.reconstructors().iter()) {
+            for &p in current.iter().chain(self.reconstructors_for(key.0).iter()) {
                 if p != me && !candidates.iter().any(|(c, _)| *c == p) {
                     candidates.push((p, false));
                 }

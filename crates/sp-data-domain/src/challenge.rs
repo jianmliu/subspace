@@ -210,7 +210,10 @@ pub fn check_published(p: &Published, width: usize) -> Result<Checked, Malformed
     if p.betas.len() != width || p.cts.len() != width {
         return Err(Malformed::Width);
     }
-    let com = curve::g1_decode(&p.com).ok_or(Malformed::Commitment)?;
+    // The identity is allowed: an all-zero record commits to it. Every share is then the unit
+    // of GT and the key is public, which is sound because the record is determined by its
+    // commitment (anyone can produce it), as for any constant record (`com = β·[1]_1`).
+    let com = curve::g1_decode_or_identity(&p.com).ok_or(Malformed::Commitment)?;
     let betas = p
         .betas
         .iter()

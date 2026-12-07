@@ -1,0 +1,124 @@
+//! PoC-4 step 5: reconstructor discovery and the confirmed trigger (b), with no reconstructor
+//! list from the test.
+//!
+//! - Every node runs its availability loop; the reconstructor (a Kademlia client) announces
+//!   itself to the registry of its stratum, and every node finds it there, with an address.
+//! - An available segment is marked `Live`. Two distinct peers ask the reconstructor for samples
+//!   of rows it does not hold (as Sybils would). Its own sampling succeeded, so only trigger (b)
+//!   could start it: it confirms by pulling the rows asked for, obtains them, and does not
+//!   reconstruct.
+//!
+//! Uses the all-zero segment (identity proofs, no FK20).
+
+mod support;
+
+use sc_das::metrics::MetricsSnapshot;
+use std::time::{Duration, Instant};
+use subspace_das::{DataIndex, RowIndex};
+use subspace_networking::protocols::request_response::handlers::das::DasSampleRequest;
+use support::*;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn discovery_and_confirmed_evidence() {
+    let net = start().await;
+    let recon = net.reconstructor.id();
+    let d = DataIndex(0);
+    let all: Vec<u8> = (0..=u8::MAX).collect();
+    push_and_leave(&net, d, &all).await;
+
+    let everyone: Vec<_> = net
+        .nodes
+        .iter()
+        .chain([&net.reconstructor])
+        .cloned()
+        .collect();
+    let drivers: Vec<_> = everyone.iter().map(|n| n.start_driver()).collect();
+
+    // Discovery: every node knows the reconstructor and an address for it.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !net.nodes.iter().all(|n| {
+        n.reconstructors_for(d).contains(&recon) && !n.custody.addresses(&recon).is_empty()
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "nodes did not find the reconstructor"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let found = net.nodes[0].discovered(0);
+    assert!(
+        found.peers.contains(&recon) && found.queries >= 1,
+        "{found:?}"
+    );
+    let announces: u64 = net
+        .nodes
+        .iter()
+        .map(|n| n.metrics.snapshot().registry_announces)
+        .sum();
+    assert!(announces >= 1, "the reconstructor announced itself");
+
+    // Everyone finds the segment available.
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !everyone.iter().all(|n| {
+        n.segment_status(d)
+            .is_some_and(|s| s.available_at.is_some())
+    }) {
+        assert!(Instant::now() < deadline, "segment not found available");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    net.feed.mark_live(d);
+    let before: MetricsSnapshot = net.reconstructor.metrics.snapshot();
+
+    // Two distinct peers ask the reconstructor for rows it does not hold.
+    let asked: Vec<u8> = (0..=u8::MAX)
+        .filter(|&r| !net.reconstructor.store.contains(&(d, RowIndex(r))))
+        .take(3)
+        .collect();
+    assert_eq!(asked.len(), 3);
+    let address = net.nodes[0].custody.addresses(&recon);
+    for requester in [&net.writer, &net.nodes[1]] {
+        for &row in &asked {
+            let response = requester
+                .node()
+                .send_generic_request(
+                    recon,
+                    address.clone(),
+                    DasSampleRequest {
+                        data_index: d.0,
+                        row,
+                        groups: vec![0],
+                    },
+                )
+                .await
+                .expect("the reconstructor answers");
+            assert_eq!(response.groups, vec![None]);
+        }
+    }
+    assert!(net.reconstructor.fallback_evidence(d) >= 2);
+
+    // The reconstructor confirms by pulling the rows, obtains them, and does not reconstruct.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let st = net.reconstructor.segment_status(d).unwrap();
+        if st.reconstruction.dismissed >= 1 && !st.reconstruction.confirming {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no confirmation: {st:?}");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let st = net.reconstructor.segment_status(d).unwrap();
+    assert_eq!(st.reconstruction.attempts, 0, "{st:?}");
+    assert!(!st.reconstruction.evidence_confirmed);
+    assert!(st.reconstruction.trigger.is_none());
+    for &row in &asked {
+        assert!(net.reconstructor.store.contains(&(d, RowIndex(row))));
+    }
+    let delta = net.reconstructor.metrics.snapshot().since(&before);
+    assert_eq!(delta.reconstruction_attempts, 0);
+    assert_eq!(delta.decode_core_micros, 0);
+    assert!(delta.evidence_rows_pulled >= 3);
+    for dr in drivers {
+        dr.abort();
+    }
+}

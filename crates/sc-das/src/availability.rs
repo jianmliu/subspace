@@ -51,7 +51,8 @@
 use crate::node::{DasNode, EarlyStart, ReconstructPolicy};
 use crate::segments::SegmentAnnouncement;
 use rand::RngExt;
-use std::collections::HashSet;
+use rand::seq::SliceRandom;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -61,6 +62,56 @@ use subspace_das::{DataIndex, ROWS, RowIndex};
 use subspace_networking::libp2p::PeerId;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::task::JoinHandle;
+
+/// A node's budget for re-sampling segments it found unavailable (PoC-4 step 5). First rounds
+/// are not limited: every `Pending` segment gets a verdict. Due re-sampling rounds start in
+/// order of priority: segments a block marked `Live` first; then by the share of rows that failed
+/// in the segment's last round, in eighths, smallest first (a segment that cannot be
+/// reconstructed lacks more than half of its rows, so about half of a round's rows or more fail
+/// on it, while a recoverable segment that a few custodians withhold fails on few); then the
+/// newest. A round held back for [`ResampleBudget::max_defer`] goes first.
+#[derive(Debug, Clone)]
+pub struct ResampleBudget {
+    /// Segments re-sampled at a time (0: no bound)
+    pub max_segments: usize,
+    /// Sample requests per minute spent on re-sampling rounds, as a token bucket holding at most
+    /// one minute's worth (0: no bound). A round is charged its previous round's requests when
+    /// it starts, and the difference when it ends.
+    pub requests_per_minute: u64,
+    /// A due round held back this long goes ahead of all others (no segment starves; the bounds
+    /// above still apply)
+    pub max_defer: Duration,
+}
+
+impl Default for ResampleBudget {
+    fn default() -> Self {
+        Self {
+            max_segments: 4,
+            requests_per_minute: 600,
+            max_defer: Duration::from_secs(120),
+        }
+    }
+}
+
+impl ResampleBudget {
+    /// No budget (step 4's behaviour).
+    pub fn unbounded() -> Self {
+        Self {
+            max_segments: 0,
+            requests_per_minute: 0,
+            max_defer: Duration::from_secs(120),
+        }
+    }
+}
+
+/// At a reconstructor: requests for samples of rows of a segment it does not hold.
+#[derive(Debug, Clone, Default)]
+pub struct Evidence {
+    /// Distinct peers that asked (bounded)
+    pub peers: HashSet<PeerId>,
+    /// Rows they asked for
+    pub rows: BTreeSet<RowIndex>,
+}
 
 /// How a node came to find a segment available.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +166,20 @@ pub struct ReconstructionStatus {
     pub prefetched: Option<usize>,
     /// A collection before `mark_live` is running
     pub prefetching: bool,
+    /// Trigger (b) confirmations run (pulls of rows that other peers asked for)
+    pub confirmations: u32,
+    /// Of those, confirmations in which every row was obtained (evidence dismissed)
+    pub dismissed: u32,
+    /// Rows pulled by confirmations
+    pub confirm_pulled: usize,
+    /// A confirmation is running
+    pub confirming: bool,
+    /// A confirmation found a row it could not obtain: trigger (b) holds
+    pub evidence_confirmed: bool,
+    /// When a confirmation first found a row it could not obtain
+    pub confirmed_at: Option<Instant>,
+    /// Earliest start of the next confirmation
+    pub next_confirm: Option<Instant>,
 }
 
 /// A node's view of one pending segment.
@@ -140,6 +205,18 @@ pub struct SegmentStatus {
     pub sampling: bool,
     /// Earliest start of the next round
     pub next_sample: Option<Instant>,
+    /// Sample requests in rounds after the first
+    pub resample_requests: u64,
+    /// Requests of the last round
+    pub last_requests: u64,
+    /// Rows sampled and rows failed in the last round
+    pub last_rows: (usize, usize),
+    /// A due re-sampling round is held back by the budget
+    pub deferred: bool,
+    /// Requests charged to the budget at the start of the running round
+    pub charged: u64,
+    /// When a due re-sampling round was first held back by the budget
+    pub deferred_since: Option<Instant>,
     /// Reconstruction (reconstructors only)
     pub reconstruction: ReconstructionStatus,
 }
@@ -200,20 +277,24 @@ impl DasNode {
     /// Distinct peers that asked this reconstructor for samples of rows of a segment it did not
     /// hold.
     pub fn fallback_evidence(&self, data_index: DataIndex) -> usize {
-        self.evidence.lock().get(&data_index).map_or(0, |p| p.len())
+        self.evidence
+            .lock()
+            .get(&data_index)
+            .map_or(0, |e| e.peers.len())
     }
 
-    pub(crate) fn note_fallback_miss(&self, data_index: DataIndex, peer: PeerId) {
+    pub(crate) fn note_fallback_miss(&self, data_index: DataIndex, row: RowIndex, peer: PeerId) {
         self.metrics.fallback_misses.fetch_add(1, Ordering::Relaxed);
         if self.feed.get(data_index).is_none() {
             return;
         }
         let mut evidence = self.evidence.lock();
-        let peers = evidence.entry(data_index).or_default();
+        let e = evidence.entry(data_index).or_default();
         // Only the count up to the threshold matters; bound the set.
-        if peers.len() < 64 {
-            peers.insert(peer);
+        if e.peers.len() < 64 {
+            e.peers.insert(peer);
         }
+        e.rows.insert(row);
     }
 
     /// The missing rows whose proof sets this reconstructor computes (all of them without
@@ -232,7 +313,7 @@ impl DasNode {
     ) -> HashSet<RowIndex> {
         let me = self.id();
         let others: Vec<PeerId> = self
-            .reconstructors()
+            .reconstructors_for(data_index)
             .into_iter()
             .filter(|&p| p != me)
             .collect();
@@ -250,12 +331,29 @@ impl DasNode {
 
     fn driver_tick(self: &Arc<Self>) {
         let now = Instant::now();
+        self.discovery_tick(now);
         let pending = self.feed.pending();
         let ids: HashSet<DataIndex> = pending.iter().map(|s| s.data_index).collect();
         self.evidence.lock().retain(|d, _| ids.contains(d));
         let mut to_sample = Vec::new();
         let mut to_reconstruct = Vec::new();
         let mut to_prefetch = Vec::new();
+        let mut to_confirm = Vec::new();
+        let mut due_resample = Vec::new();
+        let mut candidates = Vec::new();
+        // Live first; then the share of the last round's rows that failed, in eighths, smallest
+        // first (a segment that cannot be reconstructed lacks more than half of its rows, so
+        // about half of a round's rows or more fail on it; a recoverable one that some
+        // custodians withhold fails on few); then the newest.
+        let priority = |status: &std::collections::HashMap<DataIndex, SegmentStatus>,
+                        segment: &SegmentAnnouncement| {
+            let live = self.feed.live_since(segment.data_index).is_some();
+            let (rows, failed) = status
+                .get(&segment.data_index)
+                .map_or((0, 0), |st| st.last_rows);
+            let eighths = (8 * failed).checked_div(rows).unwrap_or(8);
+            (live, std::cmp::Reverse(eighths), segment.data_index)
+        };
         {
             let mut status = self.status.lock();
             status.retain(|d, _| ids.contains(d));
@@ -266,9 +364,13 @@ impl DasNode {
                     && !st.sampling
                     && st.next_sample.is_none_or(|t| now >= t)
                 {
-                    st.sampling = true;
-                    st.first_sampling.get_or_insert(now);
-                    to_sample.push(segment);
+                    if st.rounds == 0 {
+                        st.sampling = true;
+                        st.first_sampling.get_or_insert(now);
+                        to_sample.push(segment.clone());
+                    } else {
+                        due_resample.push(segment.clone());
+                    }
                 }
                 if !self.is_reconstructor() {
                     continue;
@@ -296,26 +398,95 @@ impl DasNode {
                 {
                     continue;
                 }
+                if r.confirming {
+                    continue;
+                }
+                let policy = &self.config.reconstruct;
                 let own_failed = st.available_at.is_none() && st.rounds > 0;
-                let evidence = self.fallback_evidence(d) >= self.config.reconstruct.evidence_peers;
+                let evidence =
+                    r.evidence_confirmed || self.fallback_evidence(d) >= policy.evidence_peers;
                 let trigger = if own_failed {
                     Trigger::OwnSampling
                 } else if evidence {
+                    // Requests alone are cheap to fake: confirm them first by pulling some of the
+                    // rows asked for, unless a confirmation already found one unobtainable.
+                    if self.confirm_rows.load(Ordering::Relaxed) > 0 && !r.evidence_confirmed {
+                        if r.next_confirm.is_none_or(|t| now >= t) {
+                            st.reconstruction.confirming = true;
+                            to_confirm.push(d);
+                        }
+                        continue;
+                    }
                     Trigger::Evidence
                 } else {
                     continue;
                 };
+                candidates.push((segment.clone(), trigger));
+            }
+            // Triggered segments take the node's reconstruction permits in the order of the
+            // re-sampling priority ([`ResampleBudget`]), so that a segment that cannot be
+            // reconstructed does not hold the permit while a recoverable one waits.
+            candidates.sort_by_key(|(s, _)| std::cmp::Reverse(priority(&status, s)));
+            for (segment, trigger) in candidates {
                 let Ok(permit) = Arc::clone(&self.reconstructions).try_acquire_owned() else {
                     // At the bound: try again on a later tick.
-                    continue;
+                    break;
                 };
-                let r = &mut st.reconstruction;
+                let d = segment.data_index;
+                let r = &mut status.get_mut(&d).expect("inserted above").reconstruction;
                 r.running = true;
                 r.attempts += 1;
                 r.triggered_at.get_or_insert(now);
                 r.trigger.get_or_insert(trigger);
                 to_reconstruct.push((d, r.attempts, permit));
             }
+            // Re-sampling rounds that are due, within the budget, by priority.
+            let budget = self.resample_budget.read().clone();
+            let mut tokens = self.budget.lock();
+            if budget.requests_per_minute > 0 {
+                let rate = budget.requests_per_minute as f64;
+                let refill = now.saturating_duration_since(tokens.1).as_secs_f64() / 60.0 * rate;
+                tokens.0 = (tokens.0 + refill).min(rate);
+                tokens.1 = now;
+            }
+            let mut running = status
+                .values()
+                .filter(|st| st.sampling && st.rounds > 0)
+                .count();
+            due_resample.sort_by_key(|s| {
+                let overdue = status[&s.data_index]
+                    .deferred_since
+                    .is_some_and(|t| now.saturating_duration_since(t) >= budget.max_defer);
+                std::cmp::Reverse((overdue, priority(&status, s)))
+            });
+            for segment in due_resample {
+                let st = status.get_mut(&segment.data_index).expect("inserted above");
+                let within = (budget.max_segments == 0 || running < budget.max_segments)
+                    && (budget.requests_per_minute == 0 || tokens.0 > 0.0);
+                if !within {
+                    if !st.deferred {
+                        st.deferred = true;
+                        st.deferred_since = Some(now);
+                        self.metrics
+                            .resample_deferred
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                    continue;
+                }
+                st.deferred = false;
+                st.deferred_since = None;
+                st.sampling = true;
+                if budget.requests_per_minute > 0 {
+                    st.charged = st.last_requests.max(1);
+                    tokens.0 -= st.charged as f64;
+                }
+                running += 1;
+                to_sample.push(segment);
+            }
+        }
+        for d in to_confirm {
+            let das = Arc::clone(self);
+            tokio::spawn(async move { das.confirm_evidence(d).await });
         }
         for segment in to_sample {
             let das = Arc::clone(self);
@@ -348,7 +519,18 @@ impl DasNode {
         st.sampling = false;
         if st.rounds > 0 {
             self.metrics.resample_rounds.fetch_add(1, Ordering::Relaxed);
+            self.metrics
+                .resample_requests
+                .fetch_add(report.requests, Ordering::Relaxed);
+            st.resample_requests += report.requests;
+            if self.resample_budget.read().requests_per_minute > 0 {
+                let mut tokens = self.budget.lock();
+                tokens.0 += st.charged as f64 - report.requests as f64;
+            }
+            st.charged = 0;
         }
+        st.last_requests = report.requests;
+        st.last_rows = (report.rows, report.failed_rows.len());
         st.rounds += 1;
         st.requests += report.requests;
         st.failed_requests += report.failed_requests;
@@ -365,6 +547,68 @@ impl DasNode {
                 .mul_f64(rand::rng().random_range(0.8..1.2));
             st.next_sample = Some(now + wait);
         }
+    }
+
+    /// Trigger (b) confirmation: pull up to [`ReconstructPolicy::confirm_rows`] of the rows that
+    /// other peers asked this reconstructor for and that it lacks. If one cannot be obtained, the
+    /// evidence is confirmed and the next tick starts an attempt; otherwise the evidence is
+    /// dismissed (the pulled rows are kept and served) and new requests from
+    /// [`ReconstructPolicy::evidence_peers`] peers are needed, after
+    /// [`ReconstructPolicy::confirm_interval`].
+    async fn confirm_evidence(self: Arc<Self>, d: DataIndex) {
+        let policy: ReconstructPolicy = self.config.reconstruct.clone();
+        let mut rows: Vec<RowIndex> = self
+            .evidence
+            .lock()
+            .remove(&d)
+            .map(|e| e.rows.into_iter().collect())
+            .unwrap_or_default();
+        rows.retain(|&row| !self.store.contains(&(d, row)));
+        rows.shuffle(&mut rand::rng());
+        rows.truncate(self.confirm_rows.load(Ordering::Relaxed));
+        let mut pulled = 0;
+        if !rows.is_empty() {
+            self.metrics
+                .evidence_confirmations
+                .fetch_add(1, Ordering::Relaxed);
+            let report = self
+                .pull_rows(
+                    d,
+                    rows.clone(),
+                    Instant::now() + policy.confirm_window,
+                    rows.len(),
+                )
+                .await;
+            pulled = report.pulled;
+            self.metrics
+                .evidence_rows_pulled
+                .fetch_add(report.pulled as u64, Ordering::Relaxed);
+        }
+        let unobtainable = rows.iter().any(|&row| !self.store.contains(&(d, row)));
+        if !rows.is_empty() && !unobtainable {
+            self.metrics
+                .evidence_dismissed
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        let now = Instant::now();
+        tracing::info!(%d, rows = rows.len(), pulled, unobtainable, "reconstruction: evidence confirmation");
+        self.update_reconstruction(d, |st| {
+            let r = &mut st.reconstruction;
+            r.confirming = false;
+            if !rows.is_empty() {
+                r.confirmations += 1;
+                r.confirm_pulled += pulled;
+            }
+            if unobtainable {
+                r.evidence_confirmed = true;
+                r.confirmed_at.get_or_insert(now);
+            } else {
+                if !rows.is_empty() {
+                    r.dismissed += 1;
+                }
+                r.next_confirm = Some(now + policy.confirm_interval);
+            }
+        });
     }
 
     fn update_reconstruction(&self, d: DataIndex, f: impl FnOnce(&mut SegmentStatus)) {
@@ -475,16 +719,40 @@ impl DasNode {
                 + policy
                     .fk20_row_estimate
                     .mul_f64(left.len() as f64 / policy.threads.max(1) as f64);
-            tokio::time::sleep((others * 2).max(policy.cover_after)).await;
-            if self.feed.get(d).is_some() {
+            // Check once after the time the others should need: if they have none of these rows
+            // yet, they are not working on the segment (they may not have been triggered: their
+            // own sampling can succeed, PoC-4 step 5), and this node computes the rows at once.
+            // If they have some, they are working: wait as long again (step 4's twice) for the
+            // rest.
+            tokio::time::sleep(others.max(policy.cover_after)).await;
+            let mut pulled_total = 0;
+            for check in 0..2 {
+                if self.feed.get(d).is_none() {
+                    break;
+                }
                 let pulled = self
                     .pull_rows(
                         d,
-                        left.clone(),
+                        left.iter()
+                            .copied()
+                            .filter(|&row| !self.store.contains(&(d, row)))
+                            .collect(),
                         Instant::now() + Duration::from_secs(10),
                         4 * self.config.pull_parallel,
                     )
                     .await;
+                pulled_total += pulled.pulled;
+                let still = left.iter().any(|&row| !self.store.contains(&(d, row)));
+                if check == 1 || pulled.pulled == 0 || !still {
+                    break;
+                }
+                tokio::time::sleep(others.max(policy.cover_after)).await;
+            }
+            if self.feed.get(d).is_some() {
+                let pulled = crate::node::PullReport {
+                    pulled: pulled_total,
+                    ..Default::default()
+                };
                 let still: HashSet<RowIndex> = left
                     .iter()
                     .copied()
