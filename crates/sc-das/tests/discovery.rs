@@ -96,7 +96,13 @@ async fn discovery_and_confirmed_evidence() {
             assert_eq!(response.groups, vec![None]);
         }
     }
-    assert!(net.reconstructor.fallback_evidence(d) >= 2);
+    // The reconstructor's loop may already have taken the evidence (it removes it when it
+    // starts confirming).
+    let r = net.reconstructor.segment_status(d).unwrap().reconstruction;
+    assert!(
+        net.reconstructor.fallback_evidence(d) >= 2 || r.confirming || r.confirmations >= 1,
+        "{r:?}"
+    );
 
     // The reconstructor confirms by pulling the rows, obtains them, and does not reconstruct.
     let deadline = Instant::now() + Duration::from_secs(60);
