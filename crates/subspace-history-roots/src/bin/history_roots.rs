@@ -41,6 +41,13 @@ struct Cli {
     command: Command,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum Source {
+    Cache,
+    Archival,
+    Both,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Recompute the roots of segments 0 … S_c − 1
@@ -54,7 +61,7 @@ enum Command {
         /// Output directory
         #[arg(long)]
         out: PathBuf,
-        /// Extra DSN bootstrap nodes (default: the node's)
+        /// Extra DSN bootstrap nodes, added to the node's
         #[arg(long = "bootstrap-node")]
         bootstrap_nodes: Vec<Multiaddr>,
         /// Allow private addresses in the DHT (development networks)
@@ -66,6 +73,10 @@ enum Command {
         /// Attempts per piece before giving up
         #[arg(long, default_value_t = 5)]
         attempts: u32,
+        /// Where pieces come from: piece caches, archival storage (farmers' plots), or caches
+        /// first and plots for the rest
+        #[arg(long, value_enum, default_value_t = Source::Both)]
+        source: Source,
     },
     /// Re-check an output directory offline
     Check {
@@ -105,6 +116,7 @@ async fn main() -> anyhow::Result<()> {
             allow_private_ips,
             concurrency,
             attempts,
+            source,
         } => {
             recompute(
                 &node_rpc_url,
@@ -114,6 +126,7 @@ async fn main() -> anyhow::Result<()> {
                 allow_private_ips,
                 concurrency,
                 attempts,
+                source,
             )
             .await
         }
@@ -180,6 +193,7 @@ struct Sources {
     retries: u64,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn recompute(
     node_rpc_url: &str,
     up_to: Option<u64>,
@@ -188,6 +202,7 @@ async fn recompute(
     allow_private_ips: bool,
     concurrency: usize,
     attempts: u32,
+    source: Source,
 ) -> anyhow::Result<()> {
     let started = Instant::now();
     let client = rpc(node_rpc_url).await?;
@@ -207,9 +222,7 @@ async fn recompute(
     info!(s_c, archived, "segment commitments read from the node");
 
     // DSN client, as the gateway configures it.
-    if bootstrap_nodes.is_empty() {
-        bootstrap_nodes = app_info.dsn_bootstrap_nodes.clone();
-    }
+    bootstrap_nodes.extend(app_info.dsn_bootstrap_nodes.iter().cloned());
     let config = Config {
         bootstrap_addresses: bootstrap_nodes,
         allow_non_global_addresses_in_dht: allow_private_ips,
@@ -242,6 +255,10 @@ async fn recompute(
         peers = node.connected_peers().await.map(|p| p.len()).unwrap_or(0),
         "DSN connected"
     );
+    // Fill the routing table before lookups (piece caches are found by closeness to keys).
+    if let Err(error) = node.bootstrap().await {
+        warn!(%error, "DSN bootstrap");
+    }
     let provider = PieceProvider::new(
         node.clone(),
         NoPieceValidator,
@@ -261,7 +278,7 @@ async fn recompute(
 
     for (index, commitment) in (0..s_c).map(SegmentIndex::from).zip(commitments) {
         let t = Instant::now();
-        let pieces = fetch_segment(&provider, index, attempts, &mut sources).await?;
+        let pieces = fetch_segment(&provider, index, attempts, source, &mut sources).await?;
         fetch_time += t.elapsed();
         let t = Instant::now();
         let (kzg_c, ec_c) = (kzg.clone(), erasure_coding.clone());
@@ -291,6 +308,7 @@ async fn recompute(
         "check_and_hash_s": check_time.as_secs_f64(),
         "total_s": started.elapsed().as_secs_f64(),
         "threads": rayon::current_num_threads(),
+        "source": match source { Source::Cache => "cache", Source::Archival => "archival", Source::Both => "both" },
     });
     std::fs::write(
         out.join("summary.json"),
@@ -307,6 +325,7 @@ async fn fetch_segment(
     provider: &PieceProvider<NoPieceValidator>,
     index: SegmentIndex,
     attempts: u32,
+    source: Source,
     sources: &mut Sources,
 ) -> anyhow::Result<Vec<Piece>> {
     let indexes = index.segment_piece_indexes();
@@ -325,12 +344,17 @@ async fn fetch_segment(
             warn!(segment = %index, missing = missing.len(), attempt, "retrying missing pieces");
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
-        let mut stream = provider.get_from_cache(missing.clone()).await;
-        while let Some((piece_index, piece)) = stream.next().await {
-            if let Some(piece) = piece {
-                sources.cache += 1;
-                got.insert(piece_index, piece);
+        if source != Source::Archival {
+            let mut stream = provider.get_from_cache(missing.clone()).await;
+            while let Some((piece_index, piece)) = stream.next().await {
+                if let Some(piece) = piece {
+                    sources.cache += 1;
+                    got.insert(piece_index, piece);
+                }
             }
+        }
+        if source == Source::Cache {
+            continue;
         }
         let still: Vec<PieceIndex> = missing
             .into_iter()
