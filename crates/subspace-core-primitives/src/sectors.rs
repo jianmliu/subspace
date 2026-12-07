@@ -7,7 +7,7 @@ use crate::U256;
 use crate::hashes::{
     Blake3Hash, blake3_hash_list, blake3_hash_list_with_key, blake3_hash_with_key,
 };
-use crate::pieces::{PieceIndex, PieceOffset, Record};
+use crate::pieces::{PieceIndex, PieceOffset, Record, RecordCommitment};
 use crate::pos::PosSeed;
 use crate::segments::{HistorySize, SegmentCommitment};
 use core::hash::Hash;
@@ -38,6 +38,13 @@ impl SectorSlotChallenge {
         SBucket::from(u16::from_le_bytes([self.0[0], self.0[1]]))
     }
 }
+
+/// PoC-2: version stored for a data slot that was left empty (AIP-6 Section 5.6). Such a slot
+/// cannot win until it is refilled.
+pub const EMPTY_DATA_SLOT_VERSION: u32 = u32::MAX;
+
+/// PoC-2: domain separator of the data-slot proof-of-space seed (AIP-3 Section 6).
+pub const DATA_SLOT_SEED_DOMAIN: &[u8] = b"autonomys-data-slot-v1";
 
 /// Data structure representing sector ID in farmer's plot
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Encode, Decode, TypeInfo)]
@@ -125,6 +132,33 @@ impl SectorId {
     /// Derive evaluation seed
     pub fn derive_evaluation_seed(&self, piece_offset: PieceOffset) -> PosSeed {
         let evaluation_seed = blake3_hash_list(&[self.as_ref(), &piece_offset.to_bytes()]);
+
+        PosSeed::from(*evaluation_seed)
+    }
+
+    /// PoC-2: derive the proof-of-space seed of a data slot (AIP-3 Section 6).
+    ///
+    /// Binds the live-set version `version` the slot was filled at and the slot's record
+    /// commitment, so masks cannot be precomputed once and XORed at audit time against a single
+    /// unencoded copy of the live data:
+    ///
+    /// `blake3(DATA_SLOT_SEED_DOMAIN ‖ sector_id ‖ piece_offset ‖ version ‖ record_commitment)`,
+    /// with `piece_offset` as `u16` and `version` as `u32`, both little-endian.
+    ///
+    /// History slots keep [`Self::derive_evaluation_seed`].
+    pub fn derive_data_slot_evaluation_seed(
+        &self,
+        piece_offset: PieceOffset,
+        version: u32,
+        record_commitment: &RecordCommitment,
+    ) -> PosSeed {
+        let evaluation_seed = blake3_hash_list(&[
+            DATA_SLOT_SEED_DOMAIN,
+            self.as_ref(),
+            &piece_offset.to_bytes(),
+            &version.to_le_bytes(),
+            record_commitment.as_ref(),
+        ]);
 
         PosSeed::from(*evaluation_seed)
     }

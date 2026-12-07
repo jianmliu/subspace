@@ -132,8 +132,9 @@ At 100 times today's space the live set holds about 55 million segments, and up 
   - Nodes are stored in groups of four levels, and versions share unchanged groups copy-on-write. The paged rank-select bitvector of recent versions is updated by the same changes.
 - **Changes are queued, and applied during the era.**
   - Entries (`Pending → Live`), demotions (AIP-6) and hard expiries go into the queue of changes for the next version, in that order of priority, hard expiries first in, first out.
-  - Each block applies at most `B_live` leaf updates to the next version's tree. A blob's segments are contiguous, so a change covers `⌈n_b / 256⌉` to `⌈n_b / 256⌉ + 1` leaves. At the era boundary the next version is sealed with the changes applied so far; the rest wait for the following version.
-  - At `B_live` = 512, a block hashes about 5,400 nodes (about 5 ms) and writes about 1,000 storage items at 100 times. An era then applies about 1 million leaf updates: 1.9% of the live set if every change were a separate one-segment blob, and about 15% for blobs of 8 segments. The hard-expiry rate is therefore `min(x, B_live budget)`. Waiting costs writers nothing, because billing stops at soft expiry.
+  - Each block applies at most `B_live` leaf updates to the next version's tree, within what remains of a shared per-block budget for the data-segment work of `on_initialize` (see below). A blob's segments are contiguous, so a change covers `⌈n_b / 256⌉` to `⌈n_b / 256⌉ + 1` leaves. At the era boundary the next version is sealed with the changes applied so far; the rest wait for the following version.
+  - At `B_live` = 512, a block reads and writes about 1,000 storage items at 100 times: 59 ms of weight under `ParityDbWeight`, 4% of normal dispatch, measured in PoC-2 (implementation plan, Section 5.1). An era then applies about 1 million leaf updates: 1.9% of the live set if every change were a separate one-segment blob, and about 15% for blobs of 8 segments. The hard-expiry rate is therefore `min(x, B_live budget)`. Waiting costs writers nothing, because billing stops at soft expiry. Honouring `x` = 10% at 100 times with one-segment blobs takes 2,752 updates a block, measured at 15% of normal dispatch, so `B_live` can be raised if the queue grows.
+  - **One budget for the per-block work.** Live-set updates are not the only mandatory work at the start of a block: expiry (AIP-6), storage-ticket tests and promotions (AIP-6 Section 5.4) and tree pruning also run there, and their worst cases can coincide. Benchmarked in wasm (PoC-2, implementation plan Section 5.5), the sum of their separate worst cases was 3.1 s against a 2 s block. All of them therefore share one budget, 25% of the block's weight (normal transactions are capped at 75%), consumed in order: ticket work, expiry, live-set updates, pruning. Each takes what remains and resumes in later blocks; each lower part keeps a small guaranteed minimum (64 live-set changes). The worst case is then 0.665 s. `B_live` becomes "up to 512 leaf updates within the remaining budget": on the deepest tree (14 bands) about 262 a block under normal load, 101 with ticket work at its worst, and at least 64. A release of a large blob spans several blocks.
 - **Predicate events are queued with their own time.** A predicate fires at a known height: `AtHeight` at its height, `OnRelease` at the release's block. Firing records that height as `t_s`, and billing is computed from `t_s`, not from when the runtime processes the event. Blobs are indexed by `AtHeight` height and by `(source, object)`, so firing touches only the blobs it releases. A height or release that covers many blobs is processed at up to `B_evt` blobs per block.
 - **Fees are `O(1)` per event.** The escrow is already tracked in share units (Section 8), and a refund is computed when the blob's hard expiry is applied. The replication pool pays a per-solution amount set at the start of each era, from the pool's streaming rate and the expected number of eligible solutions, with the difference carried to the next era. Settlement per farmer at the era's end is not needed.
 
@@ -220,7 +221,8 @@ A write into the data class pays two parts.
 | `δ` | 0.95 per year | escrow discount; stops accruing at soft expiry |
 | Replication target for `E` | 25 | the storage fee's `MIN_REPLICATION_FACTOR` |
 | `W_E` (streaming window of `E`) | 8 eras | about 27 hours |
-| `B_live` | 512 leaf updates per block | about 5 ms of hashing and 1,000 storage writes per block at 100 times; to be benchmarked |
+| `B_live` | up to 512 leaf updates per block, within the shared per-block budget; at least 64 | about 1,000 storage reads and writes per block at 100 times: 4% of normal dispatch under `ParityDbWeight` (PoC-2, native); on the deepest tree in wasm, 262 a block fit the budget under normal load |
+| Per-block budget | 25% of the block's weight, shared by live-set updates, expiry, ticket work and pruning | worst case 0.665 s of a 2 s block with the guaranteed minimums (PoC-2) |
 | `B_evt` | 1,024 blobs per block | predicate firings and refunds processed per block |
 
 ## Rationale
@@ -257,7 +259,7 @@ A write into the data class pays two parts.
 |---|---|
 | Runtime state | status per blob; the live-set sum tree (about 0.4 MiB today, 26 MiB at 100 times, versions sharing unchanged nodes); a root per version, kept forever (32 bytes per era); paged rank-select bitvectors for recent versions (~68 KiB each at 541,000 segments, 2 storage reads per vote check) |
 | Runtime work per block | at most `B_live` leaf updates and `B_evt` blob events; nothing proportional to the number of live segments or blobs |
-| Verification | one liveness lookup and one version check per data-slot solution (`pos_seed_data` adds zero extra inputs); for pruned older versions, a live-set proof (about 560 bytes today; PoC-1 verified a plain 640-byte Merkle proof in 1.6 µs); measured total piece check 0.86 ms (PoC-1) |
+| Verification | one liveness lookup and one version check per data-slot solution (`pos_seed_data` adds zero extra inputs); for pruned older versions, a live-set proof (about 560 bytes today; PoC-1 verified a plain 640-byte Merkle proof in 1.6 µs); measured total piece check 0.86 ms (PoC-1); on a development chain (PoC-2, implementation plan Section 5.2) a data-slot solution verifies in the same time as a history-slot one (`verify_solution` 1.13 vs 1.14 ms; the data-slot witness check adds 1.3–2.8 µs) and block import time does not change |
 | Farmers | refilling dead slots: 0.31 s per record on 4 vCPU (PoC-1; about 5–10 ms on a high-end GPU, no GPU shader changes) plus a copy-on-write sector rewrite of about 1 GiB, batched per sector |
 | Writers | storage escrow `P` (billing stops at soft expiry; remainder refunded at hard expiry) plus replication charge `E` (non-refundable) |
 
@@ -297,7 +299,7 @@ A write into the data class pays two parts.
 4. **The network's plotting capacity,** as opposed to its realized rate. It decides how fast `E` can buy replication. History shows a realized rate of up to about 1.4–1.8 × 10^7 sectors a day in late 2024 (30-day net growth of space, and plotting measured from solutions; AIP-6 analysis); AIP-6 measures the rate on chain rather than assuming it.
 5. **Escrow pricing scale and AI3 price exposure** (research proposal Section 7.3.7): using the full `CreditSupply` in `pallet-transaction-fees` over 64 TiB prices `P` at about 15,250 AI3 per GiB upfront, so the data class may warrant its own numerator scale.
 6. **Composition of predicates** (`Any`, `All`), and the governance of source allow-listing.
-7. **Runtime budgets.** `B_live` and `B_evt` are set from estimates (about 1 µs per hash); their storage-write cost has to be benchmarked in `pallet-subspace`.
+7. **Runtime budgets.** **Partly answered:** PoC-2 measured `B_live` = 512 at 4% of normal dispatch at 100 times, natively with an in-memory trie (implementation plan, Section 5.1). Wasm benchmarks (implementation plan, Section 5.5) led to one shared per-block budget (Section 4a). Open: a benchmark at a realistic tree depth rather than the deepest, ParityDb on a running chain, and `B_evt`.
 
 ## References
 
@@ -329,7 +331,7 @@ A write into the data class pays two parts.
   - 数据槽只要所指的段还计分（Live，包括 Plotted 和 Recoverable 阶段，以及 SoftExpired）就一直有效，**不强制刷新**；段硬过期、被降级或槽为空时才失效，由 farmer 自行决定是否重填。原来“落后 L 个版本就失效”的规则被 PoC-1 实测否定：它等于每个数据槽每 L+1 个版本重编码一次，成本约为全网近期实际绘图量的 230 倍。
   - 重填只重编码这些记录（实测每条 0.31 秒，与相同条件下的绘图相同：单个表生成器 0.307 秒），但每次都要重写整个扇区（约 1 GiB），应按扇区批量进行。写入和删除共用这一个操作。
   - 运行时永久保留每个 era 的活数据集合根（每年约 83 KB）；位图已裁剪的较旧版本的数据槽 solution 携带活集合证明（今天约 560 字节，100 倍时约 800 字节）。
-  - **运行时工作按事件分摊（第 4a 节）**：状态按 blob 存，验证只看当前版本位图中的一位；活集合承诺改为位图上的“计数和树”，按事件增量更新，各版本写时复制共享节点，证明约 560–800 字节（100 倍时每个 era 重建一次根约需 55 秒）；进入、降级、硬过期排队，每块最多 `B_live` = 512 次叶子更新（100 倍时每块约 5 ms 哈希、约 1,000 次存储写），硬过期实际速率为 `min(x, 预算)`，等待不多收费；谓词触发按自己的高度记 `t_s`，每块最多处理 `B_evt` 个 blob；复制池按每个解预先定价，不在 era 末逐个农民结算。
+  - **运行时工作按事件分摊（第 4a 节）**：状态按 blob 存，验证只看当前版本位图中的一位；活集合承诺改为位图上的“计数和树”，按事件增量更新，各版本写时复制共享节点，证明约 560–800 字节（100 倍时每个 era 重建一次根约需 55 秒）；进入、降级、硬过期排队，每块最多 `B_live` = 512 次叶子更新（100 倍时每块约 5 ms 哈希、约 1,000 次存储写）；wasm benchmark 显示过期、ticket 检验、live-set 更新的最坏情况叠加会超出区块（3.1 秒对 2 秒），所以它们共用每块 25% 的预算，按 ticket → 过期 → live-set → 清理的顺序消耗，未完成的部分下一块继续，最坏 0.665 秒；B_live 因此变为“预算内最多 512 次”，最深的树上正常负载约 262 次，至少 64 次，硬过期实际速率为 `min(x, 预算)`，等待不多收费；谓词触发按自己的高度记 `t_s`，每块最多处理 `B_evt` 个 blob；复制池按每个解预先定价，不在 era 末逐个农民结算。
   - 验证时检查该版本是否已激活、数据段是否仍然计分；区块在区块导入时检查，投票在 runtime 里通过分页 rank-select 位图（2 次存储读）检查。
 - **费用**：
   - 存储托管 P：按 δ = 0.95/年（份额记账 `O(1)` 结算）逐步付给 farmer，**软过期时刻立即停止计费**并锁定退款额，硬过期移出集合时退还，防止限速队列拥堵多扣费；`TotalSpacePledged` 按 φ 与 `1 − φ` 分别计入历史类与数据类费率公式；

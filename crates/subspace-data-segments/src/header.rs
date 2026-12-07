@@ -4,9 +4,9 @@ use parity_scale_codec::{Decode, Encode};
 use subspace_core_primitives::hashes::{Blake3Hash, blake3_hash};
 use subspace_core_primitives::segments::SegmentCommitment;
 
-/// Index of a data segment, in its own index space (not counted in `history_size`).
-#[derive(Debug, Copy, Clone, Default, Eq, PartialEq, Ord, PartialOrd, Hash, Encode, Decode)]
-pub struct DataSegmentIndex(pub u64);
+/// Index of a data segment, in its own index space (not counted in `history_size`); PoC-2 moved it
+/// into `subspace-core-primitives` so that `Solution` can carry it.
+pub use subspace_core_primitives::segments::DataSegmentIndex;
 
 /// Identifier of an allow-listed release source (AIP-3 Section 2). `0` is `Owner`.
 pub type SourceId = u32;

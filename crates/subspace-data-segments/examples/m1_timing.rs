@@ -3,13 +3,18 @@ use std::num::NonZeroUsize;
 use std::time::Instant;
 use subspace_core_primitives::hashes::Blake3Hash;
 use subspace_core_primitives::pieces::{Record, RecordCommitment};
-use subspace_data_segments::builder::{SEGMENT_SOURCE_BYTES, build_from_bytes, build_from_commitments};
+use subspace_data_segments::builder::{
+    SEGMENT_SOURCE_BYTES, build_from_bytes, build_from_commitments,
+};
 use subspace_data_segments::header::{DataSegmentIndex, DataSegmentMeta, RetentionPredicate};
 use subspace_erasure_coding::ErasureCoding;
 use subspace_kzg::Kzg;
 
 fn main() {
-    let runs: usize = std::env::args().nth(1).map(|s| s.parse().unwrap()).unwrap_or(3);
+    let runs: usize = std::env::args()
+        .nth(1)
+        .map(|s| s.parse().unwrap())
+        .unwrap_or(3);
     let kzg = Kzg::new();
     let ec = ErasureCoding::new(
         NonZeroUsize::new(Record::NUM_S_BUCKETS.next_power_of_two().ilog2() as usize).unwrap(),
@@ -31,14 +36,21 @@ fn main() {
             x as u8
         })
         .collect();
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
     println!("threads available: {threads}");
     let mut source: Vec<RecordCommitment> = Vec::new();
     for run in 0..runs {
         let t = Instant::now();
         let (segment, _pieces) = build_from_bytes(&kzg, &ec, &bytes, meta).unwrap();
         let from_bytes = t.elapsed();
-        source = segment.record_commitments.iter().step_by(2).copied().collect();
+        source = segment
+            .record_commitments
+            .iter()
+            .step_by(2)
+            .copied()
+            .collect();
         let t = Instant::now();
         let _ = build_from_commitments(&kzg, &ec, &source, meta).unwrap();
         println!(

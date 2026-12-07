@@ -6,6 +6,8 @@
 #![feature(const_trait_impl, portable_simd, step_trait)]
 
 pub mod checksum;
+// PoC-2: data slots and live-set commitments (AIP-3), shared by farmer and verifier
+pub mod data_slots;
 pub mod ed25519;
 pub mod hashes;
 pub mod objects;
@@ -35,6 +37,11 @@ const_assert!(core::mem::size_of::<usize>() >= core::mem::size_of::<u32>());
 
 /// Signing context used for creating reward signatures by farmers.
 pub const REWARD_SIGNING_CONTEXT: &[u8] = b"subspace_reward";
+
+/// PoC-2: signing context of storage tickets (AIP-6 Section 5.4.1), signed with the reward key.
+/// Distinct from [`REWARD_SIGNING_CONTEXT`] so that a ticket signature is never a valid block
+/// seal or vote signature, nor the other way round.
+pub const TICKET_SIGNING_CONTEXT: &[u8] = b"subspace_ticket";
 
 /// Type of randomness.
 #[derive(

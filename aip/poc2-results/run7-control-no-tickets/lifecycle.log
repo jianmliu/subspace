@@ -1,0 +1,575 @@
+H = 500 (already set)
+[    0.0s #4] ** lifecycle start
+blob 0x382846613a14d18d31111e0948ba37c6145e70c661ea4678c204dfea956d3d2e: 130023424 bytes, 1 data segment(s), retention OnRelease { source: 0, object: [101, 18, 18, 104, 86, 134, 83, 24, 252, 212, 149, 84, 103, 230, 136, 32, 247, 148, 145, 250, 159, 82, 125, 92, 89, 216, 88, 174, 209, 90, 236, 224] }
+  segment 0: built and staged in 26.7s (commitment 0x847291fd7bcbf94e08355686272ae3be06c5b04bceb4589fc60f8f6374725f316c55c98508a0550864776eac30c483b3)
+  open_blob in #5
+  add_records x1 in #6..#6
+  close_blob in #7: data segments [0] (Pending)
+  pieces of data segment 0 -> /private/tmp/claude-501/s/930307218185/scratchpad/poc2-run9-control/pieces/data-segment-0
+[  100.8s #5] ** blob opened
+[  100.8s #7] ** all data segments [0] registered Pending
+[  100.8s #7] ** blob closed: data segments [DataSegmentIndex(0)]
+set_blob_live in #8
+[  102.5s #8] ** all data segments [0] Live
+[  102.5s #8] data segment 0 -> Live
+advance_live_set_version: version 1 at #9
+[  103.1s #9] ** live-set version 1 created: len 1, lists tracked [0]
+[  162.0s #18] ** live-set version Some(1) active from the next block
+waiting up to 340 blocks for tickets, Plotted and Recoverable (the farmer must have --poc2-data-pieces-dir /private/tmp/claude-501/s/930307218185/scratchpad/poc2-run9-control/pieces)
+[  266.6s #29] ** first ticket counted
+[  266.6s #29] ** every data segment hit at least once
+[  266.6s #29] tickets counted: 1 (blob total 1)
+[  266.6s #29] block solution data@966(v1,seg 0), votes []
+[  266.6s #29] hits: segments [0=1], blob 1
+[  279.7s #31] tickets counted: 1 (blob total 2)
+[  279.7s #31] block solution data@879(v1,seg 0), votes []
+[  279.7s #31] hits: segments [0=2], blob 2
+[  296.0s #34] tickets counted: 1 (blob total 3)
+[  296.0s #34] block solution data@540(v1,seg 0), votes []
+[  296.0s #34] hits: segments [0=3], blob 3
+[  307.7s #39] tickets counted: 1 (blob total 4)
+[  307.7s #39] block solution data@708(v1,seg 0), votes []
+[  307.7s #39] hits: segments [0=4], blob 4
+[  313.8s #40] tickets counted: 1 (blob total 5)
+[  313.8s #40] block solution data@642(v1,seg 0), votes []
+[  313.8s #40] hits: segments [0=5], blob 5
+[  317.3s #41] tickets counted: 1 (blob total 6)
+[  317.3s #41] block solution data@530(v1,seg 0), votes []
+[  317.3s #41] hits: segments [0=6], blob 6
+[  327.5s #43] tickets counted: 1 (blob total 7)
+[  327.5s #43] block solution data@754(v1,seg 0), votes []
+[  327.5s #43] hits: segments [0=7], blob 7
+[  372.1s #52] tickets counted: 1 (blob total 8)
+[  372.1s #52] block solution data@745(v1,seg 0), votes []
+[  372.1s #52] hits: segments [0=8], blob 8
+[  381.1s #56] tickets counted: 1 (blob total 9)
+[  381.1s #56] block solution data@874(v1,seg 0), votes []
+[  381.1s #56] hits: segments [0=9], blob 9
+[  381.6s #57] tickets counted: 1 (blob total 10)
+[  381.6s #57] block solution data@662(v1,seg 0), votes []
+[  381.6s #57] hits: segments [0=10], blob 10
+[  387.2s #60] tickets counted: 1 (blob total 11)
+[  387.2s #60] block solution data@911(v1,seg 0), votes []
+[  387.2s #60] hits: segments [0=11], blob 11
+[  391.2s #61] tickets counted: 1 (blob total 12)
+[  391.2s #61] block solution data@938(v1,seg 0), votes []
+[  391.2s #61] hits: segments [0=12], blob 12
+[  398.7s #63] tickets counted: 1 (blob total 13)
+[  398.7s #63] block solution data@752(v1,seg 0), votes []
+[  398.7s #63] hits: segments [0=13], blob 13
+[  401.3s #65] tickets counted: 1 (blob total 14)
+[  401.3s #65] block solution data@985(v1,seg 0), votes []
+[  401.3s #65] hits: segments [0=14], blob 14
+[  410.3s #67] tickets counted: 1 (blob total 15)
+[  410.3s #67] block solution data@948(v1,seg 0), votes []
+[  410.3s #67] hits: segments [0=15], blob 15
+[  413.8s #68] tickets counted: 1 (blob total 16)
+[  413.8s #68] block solution data@749(v1,seg 0), votes []
+[  413.8s #68] hits: segments [0=16], blob 16
+[  417.4s #70] tickets counted: 1 (blob total 17)
+[  417.4s #70] block solution data@678(v1,seg 0), votes []
+[  417.4s #70] hits: segments [0=17], blob 17
+[  420.4s #71] tickets counted: 1 (blob total 18)
+[  420.4s #71] block solution data@661(v1,seg 0), votes []
+[  420.4s #71] hits: segments [0=18], blob 18
+[  422.9s #72] tickets counted: 1 (blob total 19)
+[  422.9s #72] block solution data@824(v1,seg 0), votes []
+[  422.9s #72] hits: segments [0=19], blob 19
+[  432.0s #77] tickets counted: 1 (blob total 20)
+[  432.0s #77] block solution data@994(v1,seg 0), votes []
+[  432.0s #77] hits: segments [0=20], blob 20
+[  440.5s #80] tickets counted: 1 (blob total 21)
+[  440.5s #80] block solution data@654(v1,seg 0), votes []
+[  440.5s #80] hits: segments [0=21], blob 21
+[  446.1s #82] ** all data segments [0] Plotted
+[  446.1s #82] ** blob Plotted with 21 tickets
+[  446.1s #82] data segment 0 -> Plotted
+[  446.1s #82] tickets counted: 1 (blob total 22)
+[  446.1s #82] block solution data@770(v1,seg 0), votes []
+[  446.1s #82] hits: segments [0=22], blob 22
+[  446.6s #83] tickets counted: 1 (blob total 23)
+[  446.6s #83] block solution data@833(v1,seg 0), votes []
+[  446.6s #83] hits: segments [0=23], blob 23
+[  451.1s #86] tickets counted: 1 (blob total 24)
+[  451.1s #86] block solution data@925(v1,seg 0), votes []
+[  451.1s #86] hits: segments [0=24], blob 24
+[  453.1s #87] tickets counted: 1 (blob total 25)
+[  453.1s #87] block solution data@736(v1,seg 0), votes []
+[  453.1s #87] hits: segments [0=25], blob 25
+[  457.2s #88] tickets counted: 1 (blob total 26)
+[  457.2s #88] block solution data@817(v1,seg 0), votes []
+[  457.2s #88] hits: segments [0=26], blob 26
+[  463.7s #91] tickets counted: 1 (blob total 27)
+[  463.7s #91] block solution data@840(v1,seg 0), votes []
+[  463.7s #91] hits: segments [0=27], blob 27
+[  470.7s #94] tickets counted: 1 (blob total 28)
+[  470.7s #94] block solution data@639(v1,seg 0), votes []
+[  470.7s #94] hits: segments [0=28], blob 28
+[  472.3s #95] tickets counted: 1 (blob total 29)
+[  472.3s #95] block solution data@735(v1,seg 0), votes []
+[  472.3s #95] hits: segments [0=29], blob 29
+[  474.8s #97] tickets counted: 1 (blob total 30)
+[  474.8s #97] block solution data@878(v1,seg 0), votes []
+[  474.8s #97] hits: segments [0=30], blob 30
+[  477.3s #98] tickets counted: 1 (blob total 31)
+[  477.3s #98] block solution data@724(v1,seg 0), votes []
+[  477.3s #98] hits: segments [0=31], blob 31
+[  477.8s #99] tickets counted: 1 (blob total 32)
+[  477.8s #99] block solution data@515(v1,seg 0), votes []
+[  477.8s #99] hits: segments [0=32], blob 32
+[  480.3s #100] tickets counted: 1 (blob total 33)
+[  480.3s #100] block solution data@658(v1,seg 0), votes []
+[  480.3s #100] hits: segments [0=33], blob 33
+[  486.4s #103] tickets counted: 1 (blob total 34)
+[  486.4s #103] block solution data@845(v1,seg 0), votes []
+[  486.4s #103] hits: segments [0=34], blob 34
+[  490.4s #105] tickets counted: 1 (blob total 35)
+[  490.4s #105] block solution data@792(v1,seg 0), votes []
+[  490.4s #105] hits: segments [0=35], blob 35
+[  491.9s #106] tickets counted: 1 (blob total 36)
+[  491.9s #106] block solution data@639(v1,seg 0), votes []
+[  491.9s #106] hits: segments [0=36], blob 36
+[  495.5s #108] tickets counted: 1 (blob total 37)
+[  495.5s #108] block solution data@995(v1,seg 0), votes []
+[  495.5s #108] hits: segments [0=37], blob 37
+[  496.0s #109] tickets counted: 1 (blob total 38)
+[  496.0s #109] block solution data@906(v1,seg 0), votes []
+[  496.0s #109] hits: segments [0=38], blob 38
+[  503.0s #112] tickets counted: 1 (blob total 39)
+[  503.0s #112] block solution data@979(v1,seg 0), votes []
+[  503.0s #112] hits: segments [0=39], blob 39
+[  507.6s #115] tickets counted: 1 (blob total 40)
+[  507.6s #115] block solution data@981(v1,seg 0), votes []
+[  507.6s #115] hits: segments [0=40], blob 40
+[  511.1s #117] tickets counted: 1 (blob total 41)
+[  511.1s #117] block solution data@789(v1,seg 0), votes []
+[  511.1s #117] hits: segments [0=41], blob 41
+[  513.1s #118] tickets counted: 1 (blob total 42)
+[  513.1s #118] block solution data@778(v1,seg 0), votes []
+[  513.1s #118] hits: segments [0=42], blob 42
+[  514.2s #120] tickets counted: 1 (blob total 43)
+[  514.2s #120] block solution data@805(v1,seg 0), votes []
+[  514.2s #120] hits: segments [0=43], blob 43
+[  521.2s #123] tickets counted: 1 (blob total 44)
+[  521.2s #123] block solution data@869(v1,seg 0), votes []
+[  521.2s #123] hits: segments [0=44], blob 44
+[  523.7s #124] tickets counted: 1 (blob total 45)
+[  523.7s #124] block solution data@863(v1,seg 0), votes []
+[  523.7s #124] hits: segments [0=45], blob 45
+[  524.7s #125] tickets counted: 1 (blob total 46)
+[  524.7s #125] block solution data@580(v1,seg 0), votes []
+[  524.7s #125] hits: segments [0=46], blob 46
+[  531.8s #126] tickets counted: 1 (blob total 47)
+[  531.8s #126] block solution data@520(v1,seg 0), votes []
+[  531.8s #126] hits: segments [0=47], blob 47
+[  539.3s #129] tickets counted: 1 (blob total 48)
+[  539.3s #129] block solution data@838(v1,seg 0), votes []
+[  539.3s #129] hits: segments [0=48], blob 48
+[  539.8s #130] tickets counted: 1 (blob total 49)
+[  539.8s #130] block solution data@794(v1,seg 0), votes []
+[  539.8s #130] hits: segments [0=49], blob 49
+[  543.8s #131] tickets counted: 1 (blob total 50)
+[  543.8s #131] block solution data@767(v1,seg 0), votes []
+[  543.8s #131] hits: segments [0=50], blob 50
+[  545.3s #132] tickets counted: 1 (blob total 51)
+[  545.3s #132] block solution data@933(v1,seg 0), votes []
+[  545.3s #132] hits: segments [0=51], blob 51
+[  550.4s #134] tickets counted: 1 (blob total 52)
+[  550.4s #134] block solution data@856(v1,seg 0), votes []
+[  550.4s #134] hits: segments [0=52], blob 52
+[  557.4s #135] tickets counted: 1 (blob total 53)
+[  557.4s #135] block solution data@715(v1,seg 0), votes []
+[  557.4s #135] hits: segments [0=53], blob 53
+[  562.0s #137] tickets counted: 1 (blob total 54)
+[  562.0s #137] block solution data@575(v1,seg 0), votes []
+[  562.0s #137] hits: segments [0=54], blob 54
+[  565.5s #138] tickets counted: 1 (blob total 55)
+[  565.5s #138] block solution data@573(v1,seg 0), votes []
+[  565.5s #138] hits: segments [0=55], blob 55
+[  568.0s #139] tickets counted: 1 (blob total 56)
+[  568.0s #139] block solution data@696(v1,seg 0), votes []
+[  568.0s #139] hits: segments [0=56], blob 56
+[  571.0s #140] tickets counted: 1 (blob total 57)
+[  571.0s #140] block solution data@959(v1,seg 0), votes []
+[  571.0s #140] hits: segments [0=57], blob 57
+[  574.0s #142] tickets counted: 1 (blob total 58)
+[  574.0s #142] block solution data@539(v1,seg 0), votes []
+[  574.0s #142] hits: segments [0=58], blob 58
+[  577.6s #143] tickets counted: 1 (blob total 59)
+[  577.6s #143] block solution data@993(v1,seg 0), votes []
+[  577.6s #143] hits: segments [0=59], blob 59
+[  579.6s #145] tickets counted: 1 (blob total 60)
+[  579.6s #145] block solution data@647(v1,seg 0), votes []
+[  579.6s #145] hits: segments [0=60], blob 60
+[  581.2s #146] tickets counted: 1 (blob total 61)
+[  581.2s #146] block solution data@687(v1,seg 0), votes []
+[  581.2s #146] hits: segments [0=61], blob 61
+[  581.7s #147] tickets counted: 1 (blob total 62)
+[  581.7s #147] block solution data@593(v1,seg 0), votes []
+[  581.7s #147] hits: segments [0=62], blob 62
+[  582.2s #148] tickets counted: 1 (blob total 63)
+[  582.2s #148] block solution data@819(v1,seg 0), votes []
+[  582.2s #148] hits: segments [0=63], blob 63
+[  593.2s #154] tickets counted: 1 (blob total 64)
+[  593.2s #154] block solution data@576(v1,seg 0), votes []
+[  593.2s #154] hits: segments [0=64], blob 64
+[  598.8s #157] tickets counted: 1 (blob total 65)
+[  598.8s #157] block solution data@957(v1,seg 0), votes []
+[  598.8s #157] hits: segments [0=65], blob 65
+[  601.8s #158] tickets counted: 1 (blob total 66)
+[  601.8s #158] block solution data@761(v1,seg 0), votes []
+[  601.8s #158] hits: segments [0=66], blob 66
+[  607.8s #159] tickets counted: 1 (blob total 67)
+[  607.8s #159] block solution data@867(v1,seg 0), votes []
+[  607.8s #159] hits: segments [0=67], blob 67
+[  609.3s #160] tickets counted: 1 (blob total 68)
+[  609.3s #160] block solution data@849(v1,seg 0), votes []
+[  609.3s #160] hits: segments [0=68], blob 68
+[  610.4s #161] tickets counted: 1 (blob total 69)
+[  610.4s #161] block solution data@910(v1,seg 0), votes []
+[  610.4s #161] hits: segments [0=69], blob 69
+[  610.9s #162] tickets counted: 1 (blob total 70)
+[  610.9s #162] block solution data@609(v1,seg 0), votes []
+[  610.9s #162] hits: segments [0=70], blob 70
+[  613.9s #163] tickets counted: 1 (blob total 71)
+[  613.9s #163] block solution data@609(v1,seg 0), votes []
+[  613.9s #163] hits: segments [0=71], blob 71
+[  617.9s #165] tickets counted: 1 (blob total 72)
+[  617.9s #165] block solution data@737(v1,seg 0), votes []
+[  617.9s #165] hits: segments [0=72], blob 72
+[  619.4s #166] tickets counted: 1 (blob total 73)
+[  619.4s #166] block solution data@641(v1,seg 0), votes []
+[  619.4s #166] hits: segments [0=73], blob 73
+[  622.9s #167] tickets counted: 1 (blob total 74)
+[  622.9s #167] block solution data@909(v1,seg 0), votes []
+[  622.9s #167] hits: segments [0=74], blob 74
+[  630.0s #170] tickets counted: 1 (blob total 75)
+[  630.0s #170] block solution data@930(v1,seg 0), votes []
+[  630.0s #170] hits: segments [0=75], blob 75
+[  632.5s #171] tickets counted: 1 (blob total 76)
+[  632.5s #171] block solution data@890(v1,seg 0), votes []
+[  632.5s #171] hits: segments [0=76], blob 76
+[  633.5s #172] tickets counted: 1 (blob total 77)
+[  633.5s #172] block solution data@916(v1,seg 0), votes []
+[  633.5s #172] hits: segments [0=77], blob 77
+[  651.1s #180] tickets counted: 1 (blob total 78)
+[  651.1s #180] block solution data@700(v1,seg 0), votes []
+[  651.1s #180] hits: segments [0=78], blob 78
+[  668.2s #186] tickets counted: 1 (blob total 79)
+[  668.2s #186] block solution data@861(v1,seg 0), votes []
+[  668.2s #186] hits: segments [0=79], blob 79
+[  672.3s #187] tickets counted: 1 (blob total 80)
+[  672.3s #187] block solution data@855(v1,seg 0), votes []
+[  672.3s #187] hits: segments [0=80], blob 80
+[  672.8s #188] tickets counted: 1 (blob total 81)
+[  672.8s #188] block solution data@504(v1,seg 0), votes []
+[  672.8s #188] hits: segments [0=81], blob 81
+[  678.3s #190] tickets counted: 1 (blob total 82)
+[  678.3s #190] block solution data@594(v1,seg 0), votes []
+[  678.3s #190] hits: segments [0=82], blob 82
+[  678.8s #191] tickets counted: 1 (blob total 83)
+[  678.8s #191] block solution data@658(v1,seg 0), votes []
+[  678.8s #191] hits: segments [0=83], blob 83
+[  693.4s #194] tickets counted: 1 (blob total 84)
+[  693.4s #194] block solution data@848(v1,seg 0), votes []
+[  693.4s #194] hits: segments [0=84], blob 84
+[  694.0s #195] tickets counted: 1 (blob total 85)
+[  694.0s #195] block solution data@752(v1,seg 0), votes []
+[  694.0s #195] hits: segments [0=85], blob 85
+[  702.0s #200] tickets counted: 1 (blob total 86)
+[  702.0s #200] block solution data@676(v1,seg 0), votes []
+[  702.0s #200] hits: segments [0=86], blob 86
+[  706.6s #201] tickets counted: 1 (blob total 87)
+[  706.6s #201] block solution data@930(v1,seg 0), votes []
+[  706.6s #201] hits: segments [0=87], blob 87
+[  707.6s #203] tickets counted: 1 (blob total 88)
+[  707.6s #203] block solution data@517(v1,seg 0), votes []
+[  707.6s #203] hits: segments [0=88], blob 88
+[  717.6s #205] tickets counted: 1 (blob total 89)
+[  717.6s #205] block solution data@768(v1,seg 0), votes []
+[  717.6s #205] hits: segments [0=89], blob 89
+[  727.7s #208] tickets counted: 1 (blob total 90)
+[  727.7s #208] block solution data@692(v1,seg 0), votes []
+[  727.7s #208] hits: segments [0=90], blob 90
+[  728.2s #209] tickets counted: 1 (blob total 91)
+[  728.2s #209] block solution data@793(v1,seg 0), votes []
+[  728.2s #209] hits: segments [0=91], blob 91
+[  730.2s #211] tickets counted: 1 (blob total 92)
+[  730.2s #211] block solution data@964(v1,seg 0), votes []
+[  730.2s #211] hits: segments [0=92], blob 92
+[  737.3s #213] tickets counted: 1 (blob total 93)
+[  737.3s #213] block solution data@834(v1,seg 0), votes []
+[  737.3s #213] hits: segments [0=93], blob 93
+[  741.9s #216] tickets counted: 1 (blob total 94)
+[  741.9s #216] block solution data@938(v1,seg 0), votes []
+[  741.9s #216] hits: segments [0=94], blob 94
+[  742.9s #217] tickets counted: 1 (blob total 95)
+[  742.9s #217] block solution data@807(v1,seg 0), votes []
+[  742.9s #217] hits: segments [0=95], blob 95
+[  744.9s #218] tickets counted: 1 (blob total 96)
+[  744.9s #218] block solution data@655(v1,seg 0), votes []
+[  744.9s #218] hits: segments [0=96], blob 96
+[  755.5s #223] tickets counted: 1 (blob total 97)
+[  755.5s #223] block solution data@653(v1,seg 0), votes []
+[  755.5s #223] hits: segments [0=97], blob 97
+[  757.0s #224] tickets counted: 1 (blob total 98)
+[  757.0s #224] block solution data@921(v1,seg 0), votes []
+[  757.0s #224] hits: segments [0=98], blob 98
+[  757.5s #225] tickets counted: 1 (blob total 99)
+[  757.5s #225] block solution data@862(v1,seg 0), votes []
+[  757.5s #225] hits: segments [0=99], blob 99
+[  767.6s #227] tickets counted: 1 (blob total 100)
+[  767.6s #227] block solution data@852(v1,seg 0), votes []
+[  767.6s #227] hits: segments [0=100], blob 100
+[  770.1s #229] tickets counted: 1 (blob total 101)
+[  770.1s #229] block solution data@768(v1,seg 0), votes []
+[  770.1s #229] hits: segments [0=101], blob 101
+[  791.7s #237] tickets counted: 1 (blob total 102)
+[  791.7s #237] block solution data@916(v1,seg 0), votes []
+[  791.7s #237] hits: segments [0=102], blob 102
+[  800.3s #242] tickets counted: 1 (blob total 103)
+[  800.3s #242] block solution data@595(v1,seg 0), votes []
+[  800.3s #242] hits: segments [0=103], blob 103
+[  800.8s #243] tickets counted: 1 (blob total 104)
+[  800.8s #243] block solution data@566(v1,seg 0), votes []
+[  800.8s #243] hits: segments [0=104], blob 104
+[  803.8s #245] tickets counted: 1 (blob total 105)
+[  803.8s #245] block solution data@521(v1,seg 0), votes []
+[  803.8s #245] hits: segments [0=105], blob 105
+[  814.8s #246] tickets counted: 1 (blob total 106)
+[  814.8s #246] block solution data@749(v1,seg 0), votes []
+[  814.8s #246] hits: segments [0=106], blob 106
+[  816.9s #247] tickets counted: 1 (blob total 107)
+[  816.9s #247] block solution data@542(v1,seg 0), votes []
+[  816.9s #247] hits: segments [0=107], blob 107
+[  818.9s #249] tickets counted: 1 (blob total 108)
+[  818.9s #249] block solution data@688(v1,seg 0), votes []
+[  818.9s #249] hits: segments [0=108], blob 108
+[  819.4s #250] tickets counted: 1 (blob total 109)
+[  819.4s #250] block solution data@850(v1,seg 0), votes []
+[  819.4s #250] hits: segments [0=109], blob 109
+[  828.9s #255] tickets counted: 1 (blob total 110)
+[  828.9s #255] block solution data@951(v1,seg 0), votes []
+[  828.9s #255] hits: segments [0=110], blob 110
+[  830.4s #256] tickets counted: 1 (blob total 111)
+[  830.4s #256] block solution data@630(v1,seg 0), votes []
+[  830.4s #256] hits: segments [0=111], blob 111
+[  832.0s #258] tickets counted: 1 (blob total 112)
+[  832.0s #258] block solution data@658(v1,seg 0), votes []
+[  832.0s #258] hits: segments [0=112], blob 112
+[  833.5s #259] tickets counted: 1 (blob total 113)
+[  833.5s #259] block solution data@521(v1,seg 0), votes []
+[  833.5s #259] hits: segments [0=113], blob 113
+[  844.5s #263] tickets counted: 1 (blob total 114)
+[  844.5s #263] block solution data@624(v1,seg 0), votes []
+[  844.5s #263] hits: segments [0=114], blob 114
+[  847.1s #265] tickets counted: 1 (blob total 115)
+[  847.1s #265] block solution data@642(v1,seg 0), votes []
+[  847.1s #265] hits: segments [0=115], blob 115
+[  852.1s #266] tickets counted: 1 (blob total 116)
+[  852.1s #266] block solution data@826(v1,seg 0), votes []
+[  852.1s #266] hits: segments [0=116], blob 116
+[  859.6s #269] tickets counted: 1 (blob total 117)
+[  859.6s #269] block solution data@941(v1,seg 0), votes []
+[  859.6s #269] hits: segments [0=117], blob 117
+[  860.2s #270] tickets counted: 1 (blob total 118)
+[  860.2s #270] block solution data@992(v1,seg 0), votes []
+[  860.2s #270] hits: segments [0=118], blob 118
+[  862.2s #271] tickets counted: 1 (blob total 119)
+[  862.2s #271] block solution data@985(v1,seg 0), votes []
+[  862.2s #271] hits: segments [0=119], blob 119
+[  863.7s #272] tickets counted: 1 (blob total 120)
+[  863.7s #272] block solution data@869(v1,seg 0), votes []
+[  863.7s #272] hits: segments [0=120], blob 120
+[  866.2s #273] tickets counted: 1 (blob total 121)
+[  866.2s #273] block solution data@883(v1,seg 0), votes []
+[  866.2s #273] hits: segments [0=121], blob 121
+[  877.3s #277] tickets counted: 1 (blob total 122)
+[  877.3s #277] block solution data@770(v1,seg 0), votes []
+[  877.3s #277] hits: segments [0=122], blob 122
+[  881.8s #280] tickets counted: 1 (blob total 123)
+[  881.8s #280] block solution data@825(v1,seg 0), votes []
+[  881.8s #280] hits: segments [0=123], blob 123
+[  887.3s #281] tickets counted: 1 (blob total 124)
+[  887.3s #281] block solution data@824(v1,seg 0), votes []
+[  887.3s #281] hits: segments [0=124], blob 124
+[  890.4s #284] tickets counted: 1 (blob total 125)
+[  890.4s #284] block solution data@642(v1,seg 0), votes []
+[  890.4s #284] hits: segments [0=125], blob 125
+[  891.4s #286] tickets counted: 1 (blob total 126)
+[  891.4s #286] block solution data@780(v1,seg 0), votes []
+[  891.4s #286] hits: segments [0=126], blob 126
+[  898.4s #289] tickets counted: 1 (blob total 127)
+[  898.4s #289] block solution data@620(v1,seg 0), votes []
+[  898.4s #289] hits: segments [0=127], blob 127
+[  901.0s #290] tickets counted: 1 (blob total 128)
+[  901.0s #290] block solution data@956(v1,seg 0), votes []
+[  901.0s #290] hits: segments [0=128], blob 128
+[  907.0s #293] tickets counted: 1 (blob total 129)
+[  907.0s #293] block solution data@504(v1,seg 0), votes []
+[  907.0s #293] hits: segments [0=129], blob 129
+[  908.0s #294] tickets counted: 1 (blob total 130)
+[  908.0s #294] block solution data@974(v1,seg 0), votes []
+[  908.0s #294] hits: segments [0=130], blob 130
+[  909.5s #295] tickets counted: 1 (blob total 131)
+[  909.5s #295] block solution data@742(v1,seg 0), votes []
+[  909.5s #295] hits: segments [0=131], blob 131
+[  910.5s #296] tickets counted: 1 (blob total 132)
+[  910.5s #296] block solution data@917(v1,seg 0), votes []
+[  910.5s #296] hits: segments [0=132], blob 132
+[  911.5s #297] tickets counted: 1 (blob total 133)
+[  911.5s #297] block solution data@579(v1,seg 0), votes []
+[  911.5s #297] hits: segments [0=133], blob 133
+[  918.6s #300] tickets counted: 1 (blob total 134)
+[  918.6s #300] block solution data@868(v1,seg 0), votes []
+[  918.6s #300] hits: segments [0=134], blob 134
+[  927.7s #305] tickets counted: 1 (blob total 135)
+[  927.7s #305] block solution data@579(v1,seg 0), votes []
+[  927.7s #305] hits: segments [0=135], blob 135
+[  929.7s #306] tickets counted: 1 (blob total 136)
+[  929.7s #306] block solution data@816(v1,seg 0), votes []
+[  929.7s #306] hits: segments [0=136], blob 136
+[  934.2s #307] tickets counted: 1 (blob total 137)
+[  934.2s #307] block solution data@832(v1,seg 0), votes []
+[  934.2s #307] hits: segments [0=137], blob 137
+[  935.2s #308] tickets counted: 1 (blob total 138)
+[  935.2s #308] block solution data@722(v1,seg 0), votes []
+[  935.2s #308] hits: segments [0=138], blob 138
+[  936.2s #310] tickets counted: 1 (blob total 139)
+[  936.2s #310] block solution data@948(v1,seg 0), votes []
+[  936.2s #310] hits: segments [0=139], blob 139
+[  943.8s #312] tickets counted: 1 (blob total 140)
+[  943.8s #312] block solution data@885(v1,seg 0), votes []
+[  943.8s #312] hits: segments [0=140], blob 140
+[  951.9s #313] tickets counted: 1 (blob total 141)
+[  951.9s #313] block solution data@610(v1,seg 0), votes []
+[  951.9s #313] hits: segments [0=141], blob 141
+[  956.9s #316] tickets counted: 1 (blob total 142)
+[  956.9s #316] block solution data@903(v1,seg 0), votes []
+[  956.9s #316] hits: segments [0=142], blob 142
+[  958.4s #317] tickets counted: 1 (blob total 143)
+[  958.4s #317] block solution data@686(v1,seg 0), votes []
+[  958.4s #317] hits: segments [0=143], blob 143
+[  973.5s #322] tickets counted: 1 (blob total 144)
+[  973.5s #322] block solution data@972(v1,seg 0), votes []
+[  973.5s #322] hits: segments [0=144], blob 144
+[  977.0s #323] tickets counted: 1 (blob total 145)
+[  977.0s #323] block solution data@958(v1,seg 0), votes []
+[  977.0s #323] hits: segments [0=145], blob 145
+[  979.5s #324] tickets counted: 1 (blob total 146)
+[  979.5s #324] block solution data@872(v1,seg 0), votes []
+[  979.5s #324] hits: segments [0=146], blob 146
+[  980.6s #325] tickets counted: 1 (blob total 147)
+[  980.6s #325] block solution data@515(v1,seg 0), votes []
+[  980.6s #325] hits: segments [0=147], blob 147
+[  986.6s #328] tickets counted: 1 (blob total 148)
+[  986.6s #328] block solution data@705(v1,seg 0), votes []
+[  986.6s #328] hits: segments [0=148], blob 148
+[  990.1s #331] tickets counted: 1 (blob total 149)
+[  990.1s #331] block solution data@681(v1,seg 0), votes []
+[  990.1s #331] hits: segments [0=149], blob 149
+[  992.7s #332] tickets counted: 1 (blob total 150)
+[  992.7s #332] block solution data@998(v1,seg 0), votes []
+[  992.7s #332] hits: segments [0=150], blob 150
+[  997.2s #334] tickets counted: 1 (blob total 151)
+[  997.2s #334] block solution data@832(v1,seg 0), votes []
+[  997.2s #334] hits: segments [0=151], blob 151
+[ 1001.2s #338] tickets counted: 1 (blob total 152)
+[ 1001.2s #338] block solution data@649(v1,seg 0), votes []
+[ 1001.2s #338] hits: segments [0=152], blob 152
+[ 1006.3s #339] tickets counted: 1 (blob total 153)
+[ 1006.3s #339] block solution data@663(v1,seg 0), votes []
+[ 1006.3s #339] hits: segments [0=153], blob 153
+[ 1009.3s #341] tickets counted: 1 (blob total 154)
+[ 1009.3s #341] block solution data@751(v1,seg 0), votes []
+[ 1009.3s #341] hits: segments [0=154], blob 154
+[ 1012.8s #342] tickets counted: 1 (blob total 155)
+[ 1012.8s #342] block solution data@965(v1,seg 0), votes []
+[ 1012.8s #342] hits: segments [0=155], blob 155
+[ 1023.4s #344] tickets counted: 1 (blob total 156)
+[ 1023.4s #344] block solution data@870(v1,seg 0), votes []
+[ 1023.4s #344] hits: segments [0=156], blob 156
+[ 1025.4s #345] tickets counted: 1 (blob total 157)
+[ 1025.4s #345] block solution data@900(v1,seg 0), votes []
+[ 1025.4s #345] hits: segments [0=157], blob 157
+[ 1025.9s #346] tickets counted: 1 (blob total 158)
+[ 1025.9s #346] block solution data@819(v1,seg 0), votes []
+[ 1025.9s #346] hits: segments [0=158], blob 158
+[ 1029.4s #347] tickets counted: 1 (blob total 159)
+[ 1029.4s #347] block solution data@669(v1,seg 0), votes []
+[ 1029.4s #347] hits: segments [0=159], blob 159
+[ 1030.5s #348] tickets counted: 1 (blob total 160)
+[ 1030.5s #348] block solution data@698(v1,seg 0), votes []
+[ 1030.5s #348] hits: segments [0=160], blob 160
+[ 1037.5s #351] tickets counted: 1 (blob total 161)
+[ 1037.5s #351] block solution data@691(v1,seg 0), votes []
+[ 1037.5s #351] hits: segments [0=161], blob 161
+[ 1040.5s #352] tickets counted: 1 (blob total 162)
+[ 1040.5s #352] block solution data@623(v1,seg 0), votes []
+[ 1040.5s #352] hits: segments [0=162], blob 162
+[ 1052.1s #356] tickets counted: 1 (blob total 163)
+[ 1052.1s #356] block solution data@892(v1,seg 0), votes []
+[ 1052.1s #356] hits: segments [0=163], blob 163
+[ 1052.6s #357] tickets counted: 1 (blob total 164)
+[ 1052.6s #357] block solution data@903(v1,seg 0), votes []
+[ 1052.6s #357] hits: segments [0=164], blob 164
+[ 1053.6s #358] tickets counted: 1 (blob total 165)
+[ 1053.6s #358] block solution data@883(v1,seg 0), votes []
+[ 1053.6s #358] hits: segments [0=165], blob 165
+blob not Recoverable within the timeout (Plotted: true); releasing it anyway
+release_blob in #359
+[ 1057.3s #359] ** all data segments [0] SoftExpired
+[ 1057.3s #359] ** blob released (predicate fired)
+[ 1057.3s #359] data segment 0 -> SoftExpired
+hard-expiry queue (segment, eligible at): [(0, 369)]; processed at era boundaries, at most max(1, 10% of counting segments) per era
+[ 1060.3s #360] block solution data@839(v1,seg 0), votes []
+[ 1060.3s #360] hits: segments [0=0], blob 0
+[ 1061.8s #361] block solution data@806(v1,seg 0), votes []
+[ 1061.8s #361] hits: segments [], blob 0
+[ 1064.3s #362] block solution data@770(v1,seg 0), votes []
+[ 1064.3s #362] hits: segments [], blob 0
+[ 1064.8s #363] block solution data@750(v1,seg 0), votes []
+[ 1064.8s #363] hits: segments [], blob 0
+[ 1068.4s #364] block solution data@741(v1,seg 0), votes []
+[ 1068.4s #364] hits: segments [], blob 0
+[ 1075.4s #365] block solution data@601(v1,seg 0), votes []
+[ 1075.4s #365] hits: segments [], blob 0
+[ 1084.5s #370] block solution data@760(v1,seg 0), votes []
+[ 1084.5s #370] hits: segments [], blob 0
+[ 1085.5s #371] block solution data@710(v1,seg 0), votes []
+[ 1085.5s #371] hits: segments [], blob 0
+[ 1086.0s #372] block solution data@935(v1,seg 0), votes []
+[ 1086.0s #372] hits: segments [], blob 0
+[ 1095.0s #375] block solution data@767(v1,seg 0), votes []
+[ 1095.0s #375] hits: segments [], blob 0
+[ 1100.6s #377] block solution data@686(v1,seg 0), votes []
+[ 1100.6s #377] hits: segments [], blob 0
+[ 1104.1s #379] block solution data@605(v1,seg 0), votes []
+[ 1104.1s #379] hits: segments [], blob 0
+[ 1105.6s #380] ** all data segments [0] HardExpired
+[ 1105.6s #380] data segment 0 -> HardExpired
+[ 1105.6s #380] block solution data@595(v1,seg 0), votes []
+[ 1105.6s #380] hits: segments [], blob 0
+advance_live_set_version: version 2 at #381
+[ 1107.3s #381] ** live-set version 2 created: len 0, lists tracked [] (none of the tracked segments)
+[ 1152.7s #390] ** live-set version Some(2) active from the next block
+
+Timeline (blob 0x382846613a14d18d31111e0948ba37c6145e70c661ea4678c204dfea956d3d2e, data segments [0]):
+  #4           0.0s  lifecycle start
+  #5         100.8s  blob opened
+  #7         100.8s  all data segments [0] registered Pending
+  #7         100.8s  blob closed: data segments [DataSegmentIndex(0)]
+  #8         102.5s  all data segments [0] Live
+  #9         103.1s  live-set version 1 created: len 1, lists tracked [0]
+  #18        162.0s  live-set version Some(1) active from the next block
+  #29        266.6s  first ticket counted
+  #29        266.6s  every data segment hit at least once
+  #82        446.1s  all data segments [0] Plotted
+  #82        446.1s  blob Plotted with 21 tickets
+  #359      1057.3s  all data segments [0] SoftExpired
+  #359      1057.3s  blob released (predicate fired)
+  #380      1105.6s  all data segments [0] HardExpired
+  #381      1107.3s  live-set version 2 created: len 0, lists tracked [] (none of the tracked segments)
+  #390      1152.7s  live-set version Some(2) active from the next block
+Solutions seen: blocks 208 history / 178 data; votes 0 history / 0 data; final segment hits [(0, 0)]
+LIFECYCLE_EXIT=0

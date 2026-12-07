@@ -1,0 +1,1 @@
+2026-12-06T05:26:12.768275Z  WARN Consensus: sc_consensus_subspace::slot_worker: Invalid solution received slot=2550 error=Data segment status HardExpired does not count for solutions

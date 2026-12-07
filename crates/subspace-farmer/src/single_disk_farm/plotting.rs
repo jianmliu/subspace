@@ -22,11 +22,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use subspace_core_primitives::PublicKey;
 use subspace_core_primitives::hashes::Blake3Hash;
-use subspace_core_primitives::pieces::PieceOffset;
 use subspace_core_primitives::sectors::{SectorId, SectorIndex};
 use subspace_core_primitives::segments::{HistorySize, SegmentHeader, SegmentIndex};
+use subspace_farmer_components::FarmerProtocolInfo;
 use subspace_farmer_components::file_ext::FileExt;
-use subspace_farmer_components::plotting::PlottedSector;
+use subspace_farmer_components::plotting::{PlottedSector, history_piece_indices};
 use subspace_farmer_components::sector::SectorMetadataChecksummed;
 use thiserror::Error;
 use tokio::sync::watch;
@@ -94,6 +94,8 @@ pub(super) struct SectorPlottingOptions<'a, NC> {
     pub(super) global_mutex: &'a AsyncMutex<()>,
     pub(super) plotter: Arc<dyn Plotter>,
     pub(super) metrics: Option<Arc<SingleDiskFarmMetrics>>,
+    /// PoC-2: `H`, only offsets below it hold history pieces
+    pub(super) history_slots: u16,
 }
 
 pub(super) struct PlottingOptions<'a, NC> {
@@ -307,6 +309,7 @@ where
         global_mutex,
         plotter,
         metrics,
+        history_slots,
     } = sector_plotting_options;
 
     let SectorToPlot {
@@ -483,22 +486,16 @@ where
                 sector_id: plotted_sector.sector_id,
                 sector_index: plotted_sector.sector_index,
                 sector_metadata: old_sector_metadata,
-                piece_indexes: {
-                    let mut piece_indexes = Vec::with_capacity(usize::from(*pieces_in_sector));
-                    (PieceOffset::ZERO..)
-                        .take(usize::from(*pieces_in_sector))
-                        .map(|piece_offset| {
-                            plotted_sector.sector_id.derive_piece_index(
-                                piece_offset,
-                                old_history_size,
-                                farmer_app_info.protocol_info.max_pieces_in_sector,
-                                farmer_app_info.protocol_info.recent_segments,
-                                farmer_app_info.protocol_info.recent_history_fraction,
-                            )
-                        })
-                        .collect_into(&mut piece_indexes);
-                    piece_indexes
-                },
+                // PoC-2: history slots only, as `PlottedSector::piece_indexes` of the new sector
+                piece_indexes: history_piece_indices(
+                    &plotted_sector.sector_id,
+                    &FarmerProtocolInfo {
+                        history_size: old_history_size,
+                        ..farmer_app_info.protocol_info
+                    },
+                    *pieces_in_sector,
+                    *history_slots,
+                ),
             }
         });
 

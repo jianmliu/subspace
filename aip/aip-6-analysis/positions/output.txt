@@ -1,0 +1,8 @@
+per segment: mean 176.9, sd 8.8, p50 177, p99 199, p99.9 208, max 226
+P(one segment covered within E_P = 200 tickets) = 0.9931
+blob of    1 segments: P(covered within E_P) = 0.99; tickets per segment needed: p50 177, p99 199 (200000 trials)
+blob of    8 segments: P(covered within E_P) = 0.95; tickets per segment needed: p50 189, p99 207 (25000 trials)
+blob of   64 segments: P(covered within E_P) = 0.64; tickets per segment needed: p50 199, p99 214 (3125 trials)
+blob of 4096 segments: P(covered within E_P) = 0.00; tickets per segment needed: p50 213, p99 224 (200 trials)
+T_blk 16: 576 segments a day, 0.068 TiB a day of source data
+T_blk 32: 1152 segments a day, 0.136 TiB a day of source data

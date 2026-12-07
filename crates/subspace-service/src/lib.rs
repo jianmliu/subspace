@@ -1237,7 +1237,7 @@ where
                 block_proposal_slot_portion,
                 max_block_proposal_slot_portion: None,
                 telemetry: telemetry.as_ref().map(|x| x.handle()),
-                offchain_tx_pool_factory,
+                offchain_tx_pool_factory: offchain_tx_pool_factory.clone(),
                 pot_verifier,
             });
 
@@ -1306,6 +1306,7 @@ where
             let archived_segment_notification_stream = archived_segment_notification_stream.clone();
             let transaction_pool = transaction_pool.clone();
             let backend = backend.clone();
+            let offchain_tx_pool_factory = offchain_tx_pool_factory.clone();
 
             #[allow(clippy::result_large_err)]
             Box::new(move |subscription_executor| {
@@ -1324,6 +1325,7 @@ where
                     kzg: subspace_link.kzg().clone(),
                     erasure_coding: subspace_link.erasure_coding().clone(),
                     backend: backend.clone(),
+                    offchain_tx_pool_factory: offchain_tx_pool_factory.clone(),
                 };
 
                 rpc::create_full(deps).map_err(Into::into)
