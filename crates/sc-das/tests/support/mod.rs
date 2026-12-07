@@ -5,7 +5,7 @@
 use futures::future::join_all;
 use sc_das::testing::{start_node, zero_segment};
 use sc_das::writer::{load_segment, push_segment};
-use sc_das::{DasConfig, DasNode, EraParams, PendingFeed, ReconstructPolicy};
+use sc_das::{DasConfig, DasNode, DiscoveryPolicy, EraParams, PendingFeed, ReconstructPolicy};
 
 use std::sync::{Arc, OnceLock};
 use tokio::sync::Semaphore;
@@ -71,6 +71,14 @@ pub fn config() -> DasConfig {
         // The availability loop (only `trigger.rs` starts it): short waits for a quick test.
         resample_backoff: Duration::from_secs(3),
         resample_backoff_max: Duration::from_secs(10),
+        // A reconstructor announces itself once per interval, and an announcement that timed
+        // out (10 s per registry node, under load on a Windows CI runner) is not retried before
+        // the next: re-announce every 15 s, so that one lost announcement does not keep nodes
+        // from finding it for a minute (`discovery.rs`).
+        discovery: DiscoveryPolicy {
+            announce_interval: Duration::from_secs(15),
+            ..DiscoveryPolicy::default()
+        },
         reconstruct: ReconstructPolicy {
             collect_window: Duration::from_secs(10),
             backoff: Duration::from_secs(5),

@@ -34,14 +34,16 @@ async fn discovery_and_confirmed_evidence() {
         .collect();
     let drivers: Vec<_> = everyone.iter().map(|n| n.start_driver()).collect();
 
-    // Discovery: every node knows the reconstructor and an address for it.
-    let deadline = Instant::now() + Duration::from_secs(60);
+    // Discovery: every node knows the reconstructor and an address for it. (180 s: a debug
+    // build on a loaded Windows CI runner did not get there in 60 s.)
+    let deadline = Instant::now() + Duration::from_secs(180);
     while !net.nodes.iter().all(|n| {
         n.reconstructors_for(d).contains(&recon) && !n.custody.addresses(&recon).is_empty()
     }) {
         assert!(
             Instant::now() < deadline,
-            "nodes did not find the reconstructor"
+            "nodes did not find the reconstructor: {}",
+            discovery_state(&net, d)
         );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
@@ -121,4 +123,35 @@ async fn discovery_and_confirmed_evidence() {
     for dr in drivers {
         dr.abort();
     }
+}
+
+/// What each node knows of the reconstructor, and the reconstructor's registry traffic, for the
+/// failure message.
+fn discovery_state(net: &Net, d: DataIndex) -> String {
+    let recon = net.reconstructor.id();
+    let nodes: Vec<String> = net
+        .nodes
+        .iter()
+        .map(|n| {
+            let found = n.discovered(0);
+            format!(
+                "(knows {}, addresses {}, queries {}, last answer {:?})",
+                n.reconstructors_for(d).contains(&recon),
+                n.custody.addresses(&recon).len(),
+                found.queries,
+                found.peers.len()
+            )
+        })
+        .collect();
+    let m = net.reconstructor.metrics.snapshot();
+    let announces: u64 = net
+        .nodes
+        .iter()
+        .map(|n| n.metrics.snapshot().registry_announces)
+        .sum();
+    format!(
+        "nodes {nodes:?}; reconstructor: discovery requests {}, lookups {}; announcements \
+         received by registry nodes {announces}",
+        m.discovery_requests, m.discovery_lookups
+    )
 }
