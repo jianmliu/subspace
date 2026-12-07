@@ -688,7 +688,7 @@ impl DasNode {
             let das = Arc::clone(&self);
             tokio::spawn(async move {
                 let key = (data_index, RowIndex(r));
-                if das.fetch_row(peer, key).await {
+                if das.fetch_offered_row(peer, key).await {
                     das.replicate(key, peer).await;
                 }
                 das.in_flight.lock().remove(&key);
@@ -697,16 +697,16 @@ impl DasNode {
         Some(DasRowOfferResponse { accepted })
     }
 
-    /// Fetch a row from a peer, check it, and store it. Returns whether it was stored.
-    pub(crate) async fn fetch_row(&self, from: PeerId, key: RowKey) -> bool {
+    /// Fetch a row from a peer, check it, and store it.
+    pub(crate) async fn fetch_row(&self, from: PeerId, key: RowKey) -> FetchOutcome {
         let Some(segment) = self.feed.get(key.0) else {
-            return false;
+            return FetchOutcome::Unavailable;
         };
         let manifest = match self.manifests.get(&segment).await {
             Ok((m, _)) => m,
             Err(error) => {
                 warn!(?error, data_index = %key.0, "manifest check failed");
-                return false;
+                return FetchOutcome::Unavailable;
             }
         };
         self.metrics.row_fetches.fetch_add(1, Ordering::Relaxed);
@@ -728,14 +728,14 @@ impl DasNode {
                 self.metrics
                     .row_fetches_failed
                     .fetch_add(1, Ordering::Relaxed);
-                return false;
+                return FetchOutcome::NetworkError;
             }
             Err(_) => {
                 debug!(%from, "row fetch timed out");
                 self.metrics
                     .row_fetches_failed
                     .fetch_add(1, Ordering::Relaxed);
-                return false;
+                return FetchOutcome::NetworkError;
             }
         };
         self.metrics
@@ -745,7 +745,7 @@ impl DasNode {
             self.metrics
                 .row_fetches_failed
                 .fetch_add(1, Ordering::Relaxed);
-            return false;
+            return FetchOutcome::Unavailable;
         };
         let stored = StoredRow {
             record: Arc::new(record),
@@ -757,14 +757,34 @@ impl DasNode {
                 self.store.put_extended(key, ext);
                 self.store.insert(key, stored);
                 self.metrics.rows_stored.fetch_add(1, Ordering::Relaxed);
-                true
+                FetchOutcome::Stored
             }
             Err(error) => {
                 warn!(?error, data_index = %key.0, row = key.1.0, "row rejected");
                 self.metrics.rows_rejected.fetch_add(1, Ordering::Relaxed);
-                false
+                FetchOutcome::Rejected
             }
         }
+    }
+
+    /// Fetch a row this node accepted from the peer that offered it (push or replication),
+    /// trying again with back-off after a request that failed on the network: an offerer
+    /// serving the row to several custodians at once drops requests beyond its queue (the
+    /// networking crate's request handler queues 50), and this node declines other offers of
+    /// the row while it holds it in flight, so giving up after one failed request would leave
+    /// the row short of a custodian. Returns whether the row was stored.
+    async fn fetch_offered_row(&self, from: PeerId, key: RowKey) -> bool {
+        for attempt in 0..OFFER_ATTEMPTS {
+            if attempt > 0 {
+                tokio::time::sleep(retry_backoff(attempt)).await;
+            }
+            match self.fetch_row(from, key).await {
+                FetchOutcome::Stored => return true,
+                FetchOutcome::NetworkError => {}
+                FetchOutcome::Unavailable | FetchOutcome::Rejected => return false,
+            }
+        }
+        false
     }
 
     /// A custodian's check of a row (AIP-7 Section 5): the record extended by FFT, the proof
@@ -873,8 +893,13 @@ impl DasNode {
     }
 
     /// Pull rows of a pending segment from their custodians (previous era first during the
-    /// overlap), then reconstructors, `parallel` rows at a time, until `deadline` (each row is
-    /// tried at least once); see [`DasNode::ensure_custody`].
+    /// overlap), then reconstructors, `parallel` rows at a time, until `deadline`; see
+    /// [`DasNode::ensure_custody`]. Rows are tried in passes: a pass tries each row still missing
+    /// once at each of its sources, and the rows it did not get wait for the next pass (back-off
+    /// between passes, the custodians looked up again before the second). A row that no source
+    /// serves (as a row the writer withheld) thus holds one of the `parallel` slots for one
+    /// pass, not until `deadline`. No pass starts after `deadline`, and lookups and fetches in
+    /// progress at `deadline` are cut off.
     pub async fn pull_rows(
         self: &Arc<Self>,
         data_index: DataIndex,
@@ -891,98 +916,124 @@ impl DasNode {
             report.failed = missing.len();
             return report;
         }
-        let outcomes: Vec<PullOutcome> = futures::stream::iter(missing)
-            .map(|row| {
-                let das = Arc::clone(self);
-                async move { das.pull_row((data_index, row), deadline, start).await }
-            })
-            .buffer_unordered(parallel.max(1))
-            .collect()
-            .await;
-        for outcome in outcomes {
-            match outcome {
-                PullOutcome::Pulled { previous_era, at } => {
-                    report.pulled += 1;
-                    report.from_previous_era += usize::from(previous_era);
-                    report.row_times.push(at);
+        let mut left = missing;
+        let mut round = 0u32;
+        while !left.is_empty() && Instant::now() < deadline {
+            if round > 0 {
+                let backoff = Duration::from_secs(1) * 2u32.pow((round - 1).min(4));
+                tokio::time::sleep(backoff.min(deadline.saturating_duration_since(Instant::now())))
+                    .await;
+                if Instant::now() >= deadline {
+                    break;
                 }
-                PullOutcome::Arrived => report.arrived += 1,
-                PullOutcome::Failed => report.failed += 1,
             }
+            let outcomes: Vec<(RowIndex, PullOutcome)> = futures::stream::iter(left)
+                .map(|row| {
+                    let das = Arc::clone(self);
+                    async move {
+                        let outcome = das
+                            .pull_row((data_index, row), round, deadline, start)
+                            .await;
+                        (row, outcome)
+                    }
+                })
+                .buffer_unordered(parallel.max(1))
+                .collect()
+                .await;
+            left = Vec::new();
+            for (row, outcome) in outcomes {
+                match outcome {
+                    PullOutcome::Pulled { previous_era, at } => {
+                        report.pulled += 1;
+                        report.from_previous_era += usize::from(previous_era);
+                        report.row_times.push(at);
+                    }
+                    PullOutcome::Arrived => report.arrived += 1,
+                    PullOutcome::Failed => left.push(row),
+                }
+            }
+            round += 1;
         }
+        report.failed = left.len();
         report.elapsed = start.elapsed();
         report
     }
 
-    async fn pull_row(&self, key: RowKey, deadline: Instant, start: Instant) -> PullOutcome {
-        let me = self.id();
-        let mut round = 0u32;
+    /// One pass of [`DasNode::pull_rows`] for one row: wait while it is being fetched after an
+    /// offer, else ask its sources in turn, until one serves it or `deadline`.
+    async fn pull_row(
+        &self,
+        key: RowKey,
+        round: u32,
+        deadline: Instant,
+        start: Instant,
+    ) -> PullOutcome {
+        // A row being fetched after an offer: wait for it.
         loop {
             if self.store.contains(&key) {
                 return PullOutcome::Arrived;
             }
-            if round > 0 && Instant::now() >= deadline {
+            if Instant::now() >= deadline {
                 return PullOutcome::Failed;
             }
-            // A row being fetched after an offer: wait for it.
-            if !self.in_flight.lock().insert(key) {
-                if Instant::now() >= deadline {
-                    return PullOutcome::Failed;
-                }
-                tokio::time::sleep(
-                    Duration::from_millis(200)
-                        .min(deadline.saturating_duration_since(Instant::now())),
-                )
-                .await;
-                continue;
+            if self.in_flight.lock().insert(key) {
+                break;
             }
-            if round == 1 {
-                // Look the custodians up again once (lookups can miss custodians).
-                self.custody.forget(&self.custody.key(key.0, key.1));
-                if let Some(previous) = self.custody.previous_key(key.0, key.1) {
-                    self.custody.forget(&previous);
-                }
-            }
-            let previous: Vec<PeerId> = self
-                .custody
-                .previous_custodians(key.0, key.1)
-                .await
-                .map(|p| p.iter().copied().filter(|&p| p != me).collect())
-                .unwrap_or_default();
-            let current = self
-                .custody
-                .custodians(self.custody.key(key.0, key.1))
-                .await;
-            let mut candidates: Vec<(PeerId, bool)> = previous.iter().map(|&p| (p, true)).collect();
-            for &p in current.iter().chain(self.reconstructors_for(key.0).iter()) {
-                if p != me && !candidates.iter().any(|(c, _)| *c == p) {
-                    candidates.push((p, false));
-                }
-            }
-            for (peer, from_previous) in candidates {
-                if round > 0 && Instant::now() >= deadline {
-                    break;
-                }
-                if self.fetch_row(peer, key).await {
-                    self.in_flight.lock().remove(&key);
-                    self.metrics.custody_pulled.fetch_add(1, Ordering::Relaxed);
-                    if from_previous {
-                        self.metrics
-                            .custody_pulled_prev_era
-                            .fetch_add(1, Ordering::Relaxed);
-                    }
-                    return PullOutcome::Pulled {
-                        previous_era: from_previous,
-                        at: start.elapsed(),
-                    };
-                }
-            }
-            self.in_flight.lock().remove(&key);
-            let backoff = Duration::from_secs(1) * 2u32.pow(round.min(4));
-            tokio::time::sleep(backoff.min(deadline.saturating_duration_since(Instant::now())))
-                .await;
-            round += 1;
+            tokio::time::sleep(
+                Duration::from_millis(200).min(deadline.saturating_duration_since(Instant::now())),
+            )
+            .await;
         }
+        let outcome = tokio::time::timeout(
+            deadline.saturating_duration_since(Instant::now()),
+            self.pull_row_from_sources(key, round, start),
+        )
+        .await
+        .unwrap_or(PullOutcome::Failed);
+        self.in_flight.lock().remove(&key);
+        outcome
+    }
+
+    async fn pull_row_from_sources(&self, key: RowKey, round: u32, start: Instant) -> PullOutcome {
+        let me = self.id();
+        if round == 1 {
+            // Look the custodians up again once (lookups can miss custodians).
+            self.custody.forget(&self.custody.key(key.0, key.1));
+            if let Some(previous) = self.custody.previous_key(key.0, key.1) {
+                self.custody.forget(&previous);
+            }
+        }
+        let previous: Vec<PeerId> = self
+            .custody
+            .previous_custodians(key.0, key.1)
+            .await
+            .map(|p| p.iter().copied().filter(|&p| p != me).collect())
+            .unwrap_or_default();
+        let current = self
+            .custody
+            .custodians(self.custody.key(key.0, key.1))
+            .await;
+        let mut candidates: Vec<(PeerId, bool)> = previous.iter().map(|&p| (p, true)).collect();
+        for &p in current.iter().chain(self.reconstructors_for(key.0).iter()) {
+            if p != me && !candidates.iter().any(|(c, _)| *c == p) {
+                candidates.push((p, false));
+            }
+        }
+        for (peer, from_previous) in candidates {
+            if self.fetch_row(peer, key).await == FetchOutcome::Stored {
+                self.metrics.custody_pulled.fetch_add(1, Ordering::Relaxed);
+                if from_previous {
+                    self.metrics
+                        .custody_pulled_prev_era
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                return PullOutcome::Pulled {
+                    previous_era: from_previous,
+                    at: start.elapsed(),
+                };
+            }
+        }
+        PullOutcome::Failed
     }
 
     /// After the handover overlap: drop the rows this node no longer custodies (a
@@ -1017,9 +1068,42 @@ impl DasNode {
             if peer == me || peer == source {
                 continue;
             }
-            self.offer_rows(peer, key.0, vec![key.1.0]).await;
+            // An offer that got no answer (dropped by a busy peer, or timed out) is sent again;
+            // a declined offer is not.
+            for attempt in 0..OFFER_ATTEMPTS {
+                if attempt > 0 {
+                    tokio::time::sleep(retry_backoff(attempt)).await;
+                }
+                if self.offer_rows(peer, key.0, vec![key.1.0]).await.is_some() {
+                    break;
+                }
+            }
         }
     }
+}
+
+/// Attempts of a custodian's fetch of a row it accepted, and of a replication offer.
+const OFFER_ATTEMPTS: u32 = 4;
+
+/// The wait before retry `attempt` (from 1) of an offer or an offered row's fetch: 1 s, 2 s,
+/// 4 s, ±20% so that custodians retrying at one busy peer spread out.
+fn retry_backoff(attempt: u32) -> Duration {
+    use rand::RngExt;
+    let base = Duration::from_secs(1) * 2u32.pow((attempt - 1).min(4));
+    base.mul_f64(rand::rng().random_range(0.8..1.2))
+}
+
+/// How fetching a row from a peer ended ([`DasNode::fetch_row`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FetchOutcome {
+    /// Checked and stored
+    Stored,
+    /// The peer does not have the row, or the segment is not pending or its manifest is bad
+    Unavailable,
+    /// The request failed or timed out
+    NetworkError,
+    /// The row failed the custodian's check
+    Rejected,
 }
 
 enum PullOutcome {

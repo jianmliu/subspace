@@ -21,11 +21,7 @@ async fn reconstruction() {
     let d = DataIndex(1);
     let rows: Vec<u8> = (0..127).map(|i| (2 * i + 1) as u8).collect();
     push_and_leave(&net, d, &rows).await;
-    let collected = net
-        .reconstructor
-        .collect_segment(d, Instant::now() + Duration::from_secs(4))
-        .await;
-    assert_eq!(collected.pulled, 127, "{collected:?}");
+    assert_eq!(collect(&net, d, 127).await, 127);
     let report = net.reconstructor.reconstruct_segment(d, 2).await;
     assert_eq!(report.held, 127);
     assert!(!report.complete, "{report:?}");
@@ -43,11 +39,7 @@ async fn reconstruction() {
     let mut rows: Vec<u8> = (0..126).map(|i| (2 * i + 1) as u8).collect();
     rows.extend([0, 2, 4, 6]);
     push_and_leave(&net, d, &rows).await;
-    let collected = net
-        .reconstructor
-        .collect_segment(d, Instant::now() + Duration::from_secs(4))
-        .await;
-    assert_eq!(collected.pulled, 130, "{collected:?}");
+    assert_eq!(collect(&net, d, 130).await, 130);
     let report = net.reconstructor.reconstruct_segment(d, 2).await;
     assert!(report.complete, "{report:?}");
     assert_eq!(report.recovered, ROWS - 130);
@@ -69,4 +61,19 @@ async fn reconstruction() {
         n.set_reconstructors(Vec::new());
     }
     assert!(sample_all(&net, d).await.into_iter().all(|a| a));
+}
+
+/// The reconstructor collects rows of `d` in 4 s windows until it holds `expected` (at most
+/// 60 s, as a reconstructor collects in several passes); returns the rows it holds.
+async fn collect(net: &Net, d: DataIndex, expected: usize) -> usize {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        net.reconstructor
+            .collect_segment(d, Instant::now() + Duration::from_secs(4))
+            .await;
+        let held = net.reconstructor.store.rows_of(d).len();
+        if held >= expected || Instant::now() >= deadline {
+            return held;
+        }
+    }
 }

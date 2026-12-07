@@ -1,8 +1,12 @@
 use crate::constructor::temporary_bans::TemporaryBans;
+use futures::FutureExt;
+use futures::future::BoxFuture;
 use libp2p::core::Transport;
 use libp2p::core::multiaddr::{Multiaddr, Protocol};
 use libp2p::core::muxing::StreamMuxerBox;
-use libp2p::core::transport::{Boxed, DialOpts, ListenerId, TransportError, TransportEvent};
+use libp2p::core::transport::{
+    Boxed, DialOpts, ListenerId, PortUse, TransportError, TransportEvent,
+};
 use libp2p::dns::tokio::Transport as TokioTransport;
 use libp2p::tcp::Config as GenTcpConfig;
 use libp2p::tcp::tokio::Transport as TokioTcpTransport;
@@ -49,9 +53,18 @@ pub(super) fn build_transport(
     Ok(TokioTransport::system(tcp_upgraded)?.boxed())
 }
 
+/// Wraps the TCP transport: refuses non-global and temporarily banned addresses, and retries a
+/// dial that reused the listening port and failed with `AddrInUse` from a new port.
+///
+/// A dial that reuses the listening port binds to it, so a connection to a peer whose previous
+/// connection from the same port is still in `TIME_WAIT` has the same address 4-tuple. Linux then
+/// fails the connect with `AddrNotAvailable`, which `libp2p-tcp` retries from a new port; macOS
+/// and Windows fail it with `AddrInUse`, which `libp2p-tcp` returns as a dial failure. Idle
+/// connections close after 3 s, so a peer re-dialled within `TIME_WAIT` (30 s on macOS) could
+/// not be reached at all.
 #[derive(Debug, Clone)]
 struct CustomTransportWrapper<T> {
-    base_transport: T,
+    base_transport: Arc<Mutex<T>>,
     allow_non_global_addresses: bool,
     temporary_bans: Arc<Mutex<TemporaryBans>>,
 }
@@ -63,7 +76,7 @@ impl<T> CustomTransportWrapper<T> {
         temporary_bans: Arc<Mutex<TemporaryBans>>,
     ) -> Self {
         CustomTransportWrapper {
-            base_transport,
+            base_transport: Arc::new(Mutex::new(base_transport)),
             allow_non_global_addresses,
             temporary_bans,
         }
@@ -72,24 +85,25 @@ impl<T> CustomTransportWrapper<T> {
 
 impl<T> Transport for CustomTransportWrapper<T>
 where
-    T: Transport + Unpin,
-    T::Error: From<io::Error>,
+    T: Transport<Error = io::Error> + Unpin + Send + 'static,
+    T::Output: Send,
+    T::Dial: Send + 'static,
 {
     type Output = T::Output;
     type Error = T::Error;
     type ListenerUpgrade = T::ListenerUpgrade;
-    type Dial = T::Dial;
+    type Dial = BoxFuture<'static, Result<T::Output, T::Error>>;
 
     fn listen_on(
         &mut self,
         id: ListenerId,
         addr: Multiaddr,
     ) -> Result<(), TransportError<Self::Error>> {
-        self.base_transport.listen_on(id, addr)
+        self.base_transport.lock().listen_on(id, addr)
     }
 
     fn remove_listener(&mut self, id: ListenerId) -> bool {
-        self.base_transport.remove_listener(id)
+        self.base_transport.lock().remove_listener(id)
     }
 
     fn dial(
@@ -125,13 +139,42 @@ where
             }
         }
 
-        self.base_transport.dial(addr, opts)
+        let dial = self.base_transport.lock().dial(addr.clone(), opts)?;
+        if opts.port_use != PortUse::Reuse {
+            return Ok(dial.boxed());
+        }
+        let base_transport = Arc::clone(&self.base_transport);
+        Ok(async move {
+            match dial.await {
+                Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
+                    debug!(%addr, "Dial from the listening port failed with AddrInUse, dialing from a new port");
+                    let dial = base_transport
+                        .lock()
+                        .dial(
+                            addr,
+                            DialOpts {
+                                port_use: PortUse::New,
+                                ..opts
+                            },
+                        )
+                        .map_err(|error| match error {
+                            TransportError::Other(error) => error,
+                            TransportError::MultiaddrNotSupported(addr) => {
+                                io::Error::other(format!("multiaddr not supported: {addr}"))
+                            }
+                        })?;
+                    dial.await
+                }
+                result => result,
+            }
+        }
+        .boxed())
     }
 
     fn poll(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<TransportEvent<Self::ListenerUpgrade, Self::Error>> {
-        Pin::new(&mut self.base_transport).poll(cx)
+        Pin::new(&mut *self.base_transport.lock()).poll(cx)
     }
 }
