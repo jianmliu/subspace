@@ -852,6 +852,21 @@ sp_api::decl_runtime_apis! {
         /// AIP-8: segments from this index on get V1 headers with a hash root; the archiver reads
         /// it at each block it archives.
         fn segment_roots_from() -> Option<SegmentIndex>;
+
+        /// PoC-4: ids of the blobs this extrinsic marks Live (AIP-7 `mark_live`). In the PoC a
+        /// blob becomes Live through `Sudo::sudo(Subspace::set_blob_live { blob_id })`; an
+        /// unwrapped `Subspace::set_blob_live` (should it become an inherent) is matched too.
+        ///
+        /// Decided from the call alone: a call that fails at dispatch (e.g. unknown or not yet
+        /// closed blob) is still in the block body and is still returned.
+        /// Callers that need certainty check the blob's data segments' status after the block.
+        ///
+        /// New in `api_version(3)` without a bump, like the PoC-2 methods above.
+        fn extract_blob_live_marks(ext: &Block::Extrinsic) -> Vec<[u8; 32]>;
+
+        /// PoC-4: data segments of a blob, in segment order; empty until the blob is closed.
+        /// `None` if the blob is unknown.
+        fn blob_data_segments(blob_id: [u8; 32]) -> Option<Vec<DataSegmentIndex>>;
     }
 }
 

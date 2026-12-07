@@ -319,6 +319,8 @@ pub struct SubspaceConfiguration {
     pub timekeeper_cpu_cores: HashSet<usize>,
     /// Defines blockchain sync mode
     pub sync: ChainSyncMode,
+    /// AIP-7 fork choice (PoC-4 step 5); `None` keeps today's rules.
+    pub das_fork_choice: Option<crate::das_fork_choice::DasForkChoiceConfig>,
 }
 
 /// Syncing mode.

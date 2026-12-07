@@ -1328,6 +1328,22 @@ fn extract_segment_headers(ext: &UncheckedExtrinsic) -> Option<Vec<SegmentHeader
     }
 }
 
+/// PoC-4: blob ids marked Live by a call: `Sudo::sudo(Subspace::set_blob_live)` as submitted
+/// in the PoC, or an unwrapped `Subspace::set_blob_live`. Decided from the call alone, so a call
+/// that fails at dispatch is still reported.
+fn extract_blob_live_marks(
+    ext: &UncheckedExtrinsic,
+) -> Vec<pallet_subspace::data_segments::BlobId> {
+    let call = match &ext.function {
+        RuntimeCall::Sudo(pallet_sudo::Call::sudo { call }) => call.as_ref(),
+        call => call,
+    };
+    match call {
+        RuntimeCall::Subspace(pallet_subspace::Call::set_blob_live { blob_id }) => vec![*blob_id],
+        _ => Vec::new(),
+    }
+}
+
 fn is_xdm_mmr_proof_valid(ext: &ExtrinsicFor<Block>) -> Option<bool> {
     match &ext.function {
         RuntimeCall::Messenger(pallet_messenger::Call::relay_message { msg })
@@ -1707,6 +1723,17 @@ impl_runtime_apis! {
 
         fn segment_roots_from() -> Option<subspace_core_primitives::segments::SegmentIndex> {
             pallet_subspace::SegmentRootsFrom::<Runtime>::get()
+        }
+
+        // PoC-4: AIP-7 `mark_live` in a block body
+        fn extract_blob_live_marks(ext: &ExtrinsicFor<Block>) -> Vec<[u8; 32]> {
+            extract_blob_live_marks(ext)
+        }
+
+        fn blob_data_segments(
+            blob_id: [u8; 32],
+        ) -> Option<Vec<subspace_core_primitives::segments::DataSegmentIndex>> {
+            Subspace::blob_data_segments(blob_id)
         }
     }
 

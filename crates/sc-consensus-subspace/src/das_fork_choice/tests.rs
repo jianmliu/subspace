@@ -1,0 +1,491 @@
+//! Rules of AIP-7 Section 4 on an in-memory block tree where every block weighs 1, so weight equals
+//! height as in the fork-choice simulation (`aip/aip-7-analysis/fork_choice/sim4.py`).
+
+use super::*;
+use std::collections::HashSet;
+
+#[derive(Default)]
+struct Tree {
+    /// id -> (parent, number)
+    blocks: HashMap<u64, (Option<u64>, u64)>,
+    next: u64,
+}
+
+impl Tree {
+    fn new() -> Self {
+        let mut tree = Self::default();
+        tree.blocks.insert(0, (None, 0));
+        tree.next = 1;
+        tree
+    }
+
+    /// `n` blocks on top of `parent`; returns their ids.
+    fn extend(&mut self, parent: u64, n: u64) -> Vec<u64> {
+        let mut ids = Vec::new();
+        let mut parent = parent;
+        for _ in 0..n {
+            let id = self.next;
+            self.next += 1;
+            let number = self.blocks[&parent].1 + 1;
+            self.blocks.insert(id, (Some(parent), number));
+            ids.push(id);
+            parent = id;
+        }
+        ids
+    }
+
+    fn leaves(&self) -> Vec<u64> {
+        let parents: HashSet<u64> = self.blocks.values().filter_map(|(p, _)| *p).collect();
+        let mut leaves: Vec<u64> = self
+            .blocks
+            .keys()
+            .copied()
+            .filter(|id| !parents.contains(id))
+            .collect();
+        leaves.sort();
+        leaves
+    }
+}
+
+impl BlockTree for Tree {
+    type Hash = u64;
+
+    fn number(&self, hash: &u64) -> Option<u64> {
+        self.blocks.get(hash).map(|(_, n)| *n)
+    }
+
+    fn parent(&self, hash: &u64) -> Option<u64> {
+        self.blocks.get(hash).and_then(|(p, _)| *p)
+    }
+
+    fn weight(&self, hash: &u64) -> Option<u128> {
+        self.number(hash).map(u128::from)
+    }
+}
+
+#[derive(Default)]
+struct Available(HashSet<u64>);
+
+impl SegmentAvailability for Available {
+    fn is_available(&self, segment: u64) -> bool {
+        self.0.contains(&segment)
+    }
+}
+
+const GENESIS: (u64, u64) = (0, 0);
+
+fn secs(s: u64) -> Duration {
+    Duration::from_secs(s)
+}
+
+fn last(ids: &[u64]) -> u64 {
+    *ids.last().unwrap()
+}
+
+#[test]
+fn without_contested_blocks_archives_at_depth() {
+    let mut tree = Tree::new();
+    let chain = tree.extend(0, 150);
+    let mut rules = DasForkChoice::new(DasForkChoiceParams::default());
+    let limit = rules.archive_limit(
+        &tree,
+        secs(0),
+        last(&chain),
+        &tree.leaves(),
+        GENESIS,
+        tree.number(&last(&chain)).unwrap(),
+    );
+    assert_eq!(limit, 50);
+}
+
+#[test]
+fn pending_block_has_no_weight_and_is_readmitted() {
+    let mut tree = Tree::new();
+    let common = tree.extend(0, 10);
+    let a = tree.extend(last(&common), 3);
+    let c = tree.extend(last(&common), 1);
+    let mut available = Available::default();
+    let mut rules = DasForkChoice::new(DasForkChoiceParams::default());
+
+    assert!(!rules.note_contested(a[0], last(&common), 11, vec![7], &available));
+    assert!(rules.is_unaccepted(&a[0]));
+    assert!(!rules.is_acceptable(&tree, a[2]));
+    assert_eq!(rules.acceptable_tip(&tree, a[2]), Some(last(&common)));
+    // A's three blocks count for nothing: C's one block wins
+    assert_eq!(rules.best(&tree, &tree.leaves(), c[0]), Some(c[0]));
+    assert_eq!(rules.wanted_segments().collect::<Vec<_>>(), vec![7]);
+
+    available.0.insert(7);
+    assert_eq!(rules.refresh(&available), vec![a[0]]);
+    assert!(rules.is_acceptable(&tree, a[2]));
+    assert_eq!(rules.best(&tree, &tree.leaves(), c[0]), Some(a[2]));
+    assert!(rules.refresh(&available).is_empty());
+}
+
+#[test]
+fn best_prefers_current_best_on_a_tie() {
+    let mut tree = Tree::new();
+    let a = tree.extend(0, 5);
+    let b = tree.extend(0, 5);
+    let rules = DasForkChoice::<u64>::new(DasForkChoiceParams::default());
+    assert_eq!(rules.best(&tree, &tree.leaves(), last(&b)), Some(last(&b)));
+    assert_eq!(rules.best(&tree, &tree.leaves(), last(&a)), Some(last(&a)));
+}
+
+#[test]
+fn pending_block_holds_archiving_at_its_fork_point_until_t_retry() {
+    // A short archiving depth, so that `T_retry` binds
+    let params = DasForkChoiceParams {
+        confirmation_depth_k: 10,
+        t_retry: 60,
+        ..Default::default()
+    };
+    let mut tree = Tree::new();
+    let common = tree.extend(0, 10);
+    let a = tree.extend(last(&common), 1);
+    let c = tree.extend(last(&common), 50);
+    let mut rules = DasForkChoice::new(params);
+    rules.note_contested(a[0], last(&common), 11, vec![1], &Available::default());
+
+    // Best at 60 < 11 + 60: pending, so not past the fork point 10
+    let limit = rules.archive_limit(
+        &tree,
+        secs(0),
+        last(&c),
+        &tree.leaves(),
+        GENESIS,
+        tree.number(&last(&c)).unwrap(),
+    );
+    assert_eq!(limit, 10);
+
+    // Best at 71: invalid for fork choice, and C leads by far more than `m`; then the hold
+    let c = tree.extend(last(&c), 11);
+    let limit = rules.archive_limit(
+        &tree,
+        secs(100),
+        last(&c),
+        &tree.leaves(),
+        GENESIS,
+        tree.number(&last(&c)).unwrap(),
+    );
+    assert_eq!(limit, 10, "held for H");
+    let limit = rules.archive_limit(
+        &tree,
+        secs(148),
+        last(&c),
+        &tree.leaves(),
+        GENESIS,
+        tree.number(&last(&c)).unwrap(),
+    );
+    assert_eq!(limit, 61);
+}
+
+#[test]
+fn level_chains_at_depth_guard_both_sides_forever() {
+    let mut tree = Tree::new();
+    let common = tree.extend(0, 10);
+    let a = tree.extend(last(&common), 110);
+    let c = tree.extend(last(&common), 108);
+    let mut rules = DasForkChoice::new(DasForkChoiceParams::default());
+
+    // A at 120 and C at 118 are both at depth (>= 111) and within m = 6: both sides fire
+    let limit = rules.archive_limit(
+        &tree,
+        secs(0),
+        last(&a),
+        &tree.leaves(),
+        GENESIS,
+        tree.number(&last(&a)).unwrap(),
+    );
+    assert_eq!(limit, 10);
+    let guards: HashSet<Guard<u64>> = rules.guards().copied().collect();
+    assert_eq!(
+        guards,
+        HashSet::from([
+            Guard {
+                fork_point: last(&common),
+                side: a[0]
+            },
+            Guard {
+                fork_point: last(&common),
+                side: c[0]
+            },
+        ])
+    );
+
+    // A pulls far ahead; neither side may be archived past the fork point
+    let a = tree.extend(last(&a), 200);
+    let limit = rules.archive_limit(
+        &tree,
+        secs(1_000),
+        last(&a),
+        &tree.leaves(),
+        GENESIS,
+        tree.number(&last(&a)).unwrap(),
+    );
+    assert_eq!(limit, 10);
+    let c = tree.extend(last(&c), 400);
+    let limit = rules.archive_limit(
+        &tree,
+        secs(2_000),
+        last(&c),
+        &tree.leaves(),
+        GENESIS,
+        tree.number(&last(&c)).unwrap(),
+    );
+    assert_eq!(limit, 10);
+}
+
+#[test]
+fn guard_for_one_side_blocks_only_branches_without_it() {
+    let mut tree = Tree::new();
+    let common = tree.extend(0, 10);
+    // A at depth (115 >= 111) within m of C (105, not at depth): only A's guard fires
+    let a = tree.extend(last(&common), 105);
+    let c = tree.extend(last(&common), 95);
+    let mut rules = DasForkChoice::new(DasForkChoiceParams::default());
+    rules.archive_limit(
+        &tree,
+        secs(0),
+        last(&a),
+        &tree.leaves(),
+        GENESIS,
+        tree.number(&last(&a)).unwrap(),
+    );
+    assert_eq!(
+        rules.guards().copied().collect::<Vec<_>>(),
+        vec![Guard {
+            fork_point: last(&common),
+            side: a[0]
+        }]
+    );
+
+    // On A, the node archives past the fork point once A leads by more than m (no contested block
+    // here, so no hold)
+    let a = tree.extend(last(&a), 400);
+    let limit = rules.archive_limit(
+        &tree,
+        secs(1_000),
+        last(&a),
+        &tree.leaves(),
+        GENESIS,
+        tree.number(&last(&a)).unwrap(),
+    );
+    assert_eq!(limit, 415);
+
+    // Had the node switched to C instead, A's guard keeps it below the fork point, however
+    // heavy C becomes (C at depth then fires its own guard as well)
+    let mut rules = DasForkChoice::new(DasForkChoiceParams::default());
+    rules.restore_guards([Guard {
+        fork_point: last(&common),
+        side: a[0],
+    }]);
+    let c = tree.extend(last(&c), 700);
+    let limit = rules.archive_limit(
+        &tree,
+        secs(2_000),
+        last(&c),
+        &tree.leaves(),
+        GENESIS,
+        tree.number(&last(&c)).unwrap(),
+    );
+    assert_eq!(limit, 10);
+}
+
+#[test]
+fn hold_delays_archiving_past_a_contested_fork_point() {
+    let mut tree = Tree::new();
+    let common = tree.extend(0, 10);
+    let chain = tree.extend(last(&common), 190);
+    let mut available = Available::default();
+    available.0.insert(3);
+    let mut rules = DasForkChoice::new(DasForkChoiceParams::default());
+    assert!(rules.note_contested(chain[0], last(&common), 11, vec![3], &available));
+
+    let best = last(&chain);
+    assert_eq!(
+        rules.archive_limit(
+            &tree,
+            secs(0),
+            best,
+            &tree.leaves(),
+            GENESIS,
+            tree.number(&best).unwrap()
+        ),
+        10
+    );
+    assert_eq!(
+        rules.archive_limit(
+            &tree,
+            secs(47),
+            best,
+            &tree.leaves(),
+            GENESIS,
+            tree.number(&best).unwrap()
+        ),
+        10
+    );
+    assert_eq!(
+        rules.archive_limit(
+            &tree,
+            secs(48),
+            best,
+            &tree.leaves(),
+            GENESIS,
+            tree.number(&best).unwrap()
+        ),
+        100
+    );
+}
+
+#[test]
+fn hold_restarts_when_the_best_chain_is_reorganized() {
+    let mut tree = Tree::new();
+    let common = tree.extend(0, 10);
+    let a = tree.extend(last(&common), 190);
+    let mut rules = DasForkChoice::new(DasForkChoiceParams::default());
+    let mut available = Available::default();
+    available.0.insert(3);
+    rules.note_contested(a[0], last(&common), 11, vec![3], &available);
+    assert_eq!(
+        rules.archive_limit(
+            &tree,
+            secs(0),
+            last(&a),
+            &tree.leaves(),
+            GENESIS,
+            tree.number(&last(&a)).unwrap()
+        ),
+        10
+    );
+
+    // At 30 s the best chain switches to a heavier branch from block 150
+    let d = tree.extend(a[139], 60);
+    assert_eq!(tree.number(&last(&d)), Some(210));
+    assert_eq!(
+        rules.archive_limit(
+            &tree,
+            secs(30),
+            last(&d),
+            &tree.leaves(),
+            GENESIS,
+            tree.number(&last(&d)).unwrap()
+        ),
+        10
+    );
+    assert_eq!(
+        rules.archive_limit(
+            &tree,
+            secs(60),
+            last(&d),
+            &tree.leaves(),
+            GENESIS,
+            tree.number(&last(&d)).unwrap()
+        ),
+        10,
+        "the hold restarted at 30 s"
+    );
+    assert_eq!(
+        rules.archive_limit(
+            &tree,
+            secs(78),
+            last(&d),
+            &tree.leaves(),
+            GENESIS,
+            tree.number(&last(&d)).unwrap()
+        ),
+        110
+    );
+}
+
+#[test]
+fn several_contested_blocks_hold_at_the_fork_point_not_below_the_pending_block() {
+    // A short archiving depth, so that the pending block binds
+    let params = DasForkChoiceParams {
+        confirmation_depth_k: 10,
+        ..Default::default()
+    };
+    let mut tree = Tree::new();
+    let common = tree.extend(0, 10);
+    // A: B1 at 11 (accepted), B2 at 20 (pending); C forks at 10
+    let a = tree.extend(last(&common), 20);
+    let c = tree.extend(last(&common), 50);
+    let mut available = Available::default();
+    available.0.insert(1);
+    let mut rules = DasForkChoice::new(params);
+    rules.note_contested(a[0], last(&common), 11, vec![1], &available);
+    rules.note_contested(a[9], a[8], 20, vec![2], &available);
+    assert_eq!(rules.acceptable_tip(&tree, last(&a)), Some(a[8]));
+
+    // A rule keyed to h(B2) would allow archiving C up to 19, past C's fork with A at 10
+    let limit = rules.archive_limit(
+        &tree,
+        secs(0),
+        last(&c),
+        &tree.leaves(),
+        GENESIS,
+        tree.number(&last(&c)).unwrap(),
+    );
+    assert_eq!(limit, 10);
+}
+
+#[test]
+fn state_below_the_archived_point_is_forgotten() {
+    let mut tree = Tree::new();
+    let common = tree.extend(0, 10);
+    let a = tree.extend(last(&common), 110);
+    let c = tree.extend(last(&common), 108);
+    let mut rules = DasForkChoice::new(DasForkChoiceParams::default());
+    rules.note_contested(c[0], last(&common), 11, vec![9], &Available::default());
+    rules.archive_limit(
+        &tree,
+        secs(0),
+        last(&a),
+        &tree.leaves(),
+        GENESIS,
+        tree.number(&last(&a)).unwrap(),
+    );
+    assert_eq!(rules.guards().count(), 2);
+
+    // Archived past the fork point (as a node that had archived before the rules applied)
+    let archived = (a[20], 31);
+    rules.archive_limit(
+        &tree,
+        secs(1),
+        last(&a),
+        &tree.leaves(),
+        archived,
+        tree.number(&last(&a)).unwrap(),
+    );
+    assert_eq!(rules.guards().count(), 0);
+    assert!(!rules.is_unaccepted(&c[0]));
+}
+
+#[test]
+fn invalid_block_and_its_descendants_count_for_nothing() {
+    let mut tree = Tree::new();
+    let common = tree.extend(0, 10);
+    let a = tree.extend(last(&common), 5);
+    let c = tree.extend(last(&common), 2);
+    let mut rules = DasForkChoice::<u64>::new(DasForkChoiceParams::default());
+    assert_eq!(rules.best(&tree, &tree.leaves(), last(&a)), Some(last(&a)));
+
+    rules.mark_invalid(a[2]);
+    assert!(rules.is_unaccepted(&a[2]));
+    assert!(!rules.is_acceptable(&tree, last(&a)));
+    assert_eq!(rules.acceptable_tip(&tree, last(&a)), Some(a[1]));
+    assert_eq!(rules.best(&tree, &tree.leaves(), last(&a)), Some(a[1]));
+    rules.mark_invalid(a[0]);
+    assert_eq!(rules.best(&tree, &tree.leaves(), last(&a)), Some(last(&c)));
+}
+
+#[test]
+fn depth_counts_from_the_importing_block() {
+    // The archiver asks while a block on top of the best one is being imported: without
+    // contested blocks it archives at depth K from that block, not one below
+    let mut tree = Tree::new();
+    let chain = tree.extend(0, 150);
+    let mut rules = DasForkChoice::new(DasForkChoiceParams::default());
+    let limit = rules.archive_limit(&tree, secs(0), last(&chain), &tree.leaves(), GENESIS, 151);
+    assert_eq!(limit, 51);
+}

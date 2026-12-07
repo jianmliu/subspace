@@ -31,6 +31,7 @@ use sp_consensus_slots::Slot;
 use sp_consensus_subspace::digests::{
     SubspaceDigestItems, extract_pre_digest, extract_subspace_digest_items,
 };
+use sp_consensus_subspace::inherents::{InherentType, SubspaceInherentData};
 use sp_consensus_subspace::{PotNextSlotInput, SubspaceApi, SubspaceJustification};
 use sp_inherents::{CreateInherentDataProviders, InherentDataProvider};
 use sp_runtime::Justifications;
@@ -358,6 +359,27 @@ where
         }
     }
 
+    /// Data segments of the blobs the block marks `Live` (AIP-7's `mark_live`; in this PoC the
+    /// sudo call `set_blob_live`), or `None` if it marks none.
+    fn contested_segments(
+        &self,
+        parent_hash: Block::Hash,
+        extrinsics: &[Block::Extrinsic],
+    ) -> Result<Option<Vec<u64>>, Error<Block::Header>> {
+        let runtime_api = self.client.runtime_api();
+        let mut marked = false;
+        let mut segments = Vec::new();
+        for extrinsic in extrinsics {
+            for blob_id in runtime_api.extract_blob_live_marks(parent_hash, extrinsic)? {
+                marked = true;
+                if let Some(blob_segments) = runtime_api.blob_data_segments(parent_hash, blob_id)? {
+                    segments.extend(blob_segments.into_iter().map(|segment| segment.0));
+                }
+            }
+        }
+        Ok(marked.then_some(segments))
+    }
+
     async fn block_import_verification(
         &self,
         block_hash: Block::Hash,
@@ -602,10 +624,29 @@ where
                 .await
                 .map_err(|error| Error::Client(sp_blockchain::Error::from(error)))?;
 
-            let inherent_data = create_inherent_data_providers
+            let mut inherent_data = create_inherent_data_providers
                 .create_inherent_data()
                 .await
                 .map_err(Error::CreateInherents)?;
+
+            // AIP-7 approach A: while the archiving guard holds this node's archiving, it does not
+            // know yet the segment headers this block must carry. It takes the block's own; the
+            // digest check below records their commitments, which the archiver checks once it
+            // archives those segments, and blocks that carried other ones become invalid.
+            if let Some(das) = self.subspace_link.das_fork_choice()
+                && das.is_held_for(u64::from(BlockNumber::from(block_number)))
+            {
+                let runtime_api = self.client.runtime_api();
+                let mut segment_headers = Vec::new();
+                for extrinsic in &extrinsics {
+                    if let Some(headers) =
+                        runtime_api.extract_segment_headers(parent_hash, extrinsic)?
+                    {
+                        segment_headers.extend(headers);
+                    }
+                }
+                inherent_data.replace_subspace_inherent_data(InherentType { segment_headers });
+            }
 
             let inherent_res = self.client.runtime_api().check_inherents(
                 parent_hash,
@@ -738,12 +779,22 @@ where
             block.auxiliary.extend(entries);
         }
 
+        // AIP-7 approach A: segments this node has not archived yet because its archiving is held
+        let held_das = self
+            .subspace_link
+            .das_fork_choice()
+            .filter(|das| das.is_held_for(u64::from(BlockNumber::from(block_number))));
         for (&segment_index, segment_commitment) in &subspace_digest_items.segment_commitments {
-            let found_segment_commitment = self
-                .segment_headers_store
-                .get_segment_header(segment_index)
-                .ok_or_else(|| Error::SegmentHeaderNotFound(segment_index))?
-                .segment_commitment();
+            let Some(found_segment_header) =
+                self.segment_headers_store.get_segment_header(segment_index)
+            else {
+                if let Some(das) = held_das {
+                    das.record_unverified(segment_index, block_hash, *segment_commitment);
+                    continue;
+                }
+                return Err(Error::SegmentHeaderNotFound(segment_index));
+            };
+            let found_segment_commitment = found_segment_header.segment_commitment();
 
             if &found_segment_commitment != segment_commitment {
                 warn!(
@@ -791,7 +842,27 @@ where
                 aux_schema::load_block_weight(&*self.client, info.best_hash)?.unwrap_or_default()
             };
 
-            ForkChoiceStrategy::Custom(total_weight > last_best_weight)
+            // AIP-7 (PoC-4 step 5): a block that marks a blob `Live` before its data is available
+            // to this node, or a block above one, does not count until the data arrives
+            let acceptable = match self.subspace_link.das_fork_choice() {
+                Some(das) => {
+                    let parent_hash = *block.header.parent_hash();
+                    let contested = match &block.body {
+                        Some(extrinsics) => self.contested_segments(parent_hash, extrinsics)?,
+                        None => None,
+                    };
+                    das.note_block(
+                        self.client.as_ref(),
+                        block_hash,
+                        parent_hash,
+                        u64::from(BlockNumber::from(block_number)),
+                        contested,
+                    )
+                }
+                None => true,
+            };
+
+            ForkChoiceStrategy::Custom(acceptable && total_weight > last_best_weight)
         };
         block.fork_choice = Some(fork_choice);
 

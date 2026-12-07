@@ -53,11 +53,11 @@ use sp_blockchain::{Backend as BlockchainBackend, HeaderBackend};
 use sp_consensus::SyncOracle;
 use sp_consensus_subspace::{SubspaceApi, SubspaceJustification};
 use sp_objects::ObjectsApi;
-use sp_runtime::Justifications;
 use sp_runtime::generic::SignedBlock;
 use sp_runtime::traits::{
     Block as BlockT, BlockNumber as BlockNumberT, CheckedSub, Header, NumberFor, One, Zero,
 };
+use sp_runtime::{Justifications, SaturatedConversion};
 use std::error::Error;
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -1035,6 +1035,13 @@ where
             best_archived_block,
         } = archiver;
         let (mut best_archived_block_hash, mut best_archived_block_number) = best_archived_block;
+        let das_fork_choice = subspace_link.das_fork_choice().cloned();
+        if let Some(das) = &das_fork_choice {
+            das.set_archived(
+                best_archived_block_hash,
+                best_archived_block_number.saturated_into(),
+            );
+        }
 
         while let Some(block_importing_notification) =
             block_importing_notification_stream.next().await
@@ -1048,6 +1055,18 @@ where
                         continue;
                     }
                 };
+            // AIP-7: not past the limit of the archiving guard and hold
+            let block_number_to_archive = match &das_fork_choice {
+                Some(das) => match das.archive_limit(
+                    &*client,
+                    client.info().best_hash,
+                    importing_block_number.saturated_into(),
+                ) {
+                    Some(limit) => block_number_to_archive.min(limit.saturated_into()),
+                    None => block_number_to_archive,
+                },
+                None => block_number_to_archive,
+            };
 
             let last_archived_block_number = segment_headers_store
                 .last_segment_header()
@@ -1078,6 +1097,26 @@ where
                     "Skipping already archived block",
                 );
                 continue;
+            }
+
+            // AIP-7: once a hold is released, archive the held blocks in order rather than treating
+            // them as a gap
+            let max_segment_index_before_catch_up = segment_headers_store.max_segment_index();
+            if das_fork_choice.is_some() {
+                while best_archived_block_number + One::one() < block_number_to_archive {
+                    (best_archived_block_hash, best_archived_block_number) = archive_block(
+                        &mut archiver,
+                        segment_headers_store.clone(),
+                        &*client,
+                        &sync_oracle,
+                        subspace_link.object_mapping_notification_sender.clone(),
+                        subspace_link.archived_segment_notification_sender.clone(),
+                        best_archived_block_hash,
+                        best_archived_block_number + One::one(),
+                        create_object_mappings,
+                    )
+                    .await?;
+                }
             }
 
             // In case there was a block gap re-initialize archiver and continue with current
@@ -1139,6 +1178,26 @@ where
             .await?;
 
             let max_segment_index = segment_headers_store.max_segment_index();
+            if let Some(das) = &das_fork_choice {
+                das.set_archived(
+                    best_archived_block_hash,
+                    best_archived_block_number.saturated_into(),
+                );
+                // Check the segment headers taken unchecked from blocks while archiving was held
+                let first_new = max_segment_index_before_catch_up
+                    .map_or(SegmentIndex::ZERO, |index| index + SegmentIndex::ONE);
+                if let Some(max_segment_index) = max_segment_index {
+                    let mut segment_index = first_new;
+                    while segment_index <= max_segment_index {
+                        if let Some(segment_header) =
+                            segment_headers_store.get_segment_header(segment_index)
+                        {
+                            das.verify_archived_segment(&segment_header);
+                        }
+                        segment_index += SegmentIndex::ONE;
+                    }
+                }
+            }
             if max_segment_index_before != max_segment_index {
                 let maybe_block_number_to_finalize = max_segment_index
                     // Skip last `FINALIZATION_DEPTH_IN_SEGMENTS` archived segments

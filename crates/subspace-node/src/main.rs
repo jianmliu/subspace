@@ -141,6 +141,7 @@ fn main() -> Result<(), Error> {
                     &config,
                     false,
                     &derive_pot_external_entropy(&config, None)?,
+                    None,
                 )?;
                 Ok((
                     cmd.run(client, import_queue).map_err(Error::SubstrateCli),
@@ -160,6 +161,7 @@ fn main() -> Result<(), Error> {
                     &config,
                     false,
                     &derive_pot_external_entropy(&config, None)?,
+                    None,
                 )?;
                 Ok((
                     cmd.run(client, config.database)
@@ -180,6 +182,7 @@ fn main() -> Result<(), Error> {
                     &config,
                     false,
                     &derive_pot_external_entropy(&config, None)?,
+                    None,
                 )?;
                 Ok((
                     cmd.run(client, config.chain_spec)
@@ -201,6 +204,7 @@ fn main() -> Result<(), Error> {
                     &config,
                     false,
                     &derive_pot_external_entropy(&config, None)?,
+                    None,
                 )?;
                 Ok((
                     cmd.run(client, import_queue).map_err(Error::SubstrateCli),
@@ -224,6 +228,7 @@ fn main() -> Result<(), Error> {
                     &config,
                     false,
                     &derive_pot_external_entropy(&config, None)?,
+                    None,
                 )?;
                 Ok((
                     cmd.run(client, backend, None).map_err(Error::SubstrateCli),
@@ -251,6 +256,7 @@ fn main() -> Result<(), Error> {
                                 &config,
                                 false,
                                 &derive_pot_external_entropy(&config, None)?,
+                                None,
                             )?;
 
                         cmd.run(client)
@@ -262,6 +268,7 @@ fn main() -> Result<(), Error> {
                             &config,
                             false,
                             &derive_pot_external_entropy(&config, None)?,
+                            None,
                         )?;
                         let db = backend.expose_db();
                         let storage = backend.expose_storage();
