@@ -23,7 +23,7 @@ async fn reconstruction() {
     let rows: Vec<u8> = (0..127).map(|i| (2 * i + 1) as u8).collect();
     push_and_leave(&net, d, &rows).await;
     let (pulled, passes) = collect(&net, d).await;
-    assert_eq!(pulled, 127, "{passes:?}");
+    assert_eq!(pulled, 127, "{}; {passes:?}", row_transfers(&net));
     let report = net.reconstructor.reconstruct_segment(d, 2).await;
     assert_eq!(report.held, 127);
     assert!(!report.complete, "{report:?}");
@@ -42,7 +42,7 @@ async fn reconstruction() {
     rows.extend([0, 2, 4, 6]);
     push_and_leave(&net, d, &rows).await;
     let (pulled, passes) = collect(&net, d).await;
-    assert_eq!(pulled, 130, "{passes:?}");
+    assert_eq!(pulled, 130, "{}; {passes:?}", row_transfers(&net));
     let report = net.reconstructor.reconstruct_segment(d, 2).await;
     assert!(report.complete, "{report:?}");
     assert_eq!(report.recovered, ROWS - 130);

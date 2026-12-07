@@ -56,6 +56,12 @@ pub fn config() -> DasConfig {
         // Keep the requests a server receives at once below the 50 that the networking
         // crate's request handler queues.
         parallel_rows: 4,
+        // The writer serves its rows (1 MiB each) one request at a time, to every custodian
+        // that accepted them: in a debug build on a Windows CI runner, fetches of pushed rows
+        // outlasted the default timeouts (20 s, 60 s, for real networks) and rows were lost
+        // (as in `testnet.rs`).
+        offer_timeout: Duration::from_secs(300),
+        fetch_timeout: Duration::from_secs(300),
         sample_window: Duration::from_secs(30),
         // Each node checks at most two pulled rows at a time, leaving CPU permits for
         // verifying samples (all nodes share 4 cores here).
@@ -199,4 +205,26 @@ pub async fn push_and_leave(net: &Net, d: DataIndex, rows: &[u8]) {
     settle(net).await;
     net.writer.store.clear();
     net.writer.set_silent(true);
+}
+
+/// Row offers and fetches of all nodes, the writer and the reconstructor, for failure messages.
+pub fn row_transfers(net: &Net) -> String {
+    let mut sum = [0u64; 6];
+    for n in net.nodes.iter().chain([&net.writer, &net.reconstructor]) {
+        let m = n.metrics.snapshot();
+        for (total, value) in sum.iter_mut().zip([
+            m.row_offers_sent,
+            m.row_offers_accepted,
+            m.row_fetches,
+            m.row_fetches_failed,
+            m.rows_stored,
+            m.rows_rejected,
+        ]) {
+            *total += value;
+        }
+    }
+    format!(
+        "offers sent {}, accepted {}; fetches {}, failed {}; rows stored {}, rejected {}",
+        sum[0], sum[1], sum[2], sum[3], sum[4], sum[5]
+    )
 }
