@@ -17,6 +17,7 @@ targets = ["x86_64-unknown-linux-gnu"]
 
 [dependencies]
 domain-runtime-primitives.workspace = true
+frame-benchmarking = { workspace = true, optional = true }
 frame-executive.workspace = true
 frame-support.workspace = true
 frame-system.workspace = true
@@ -77,6 +78,7 @@ sp-io = { workspace = true, features = ["std"] }
 default = ["std"]
 std = [
     "domain-runtime-primitives/std",
+    "frame-benchmarking?/std",
     "frame-executive/std",
     "frame-support/std",
     "frame-system/std",
@@ -126,9 +128,12 @@ std = [
     "substrate-wasm-builder",
 ]
 runtime-benchmarks = [
+    "frame-benchmarking",
+    "frame-benchmarking/runtime-benchmarks",
     "frame-support/runtime-benchmarks",
     "frame-system/runtime-benchmarks",
     "pallet-balances/runtime-benchmarks",
+    "pallet-data-domain/runtime-benchmarks",
     "pallet-domains/runtime-benchmarks",
     "pallet-messenger/runtime-benchmarks",
     "pallet-mmr/runtime-benchmarks",
