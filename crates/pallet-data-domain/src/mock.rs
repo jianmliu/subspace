@@ -78,6 +78,9 @@ impl pallet_data_domain::Config for Test {
     type PublishDeposit = ConstU128<50>;
     type MaxOpenPublishChallenges = ConstU32<15>;
     type ExitDelay = ConstU64<20>;
+    type WeightInfo = ();
+    #[cfg(feature = "runtime-benchmarks")]
+    type BenchmarkHelper = ();
 }
 
 thread_local! {
