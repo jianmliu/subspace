@@ -49,6 +49,10 @@ pub struct DasConfig {
     /// Rows a sampler requests in parallel (below the networking crate's per-node request
     /// permits, 13 with the default connection limits)
     pub parallel_rows: usize,
+    /// How long a writer or custodian waits for a peer to answer a row offer
+    pub offer_timeout: Duration,
+    /// How long a custodian waits for the row it accepted, from the peer that offered it
+    pub fetch_timeout: Duration,
     /// Whether a custodian also recomputes the record commitment (a 2^15-point MSM) and
     /// compares it with `C_row`. Redundant with the batched proof-set check, which already
     /// shows that `C_row` opens to the record's extension on every coset; off by default.
@@ -196,6 +200,8 @@ impl Default for DasConfig {
             sample_window: Duration::from_secs(30),
             attempt_timeout: Duration::from_secs(2),
             parallel_rows: 8,
+            offer_timeout: Duration::from_secs(20),
+            fetch_timeout: Duration::from_secs(60),
             check_record_commitment: false,
             extended_cache_rows: 32,
             lookup: LookupMode::Dht,
@@ -784,7 +790,7 @@ impl DasNode {
             row: key.1.0,
         };
         let response = match tokio::time::timeout(
-            Duration::from_secs(60),
+            self.config.fetch_timeout,
             self.node()
                 .send_generic_request(from, self.custody.addresses(&from), request),
         )
@@ -893,7 +899,7 @@ impl DasNode {
             rows,
         };
         match tokio::time::timeout(
-            Duration::from_secs(20),
+            self.config.offer_timeout,
             self.node()
                 .send_generic_request(to, self.custody.addresses(&to), request),
         )

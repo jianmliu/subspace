@@ -27,6 +27,8 @@ members = [
     "test/subspace-test-service",
     "test/subspace-farmerless-dev-node",
 ]
+# Research crates of the AIP analyses (SP1 zkVM programs, PoCs), each with its own Cargo.lock.
+exclude = ["aip"]
 
 [workspace.dependencies]
 ab-blake3 = "0.2.0"
