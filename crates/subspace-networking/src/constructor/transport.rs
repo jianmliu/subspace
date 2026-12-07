@@ -134,7 +134,7 @@ where
                     && temporary_bans.is_banned(&peer_id)
                 {
                     let error = io::Error::other("Peer is temporarily banned");
-                    return Err(TransportError::Other(error.into()));
+                    return Err(TransportError::Other(error));
                 }
             }
         }
