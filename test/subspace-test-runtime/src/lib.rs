@@ -1108,6 +1108,8 @@ impl pallet_data_domain::Config for Runtime {
     type AuditVolume = ConstU64<{ 1 << 30 }>;
     type PublishChallengeWindow = ConstU32<10>;
     type PublishDeposit = ConstU128<{ AI3 / 20 }>;
+    // 3 · T_pub / 2 (AIP-4 Section 5a)
+    type MaxOpenPublishChallenges = ConstU32<15>;
     type ExitDelay = ConstU32<20>;
 }
 

@@ -324,6 +324,11 @@ pub mod pallet {
         /// `d_pub`, the reader's deposit for a publish challenge.
         #[pallet::constant]
         type PublishDeposit: Get<BalanceOf<Self>>;
+        /// Publish challenges open at once, `3 · T_pub / 2` (AIP-4 Section 5a): further
+        /// openings are refused until some resolve, so that answers that are due fit in the
+        /// blocks before their deadlines.
+        #[pallet::constant]
+        type MaxOpenPublishChallenges: Get<u32>;
         /// Blocks an exited operator's bond stays locked after its last replica (about `P_c`).
         #[pallet::constant]
         type ExitDelay: Get<BlockNumberFor<Self>>;
@@ -373,6 +378,9 @@ pub mod pallet {
         StorageMap<_, Twox64Concat, u64, crate::challenges::PublishChallenge<T>, OptionQuery>;
     #[pallet::storage]
     pub type NextPublishChallenge<T> = StorageValue<_, u64, ValueQuery>;
+    /// Number of entries in [`PublishChallenges`], at most `MaxOpenPublishChallenges`.
+    #[pallet::storage]
+    pub type OpenPublishChallenges<T> = StorageValue<_, u32, ValueQuery>;
     /// Slashed and forfeited funds kept in the pallet account (a treasury in a real
     /// deployment).
     #[pallet::storage]
@@ -520,6 +528,8 @@ pub mod pallet {
         NothingToMigrate,
         BadPublishAnswer,
         BadRecordIndex,
+        /// `MaxOpenPublishChallenges` publish challenges are open; retry after some resolve.
+        TooManyPublishChallenges,
     }
 
     fn mib(size: u64) -> u64 {
