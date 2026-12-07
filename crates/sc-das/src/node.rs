@@ -18,9 +18,11 @@ use subspace_das::proof_set::{PROOF_BYTES, PROOF_SET_BYTES, ProofSet, verify_pro
 use subspace_das::row::{ExtendedRow, Row};
 use subspace_das::{CheckedManifest, DasSetup, DataIndex, GroupIndex, RowIndex};
 use subspace_networking::Node;
+use subspace_networking::libp2p::identity::Keypair;
 use subspace_networking::libp2p::{Multiaddr, PeerId};
 use subspace_networking::protocols::request_response::handlers::das::{
-    DasGroupCells, DasReconstructorsRequest, DasReconstructorsRequestHandler, DasRowOfferRequest,
+    DasGroupCells, DasReconstructionAck, DasReconstructionNotice, DasReconstructionNoticeHandler,
+    DasReconstructorsRequest, DasReconstructorsRequestHandler, DasRowOfferRequest,
     DasRowOfferRequestHandler, DasRowOfferResponse, DasRowRequest, DasRowRequestHandler,
     DasRowResponse, DasSampleRequest, DasSampleRequestHandler, DasSampleResponse,
 };
@@ -47,6 +49,10 @@ pub struct DasConfig {
     /// Rows a sampler requests in parallel (below the networking crate's per-node request
     /// permits, 13 with the default connection limits)
     pub parallel_rows: usize,
+    /// How long a writer or custodian waits for a peer to answer a row offer
+    pub offer_timeout: Duration,
+    /// How long a custodian waits for the row it accepted, from the peer that offered it
+    pub fetch_timeout: Duration,
     /// Whether a custodian also recomputes the record commitment (a 2^15-point MSM) and
     /// compares it with `C_row`. Redundant with the batched proof-set check, which already
     /// shows that `C_row` opens to the record's extension on every coset; off by default.
@@ -143,6 +149,12 @@ pub struct ReconstructPolicy {
     /// Least time between confirmations of one segment (each needs fresh requests from
     /// `evidence_peers` peers)
     pub confirm_interval: Duration,
+    /// Reconstruction notices (PoC-4 step 6): a reconstructor tells the other reconstructors it
+    /// knows when it starts on a segment, and splits the missing rows only among those that told
+    /// it; when it has recovered rows, it tells the samplers that asked it for rows it lacked,
+    /// which then sample again at once (before their back-off and ahead of the re-sampling
+    /// budget's queue)
+    pub notices: bool,
 }
 
 /// What a reconstructor does about a segment its own sampling found unavailable before any block
@@ -175,6 +187,7 @@ impl Default for ReconstructPolicy {
             confirm_rows: 8,
             confirm_window: Duration::from_secs(10),
             confirm_interval: Duration::from_secs(15),
+            notices: true,
         }
     }
 }
@@ -187,6 +200,8 @@ impl Default for DasConfig {
             sample_window: Duration::from_secs(30),
             attempt_timeout: Duration::from_secs(2),
             parallel_rows: 8,
+            offer_timeout: Duration::from_secs(20),
+            fetch_timeout: Duration::from_secs(60),
             check_record_commitment: false,
             extended_cache_rows: 32,
             lookup: LookupMode::Dht,
@@ -295,6 +310,21 @@ pub struct DasNode {
     pub(crate) relooking: Mutex<HashSet<crate::custody::CustodyKey>>,
     pub(crate) confirm_rows: std::sync::atomic::AtomicUsize,
     pub(crate) resample_budget: RwLock<ResampleBudget>,
+    /// Farmer key that signs this node's reconstructor announcements ([`crate::discovery`])
+    pub(crate) farmer_key: RwLock<Option<Keypair>>,
+    /// Farmer keys eligible to announce reconstructors (encoded public keys); `None`: anyone
+    pub(crate) eligible: RwLock<Option<Arc<HashSet<Vec<u8>>>>>,
+    /// At a reconstructor: the other reconstructors that said they started on a segment
+    pub(crate) started_by: Mutex<HashMap<DataIndex, HashSet<PeerId>>>,
+    /// At a reconstructor: peers that asked it for samples of rows it lacked, by segment (to
+    /// tell them when it has recovered rows)
+    pub(crate) askers: Mutex<HashMap<DataIndex, HashSet<PeerId>>>,
+    /// Per reconstructor: sample requests to it that returned verified groups, and that did not
+    pub(crate) fallback_score: Mutex<HashMap<PeerId, (u32, u32)>>,
+    pub(crate) notices: AtomicBool,
+    /// Whether this reconstructor reconstructs on the trigger (off: an announced reconstructor
+    /// that never starts, for tests)
+    pub(crate) trigger_enabled: AtomicBool,
 }
 
 impl DasNode {
@@ -333,6 +363,13 @@ impl DasNode {
             relooking: Mutex::default(),
             confirm_rows: std::sync::atomic::AtomicUsize::new(config.reconstruct.confirm_rows),
             resample_budget: RwLock::new(config.resample_budget.clone()),
+            farmer_key: RwLock::default(),
+            eligible: RwLock::default(),
+            started_by: Mutex::default(),
+            askers: Mutex::default(),
+            fallback_score: Mutex::default(),
+            notices: AtomicBool::new(config.reconstruct.notices),
+            trigger_enabled: AtomicBool::new(true),
             setup,
             config,
             feed,
@@ -348,6 +385,7 @@ impl DasNode {
         let row = Arc::downgrade(self);
         let offer = Arc::downgrade(self);
         let registry = Arc::downgrade(self);
+        let notice = Arc::downgrade(self);
         vec![
             DasSampleRequestHandler::create(move |peer, request: DasSampleRequest| {
                 let das = sample.upgrade();
@@ -367,6 +405,14 @@ impl DasNode {
                         .upgrade()
                         .and_then(|das| das.handle_reconstructors(peer, request));
                     async move { response }
+                },
+            ),
+            DasReconstructionNoticeHandler::create(
+                move |peer, request: DasReconstructionNotice| {
+                    if let Some(das) = notice.upgrade() {
+                        das.handle_notice(peer, request);
+                    }
+                    async move { Some(DasReconstructionAck) }
                 },
             ),
         ]
@@ -425,6 +471,35 @@ impl DasNode {
         let mut tokens = self.budget.lock();
         *tokens = (budget.requests_per_minute as f64, Instant::now());
         *self.resample_budget.write() = budget;
+    }
+
+    /// Set the farmer key that signs this node's reconstructor announcements.
+    pub fn set_farmer_key(&self, key: Option<Keypair>) {
+        *self.farmer_key.write() = key;
+    }
+
+    /// Set the farmer keys eligible to announce reconstructors (encoded public keys, as
+    /// `PublicKey::encode_protobuf` gives them); `None` admits anyone (step 5's registry).
+    pub fn set_eligible_farmers(&self, keys: Option<Arc<HashSet<Vec<u8>>>>) {
+        *self.eligible.write() = keys;
+    }
+
+    /// Set [`ReconstructPolicy::notices`] (initially from the configuration).
+    pub fn set_notices(&self, on: bool) {
+        self.notices.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether this reconstructor reconstructs when triggered (default on). Off: it announces
+    /// itself and serves what it holds but never starts (tests).
+    pub fn set_trigger_enabled(&self, on: bool) {
+        self.trigger_enabled.store(on, Ordering::Relaxed);
+    }
+
+    /// Forget notices, askers and fallback scores (between measurements).
+    pub fn clear_notices(&self) {
+        self.started_by.lock().clear();
+        self.askers.lock().clear();
+        self.fallback_score.lock().clear();
     }
 
     /// Whether this node is a reconstructor.
@@ -715,7 +790,7 @@ impl DasNode {
             row: key.1.0,
         };
         let response = match tokio::time::timeout(
-            Duration::from_secs(60),
+            self.config.fetch_timeout,
             self.node()
                 .send_generic_request(from, self.custody.addresses(&from), request),
         )
@@ -844,7 +919,7 @@ impl DasNode {
             rows,
         };
         match tokio::time::timeout(
-            Duration::from_secs(20),
+            self.config.offer_timeout,
             self.node()
                 .send_generic_request(to, self.custody.addresses(&to), request),
         )

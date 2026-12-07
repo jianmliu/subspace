@@ -359,7 +359,18 @@ impl DasNode {
             }
         }
 
-        let reconstructors = self.reconstructors_for(data_index);
+        // Reconstructors that served this node before come first, those that only failed it last
+        // (PoC-4 step 6): an announced reconstructor that holds nothing then costs a request
+        // only until others serve.
+        let mut reconstructors = self.reconstructors_for(data_index);
+        reconstructors.shuffle(&mut rand::rng());
+        {
+            let score = self.fallback_score.lock();
+            reconstructors.sort_by_key(|p| {
+                let (hits, misses) = score.get(p).copied().unwrap_or_default();
+                std::cmp::Reverse(i64::from(hits) - i64::from(misses))
+            });
+        }
         // During the handover overlap, the previous era's custodians of the row come after the
         // current ones and before reconstructors.
         let lookup_start = Instant::now();
@@ -426,7 +437,8 @@ impl DasNode {
                 if pending.is_empty() || Instant::now() >= deadline {
                     break 'rounds;
                 }
-                if i >= custodian_count + previous_count {
+                let is_fallback = i >= custodian_count + previous_count;
+                if is_fallback {
                     outcome.fallbacks += 1;
                 } else if i >= custodian_count {
                     outcome.previous_era += 1;
@@ -502,21 +514,36 @@ impl DasNode {
                             outcome: request_outcome,
                         });
                     }
+                    let score = |hit: bool| {
+                        if is_fallback {
+                            let mut score = self.fallback_score.lock();
+                            let e = score.entry(peer).or_default();
+                            if hit {
+                                e.0 = e.0.saturating_add(1);
+                                self.metrics.fallback_hits.fetch_add(1, Ordering::Relaxed);
+                            } else {
+                                e.1 = e.1.saturating_add(1);
+                            }
+                        }
+                    };
                     let response = match response {
                         Ok(Ok(r)) if r.groups.len() == chunk.len() => r,
                         Ok(Ok(_)) => {
                             outcome.failed += 1;
+                            score(false);
                             continue;
                         }
                         Ok(Err(error)) => {
                             debug!(%error, %peer, "sample request failed");
                             self.note_request_error(peer, &error);
                             outcome.failed += 1;
+                            score(false);
                             continue;
                         }
                         Err(_) => {
                             outcome.failed += 1;
                             outcome.timeouts += 1;
+                            score(false);
                             continue;
                         }
                     };
@@ -526,6 +553,7 @@ impl DasNode {
                         .await;
                     outcome.verify_time += t;
                     outcome.invalid += invalid;
+                    score(!ok.is_empty());
                     outcome.verified += ok.len();
                     pending.retain(|g| !ok.contains(g));
                 }

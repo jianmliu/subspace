@@ -85,7 +85,12 @@ async fn automatic_reconstruction() {
             "160 rows: a node was convinced at once"
         );
         assert!(!first(unrecoverable), "127 rows: a node was convinced");
-        assert!(first(honest), "honest segment: false alarm");
+        assert!(
+            first(honest),
+            "honest segment: false alarm at {}: {:?}",
+            n.id(),
+            n.segment_status(honest)
+        );
     }
 
     // The chain marks all three `Live`.
@@ -126,6 +131,14 @@ async fn automatic_reconstruction() {
         assert_eq!(s.available_by, Some(AvailableBy::Sampling));
         assert!(s.rounds >= 2, "{s:?}");
     }
+    // The reconstructor told the samplers that asked it for missing rows (step 6's notices).
+    assert!(net.reconstructor.metrics.snapshot().notices_sent >= 1);
+    let told: u32 = net
+        .nodes
+        .iter()
+        .map(|n| n.segment_status(recoverable).unwrap().notices)
+        .sum();
+    assert!(told >= 1, "no sampler received a recovered notice");
     settle(&net).await;
     for r in 0..=u8::MAX {
         assert_eq!(holders(&net, recoverable, r), 4, "row {r}");

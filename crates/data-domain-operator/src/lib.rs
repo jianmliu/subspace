@@ -786,13 +786,21 @@ impl<C: Chain + 'static> Operator<C> {
                 proof,
             };
             let elapsed = start.elapsed();
-            if self.submit(Call::PublishAnswer { id, answer }).is_ok() {
-                let mut s = self.stats.lock();
-                s.publish_answers += 1;
-                s.publish_answer_times.push(elapsed);
-                if stored.is_some() {
-                    s.publish_answers_from_stored += 1;
+            match self.submit(Call::PublishAnswer { id, answer }) {
+                Ok(_) => {
+                    let mut s = self.stats.lock();
+                    s.publish_answers += 1;
+                    s.publish_answer_times.push(elapsed);
+                    if stored.is_some() {
+                        s.publish_answers_from_stored += 1;
+                    }
                 }
+                // Not included (on a chain with a block length limit, a block holds three
+                // 1 MiB answers): try again in the next block, within `T_pub`.
+                Err(ChainError::Transport(_)) => {
+                    self.to_publish.insert(id);
+                }
+                Err(ChainError::Dispatch(_)) => {}
             }
         }
     }

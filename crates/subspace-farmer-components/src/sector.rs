@@ -143,11 +143,14 @@ pub(crate) struct RecordMetadata {
     pub(crate) witness: RecordWitness,
     /// Checksum (hash) of the whole piece
     pub(crate) piece_checksum: Blake3Hash,
+    /// PoC-2: live-set version a data slot was filled at, or `EMPTY_DATA_SLOT_VERSION` for an
+    /// empty data slot (AIP-3 Section 5). Unused (`0`) for history slots.
+    pub(crate) version: u32,
 }
 
 impl RecordMetadata {
     pub(crate) const fn encoded_size() -> usize {
-        RecordWitness::SIZE + RecordCommitment::SIZE + Blake3Hash::SIZE
+        RecordWitness::SIZE + RecordCommitment::SIZE + Blake3Hash::SIZE + size_of::<u32>()
     }
 }
 

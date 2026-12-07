@@ -36,6 +36,8 @@ pub enum ExtensionWeightData {
     Validated(Weight),
     /// Skipped validation
     Skipped,
+    /// PoC-2: a validated storage ticket, charged its declared weight in full
+    ValidatedTicket,
 }
 
 /// Extensions for pallet-subspace unsigned extrinsics.
@@ -83,6 +85,19 @@ where
         }
     }
 
+    /// PoC-2: storage tickets are verified like votes (AIP-6 Section 5.4.4)
+    fn do_check_ticket(
+        signed_ticket: &sp_consensus_subspace::SignedTicket<Runtime::AccountId>,
+        source: TransactionSource,
+    ) -> Result<(ValidTransaction, Weight), TransactionValidityError> {
+        if source == TransactionSource::InBlock {
+            Subspace::<Runtime>::pre_dispatch_ticket(signed_ticket)
+                .map(|weight| (ValidTransaction::default(), weight))
+        } else {
+            Subspace::<Runtime>::validate_ticket(signed_ticket)
+        }
+    }
+
     fn max_weight() -> Weight {
         <Runtime as Config>::ExtensionWeightInfo::vote()
             .max(<Runtime as Config>::ExtensionWeightInfo::vote_with_equivocation())
@@ -104,6 +119,9 @@ where
     fn weight(&self, call: &RuntimeCallFor<Runtime>) -> Weight {
         match call.maybe_subspace_call() {
             Some(SubspaceCall::vote { .. }) => Self::max_weight(),
+            Some(SubspaceCall::ticket { .. }) => {
+                crate::tickets::ticket_verification_weight::<Runtime>()
+            }
             _ => Weight::zero(),
         }
     }
@@ -138,16 +156,19 @@ where
             }
         };
 
-        let (validity, weight_used) = match subspace_call {
-            SubspaceCall::vote { signed_vote } => Self::do_check_vote(signed_vote, source)?,
+        let (validity, weight_data) = match subspace_call {
+            SubspaceCall::vote { signed_vote } => {
+                let (validity, weight_used) = Self::do_check_vote(signed_vote, source)?;
+                (validity, ExtensionWeightData::Validated(weight_used))
+            }
+            SubspaceCall::ticket { signed_ticket } => {
+                let (validity, _weight) = Self::do_check_ticket(signed_ticket, source)?;
+                (validity, ExtensionWeightData::ValidatedTicket)
+            }
             _ => return Err(InvalidTransaction::Call.into()),
         };
 
-        Ok((
-            validity,
-            ExtensionWeightData::Validated(weight_used),
-            Origin::ValidatedUnsigned.into(),
-        ))
+        Ok((validity, weight_data, Origin::ValidatedUnsigned.into()))
     }
 
     fn prepare(
@@ -175,6 +196,8 @@ where
             }
             // return no weight since this call is not validated and took no weight.
             ExtensionWeightData::Skipped => Ok(Weight::zero()),
+            // PoC-2: a ticket used the weight it declared
+            ExtensionWeightData::ValidatedTicket => Ok(Weight::zero()),
         }
     }
 }

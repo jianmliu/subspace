@@ -8,6 +8,7 @@ use jsonrpsee::core::async_trait;
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::{ErrorObject, ErrorObjectOwned};
 use jsonrpsee::{Extensions, PendingSubscriptionSink};
+use parity_scale_codec::Decode;
 use parking_lot::Mutex;
 use sc_client_api::{AuxStore, BlockBackend};
 use sc_consensus_subspace::archiver::{
@@ -21,13 +22,14 @@ use sc_consensus_subspace::slot_worker::{
 use sc_rpc::SubscriptionTaskExecutor;
 use sc_rpc::utils::{BoundedVecDeque, PendingSubscription};
 use sc_rpc_api::{UnsafeRpcError, check_if_safe};
+use sc_transaction_pool_api::OffchainTransactionPoolFactory;
 use sc_utils::mpsc::TracingUnboundedSender;
 use schnellru::{ByLength, LruMap};
-use sp_api::{ApiError, ProvideRuntimeApi};
+use sp_api::{ApiError, ApiExt, ProvideRuntimeApi};
 use sp_blockchain::HeaderBackend;
 use sp_consensus::SyncOracle;
-use sp_consensus_subspace::{ChainConstants, SubspaceApi};
-use sp_core::H256;
+use sp_consensus_subspace::{ChainConstants, SignedTicket, SubspaceApi, TicketSubmissionError};
+use sp_core::{Bytes, H256};
 use sp_objects::ObjectsApi;
 use sp_runtime::traits::Block as BlockT;
 use std::collections::hash_map::Entry;
@@ -40,16 +42,20 @@ use subspace_archiving::archiver::NewArchivedSegment;
 use subspace_core_primitives::hashes::Blake3Hash;
 use subspace_core_primitives::objects::GlobalObjectMapping;
 use subspace_core_primitives::pieces::{Piece, PieceIndex};
-use subspace_core_primitives::segments::{HistorySize, SegmentHeader, SegmentIndex};
-use subspace_core_primitives::solutions::Solution;
+use subspace_core_primitives::segments::{
+    DataSegmentIndex, HistorySize, SegmentHeader, SegmentIndex,
+};
+use subspace_core_primitives::solutions::{LiveSetProof, Solution};
 use subspace_core_primitives::{BlockHash, PublicKey, SlotNumber};
 use subspace_erasure_coding::ErasureCoding;
 use subspace_farmer_components::FarmerProtocolInfo;
 use subspace_kzg::Kzg;
 use subspace_networking::libp2p::Multiaddr;
 use subspace_rpc_primitives::{
-    FarmerAppInfo, MAX_SEGMENT_HEADERS_PER_REQUEST, ObjectMappingResponse, RewardSignatureResponse,
-    RewardSigningInfo, SlotInfo, SolutionResponse,
+    DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership,
+    MAX_LIVE_SET_MEMBERSHIPS_PER_REQUEST, MAX_SEGMENT_HEADERS_PER_REQUEST, ObjectMappingResponse,
+    RewardSignatureResponse, RewardSigningInfo, SlotInfo, SolutionResponse,
+    TICKET_REJECTED_ERROR_CODE,
 };
 use tracing::{debug, error, warn};
 
@@ -83,6 +89,35 @@ pub enum Error {
     /// Call to an unsafe RPC was denied.
     #[error(transparent)]
     UnsafeRpcCalled(#[from] UnsafeRpcError),
+    /// PoC-2: the node rejected a storage ticket ([`TICKET_REJECTED_ERROR_CODE`])
+    #[error("Ticket rejected: {0}")]
+    TicketRejected(String),
+}
+
+/// PoC-2: a membership as the runtime returns it, with the version and its length.
+fn live_set_membership(
+    version: u32,
+    live_set_len: u64,
+    live_index: u64,
+    found: Option<(DataSegmentIndex, LiveSetProof)>,
+) -> Option<LiveSetMembership> {
+    let (data_segment, live_set_proof) = found?;
+    Some(LiveSetMembership {
+        version,
+        live_set_len,
+        live_index,
+        data_segment,
+        live_set_proof,
+    })
+}
+
+/// PoC-2: runtime API failures of the data-slot RPCs. A client can cause them (for example with
+/// an `at` whose state was pruned), so they are logged at debug level and reported as such.
+fn runtime_api_error(error: ApiError) -> Error {
+    debug!("Data-slot RPC: runtime API call failed: {}", error);
+    Error::StringError(
+        "Runtime API call failed (state pruned, or runtime without data slots?)".to_string(),
+    )
 }
 
 impl From<Error> for ErrorObjectOwned {
@@ -90,7 +125,29 @@ impl From<Error> for ErrorObjectOwned {
         match error {
             Error::StringError(e) => ErrorObject::owned(SUBSPACE_ERROR + 1, e, None::<()>),
             Error::UnsafeRpcCalled(e) => e.into(),
+            Error::TicketRejected(e) => {
+                ErrorObject::owned(TICKET_REJECTED_ERROR_CODE, e, None::<()>)
+            }
         }
+    }
+}
+
+/// PoC-2: the RPC result of `subspace_submitTicket` from the runtime API's: a rejection becomes
+/// [`Error::TicketRejected`] with its reason, so that the farmer can tell it from other failures.
+fn ticket_submission_result(
+    result: Result<Result<(), TicketSubmissionError>, ApiError>,
+) -> Result<(), Error> {
+    match result {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(TicketSubmissionError::Invalid(error))) => {
+            Err(Error::TicketRejected(format!("invalid: {error:?}")))
+        }
+        Ok(Err(TicketSubmissionError::RefusedByPool)) => Err(Error::TicketRejected(
+            "refused by the transaction pool (already in it, the farmer's pool quota slot taken, \
+             the pool full, or invalid for the next block)"
+                .to_string(),
+        )),
+        Err(error) => Err(runtime_api_error(error)),
     }
 }
 
@@ -172,6 +229,73 @@ pub trait SubspaceRpcApi {
         with_extensions,
     )]
     fn subscribe_filtered_object_mappings(&self, hashes: Vec<Blake3Hash>);
+
+    /// PoC-2: `H`, `M` and the active live-set version with its length, at `at` (default: the
+    /// best block). The response names the block it was read at; pass it as `at` to the other
+    /// data-slot RPCs so that every read sees the same state.
+    #[method(name = "subspace_dataSlotsInfo")]
+    fn data_slots_info(&self, at: Option<BlockHash>) -> Result<DataSlotsInfo, Error>;
+
+    /// PoC-2: the live list of a live-set version, at `at` (default: the best block). Unsafe: a
+    /// list can be megabytes. A version's list never changes, so fetch it once per version.
+    /// `None` if the version is unknown or its tree is no longer kept.
+    #[method(name = "subspace_liveSet", with_extensions)]
+    fn live_set(
+        &self,
+        version: u32,
+        at: Option<BlockHash>,
+    ) -> Result<Option<Vec<DataSegmentIndex>>, Error>;
+
+    /// PoC-2: the data segment at `live_index` of a live-set version and its proof, i.e. a
+    /// data-slot witness without the version, at `at` (default: the best block). The runtime
+    /// reads one path of the version's tree (AIP-3 Section 4a); prefer
+    /// `subspace_liveSetMemberships` for many slots. Unsafe, like the batch call.
+    #[method(name = "subspace_liveSetMembership", with_extensions)]
+    fn live_set_membership(
+        &self,
+        version: u32,
+        live_index: u64,
+        at: Option<BlockHash>,
+    ) -> Result<Option<LiveSetMembership>, Error>;
+
+    /// PoC-2: memberships for many indexes of one version in one runtime call, at most
+    /// `MAX_LIVE_SET_MEMBERSHIPS_PER_REQUEST`, in request order (`None` for an index out of
+    /// range). `None` if the version is unknown; an error if its tree is no longer kept (only
+    /// the active version, the one before it and newer ones are). Unsafe: up to 1,024 tree paths
+    /// per call.
+    #[method(name = "subspace_liveSetMemberships", with_extensions)]
+    fn live_set_memberships(
+        &self,
+        version: u32,
+        live_indexes: Vec<u64>,
+        at: Option<BlockHash>,
+    ) -> Result<Option<Vec<Option<LiveSetMembership>>>, Error>;
+
+    /// PoC-2: root and length of a live-set version, at `at` (default: the best block). Kept on
+    /// chain for every version, including those whose tree is pruned, so a farmer can check a
+    /// list it kept for an old version. `None` if the version is unknown.
+    #[method(name = "subspace_liveSetVersionInfo")]
+    fn live_set_version_info(
+        &self,
+        version: u32,
+        at: Option<BlockHash>,
+    ) -> Result<Option<subspace_rpc_primitives::LiveSetVersionInfo>, Error>;
+
+    /// PoC-2: submit a storage ticket (AIP-6 Section 5.4.4, stage E1) to the transaction pool as
+    /// an unsigned extrinsic. Unsafe: a farmer submits through its own node. The parameter is a
+    /// SCALE-encoded `SignedTicket<PublicKey>`, so the consensus types need no serde. A ticket the
+    /// node rejects (invalid at its best block, or refused by its pool) is an error with code
+    /// [`TICKET_REJECTED_ERROR_CODE`] and the reason as message.
+    #[method(name = "subspace_submitTicket", with_extensions)]
+    fn submit_ticket(&self, signed_ticket: Bytes) -> Result<(), Error>;
+
+    /// PoC-2: commitment and status of a data segment, at `at` (default: the best block)
+    #[method(name = "subspace_dataSegment")]
+    fn data_segment(
+        &self,
+        index: DataSegmentIndex,
+        at: Option<BlockHash>,
+    ) -> Result<Option<DataSegmentState>, Error>;
 }
 
 #[derive(Default)]
@@ -207,8 +331,9 @@ impl CachedArchivedSegment {
 }
 
 /// Subspace RPC configuration
-pub struct SubspaceRpcConfig<Client, SO, AS>
+pub struct SubspaceRpcConfig<Block, Client, SO, AS>
 where
+    Block: BlockT,
     SO: SyncOracle + Send + Sync + Clone + 'static,
     AS: AuxStore + Send + Sync + 'static,
 {
@@ -235,6 +360,9 @@ where
     pub kzg: Kzg,
     /// Erasure coding instance
     pub erasure_coding: ErasureCoding,
+    /// Offchain transaction pool, for runtime calls that submit unsigned extrinsics
+    /// (`subspace_submitTicket`), as the slot worker registers it for votes
+    pub offchain_tx_pool_factory: OffchainTransactionPoolFactory<Block>,
 }
 
 /// Implements the [`SubspaceRpcApiServer`] trait for interacting with Subspace.
@@ -264,6 +392,7 @@ where
     max_pieces_in_sector: u16,
     kzg: Kzg,
     erasure_coding: ErasureCoding,
+    offchain_tx_pool_factory: OffchainTransactionPoolFactory<Block>,
     _block: PhantomData<Block>,
 }
 
@@ -283,7 +412,7 @@ where
     AS: AuxStore + Send + Sync + 'static,
 {
     /// Creates a new instance of the `SubspaceRpc` handler.
-    pub fn new(config: SubspaceRpcConfig<Client, SO, AS>) -> Result<Self, ApiError> {
+    pub fn new(config: SubspaceRpcConfig<Block, Client, SO, AS>) -> Result<Self, ApiError> {
         let info = config.client.info();
         let best_hash = info.best_hash;
         let genesis_hash = BlockHash::try_from(info.genesis_hash.as_ref())
@@ -322,8 +451,61 @@ where
             max_pieces_in_sector,
             kzg: config.kzg,
             erasure_coding: config.erasure_coding,
+            offchain_tx_pool_factory: config.offchain_tx_pool_factory,
             _block: PhantomData,
         })
+    }
+}
+
+/// PoC-2: helpers of the data-slot RPCs
+impl<Block, Client, SO, AS> SubspaceRpc<Block, Client, SO, AS>
+where
+    Block: BlockT,
+    Client: ProvideRuntimeApi<Block> + HeaderBackend<Block>,
+    Client::Api: SubspaceApi<Block, PublicKey>,
+    SO: SyncOracle + Send + Sync + Clone + 'static,
+    AS: AuxStore + Send + Sync + 'static,
+{
+    /// The block to read at: `at` if given, else the best block
+    fn data_slots_block(&self, at: Option<BlockHash>) -> Result<Block::Hash, Error> {
+        Ok(match at {
+            Some(at) => {
+                let mut hash = Block::Hash::default();
+                if hash.as_ref().len() != at.len() {
+                    return Err(Error::StringError(
+                        "Unsupported block hash size".to_string(),
+                    ));
+                }
+                hash.as_mut().copy_from_slice(&at);
+                // A clear client error for an unknown block, rather than a runtime API failure
+                if self
+                    .client
+                    .header(hash)
+                    .map_err(|error| Error::StringError(format!("Header lookup failed: {error}")))?
+                    .is_none()
+                {
+                    return Err(Error::StringError(format!(
+                        "Unknown block {:?}",
+                        H256::from(at)
+                    )));
+                }
+                hash
+            }
+            None => self.client.info().best_hash,
+        })
+    }
+
+    /// The live list of `version` at `at`
+    fn live_list(
+        &self,
+        version: u32,
+        at: Option<BlockHash>,
+    ) -> Result<Option<Vec<DataSegmentIndex>>, Error> {
+        let at = self.data_slots_block(at)?;
+        self.client
+            .runtime_api()
+            .live_set(at, version)
+            .map_err(runtime_api_error)
     }
 }
 
@@ -337,7 +519,7 @@ where
         + Send
         + Sync
         + 'static,
-    Client::Api: ObjectsApi<Block>,
+    Client::Api: ObjectsApi<Block> + SubspaceApi<Block, PublicKey>,
     SO: SyncOracle + Send + Sync + Clone + 'static,
     AS: AuxStore + Send + Sync + 'static,
 {
@@ -444,6 +626,7 @@ where
                                 chunk: solution.chunk,
                                 chunk_witness: solution.chunk_witness,
                                 proof_of_space: solution.proof_of_space,
+                                data_slot: solution.data_slot,
                             };
 
                             if solution_sender.try_send(solution).is_err() {
@@ -476,6 +659,7 @@ where
                 global_challenge,
                 solution_range: new_slot_info.solution_range,
                 voting_solution_range: new_slot_info.voting_solution_range,
+                proof_of_time: new_slot_info.proof_of_time,
             }
         };
         let stream = self
@@ -825,6 +1009,162 @@ where
         Ok(last_segment_headers)
     }
 
+    fn data_slots_info(&self, at: Option<BlockHash>) -> Result<DataSlotsInfo, Error> {
+        let at = self.data_slots_block(at)?;
+        let runtime_api = self.client.runtime_api();
+        let info: Result<_, ApiError> = try {
+            let active_live_set_version = runtime_api.active_live_set_version(at)?;
+            // Root and length only: the list itself can be megabytes
+            let active_live_set_info = match active_live_set_version {
+                Some(version) => runtime_api.live_set_version_info(at, version)?,
+                None => None,
+            };
+            (
+                runtime_api.max_pieces_in_sector(at)?,
+                runtime_api.history_slots(at)?,
+                active_live_set_version,
+                active_live_set_info,
+                runtime_api.data_segment_count(at)?,
+                runtime_api.ticket_range(at)?,
+                runtime_api.plotting_rate_estimate(at)?,
+            )
+        };
+        let (
+            max_pieces_in_sector,
+            history_slots,
+            active_live_set_version,
+            active_live_set_info,
+            data_segment_count,
+            ticket_range,
+            plotting_rate_estimate,
+        ) = info.map_err(runtime_api_error)?;
+        Ok(DataSlotsInfo {
+            max_pieces_in_sector,
+            history_slots,
+            active_live_set_version,
+            active_live_set_len: active_live_set_info.map(|(_root, len)| len),
+            active_live_set_root: active_live_set_info.map(|(root, _len)| root),
+            data_segment_count,
+            ticket_range,
+            plotting_rate_estimate,
+            at: BlockHash::try_from(at.as_ref())
+                .map_err(|_| Error::StringError("Unsupported block hash size".to_string()))?,
+        })
+    }
+
+    fn live_set(
+        &self,
+        ext: &Extensions,
+        version: u32,
+        at: Option<BlockHash>,
+    ) -> Result<Option<Vec<DataSegmentIndex>>, Error> {
+        check_if_safe(ext)?;
+        self.live_list(version, at)
+    }
+
+    fn live_set_membership(
+        &self,
+        ext: &Extensions,
+        version: u32,
+        live_index: u64,
+        at: Option<BlockHash>,
+    ) -> Result<Option<LiveSetMembership>, Error> {
+        Ok(self
+            .live_set_memberships(ext, version, vec![live_index], at)?
+            .and_then(|mut memberships| memberships.pop().flatten()))
+    }
+
+    fn live_set_memberships(
+        &self,
+        ext: &Extensions,
+        version: u32,
+        live_indexes: Vec<u64>,
+        at: Option<BlockHash>,
+    ) -> Result<Option<Vec<Option<LiveSetMembership>>>, Error> {
+        check_if_safe(ext)?;
+        if live_indexes.len() > MAX_LIVE_SET_MEMBERSHIPS_PER_REQUEST {
+            return Err(Error::StringError(format!(
+                "Too many live-set indexes: {} > {MAX_LIVE_SET_MEMBERSHIPS_PER_REQUEST}",
+                live_indexes.len()
+            )));
+        }
+        let at = self.data_slots_block(at)?;
+        let runtime_api = self.client.runtime_api();
+        // Version info and memberships are read at the same block
+        let Some((_root, live_set_len)) = runtime_api
+            .live_set_version_info(at, version)
+            .map_err(runtime_api_error)?
+        else {
+            return Ok(None);
+        };
+        // The version exists, so `None` means its tree items have been pruned
+        let Some(found) = runtime_api
+            .live_set_memberships(at, version, live_indexes.clone())
+            .map_err(runtime_api_error)?
+        else {
+            return Err(Error::StringError(format!(
+                "Live-set version {version} is no longer kept: only its root is; farmers keep \
+                proofs from when they fill a slot"
+            )));
+        };
+        Ok(Some(
+            live_indexes
+                .into_iter()
+                .zip(found)
+                .map(|(live_index, found)| {
+                    live_set_membership(version, live_set_len, live_index, found)
+                })
+                .collect(),
+        ))
+    }
+
+    fn submit_ticket(&self, ext: &Extensions, signed_ticket: Bytes) -> Result<(), Error> {
+        check_if_safe(ext)?;
+        let signed_ticket = SignedTicket::<PublicKey>::decode(&mut signed_ticket.as_ref())
+            .map_err(|error| Error::StringError(format!("Invalid ticket encoding: {error}")))?;
+        let best_hash = self.client.info().best_hash;
+        let mut runtime_api = self.client.runtime_api();
+        // `submit_ticket_extrinsic` submits through the offchain transaction pool, which is only
+        // available to a runtime call that has it registered
+        runtime_api.register_extension(
+            self.offchain_tx_pool_factory
+                .offchain_transaction_pool(best_hash),
+        );
+        ticket_submission_result(runtime_api.submit_ticket_extrinsic(best_hash, signed_ticket))
+    }
+
+    fn live_set_version_info(
+        &self,
+        version: u32,
+        at: Option<BlockHash>,
+    ) -> Result<Option<subspace_rpc_primitives::LiveSetVersionInfo>, Error> {
+        let at = self.data_slots_block(at)?;
+        Ok(self
+            .client
+            .runtime_api()
+            .live_set_version_info(at, version)
+            .map_err(runtime_api_error)?
+            .map(|(root, len)| subspace_rpc_primitives::LiveSetVersionInfo { version, root, len }))
+    }
+
+    fn data_segment(
+        &self,
+        index: DataSegmentIndex,
+        at: Option<BlockHash>,
+    ) -> Result<Option<DataSegmentState>, Error> {
+        let at = self.data_slots_block(at)?;
+        let state = self
+            .client
+            .runtime_api()
+            .data_segment(at, index)
+            .map_err(runtime_api_error)?;
+        Ok(state.map(|(commitment, status)| DataSegmentState {
+            index,
+            commitment,
+            status,
+        }))
+    }
+
     fn subscribe_object_mappings(&self, pending: PendingSubscriptionSink, ext: &Extensions) {
         if check_if_safe(ext).is_err() {
             debug!("Unsafe subscribe_object_mappings ignored");
@@ -926,6 +1266,73 @@ where
             PendingSubscription::from(pending)
                 .pipe_from_stream(mapping_stream, BoundedVecDeque::default())
                 .boxed(),
+        );
+    }
+}
+#[cfg(test)]
+mod poc2_tests {
+    use super::live_set_membership;
+    use subspace_core_primitives::data_slots::{LiveSetTree, verify_live_set_membership};
+    use subspace_core_primitives::segments::DataSegmentIndex;
+
+    /// What the runtime returns becomes a membership that verifies against the version's root
+    #[test]
+    fn live_set_membership_verifies_against_the_root() {
+        let list = (0..5)
+            .map(|i| DataSegmentIndex(i * 300))
+            .collect::<Vec<_>>();
+        let tree = LiveSetTree::new(&list);
+        for live_index in 0..5 {
+            let found = Some((
+                tree.segment(live_index).unwrap(),
+                tree.proof(live_index).unwrap(),
+            ));
+            let membership = live_set_membership(7, tree.len(), live_index, found).unwrap();
+            assert_eq!(membership.version, 7);
+            assert_eq!(membership.live_set_len, 5);
+            assert_eq!(membership.data_segment, list[live_index as usize]);
+            assert!(verify_live_set_membership(
+                &tree.root(),
+                membership.live_set_len,
+                live_index,
+                membership.data_segment,
+                &membership.live_set_proof,
+            ));
+        }
+        assert!(live_set_membership(7, 5, 5, None).is_none());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sp_consensus_subspace::TicketError;
+
+    /// PoC-2: a rejected ticket reaches the farmer as an RPC error with its own code and reason;
+    /// an accepted one is `Ok`; a runtime API failure is not a rejection.
+    #[test]
+    fn ticket_rejection_is_an_error_with_its_code() {
+        assert!(ticket_submission_result(Ok(Ok(()))).is_ok());
+
+        for (rejection, reason) in [
+            (
+                TicketSubmissionError::Invalid(TicketError::Duplicate),
+                "Duplicate",
+            ),
+            (TicketSubmissionError::RefusedByPool, "transaction pool"),
+        ] {
+            let error = ticket_submission_result(Ok(Err(rejection))).unwrap_err();
+            assert!(matches!(error, Error::TicketRejected(_)));
+            let object = ErrorObjectOwned::from(error);
+            assert_eq!(object.code(), TICKET_REJECTED_ERROR_CODE);
+            assert!(object.message().contains(reason), "{}", object.message());
+        }
+
+        let error = ticket_submission_result(Err(ApiError::UsingSameInstanceForDifferentBlocks))
+            .unwrap_err();
+        assert_ne!(
+            ErrorObjectOwned::from(error).code(),
+            TICKET_REJECTED_ERROR_CODE
         );
     }
 }

@@ -6,7 +6,7 @@
 mod support;
 
 use std::time::{Duration, Instant};
-use subspace_das::{DataIndex, ROWS};
+use subspace_das::{DataIndex, ROWS, RowIndex};
 use support::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -21,7 +21,8 @@ async fn reconstruction() {
     let d = DataIndex(1);
     let rows: Vec<u8> = (0..127).map(|i| (2 * i + 1) as u8).collect();
     push_and_leave(&net, d, &rows).await;
-    assert_eq!(collect(&net, d, 127).await, 127);
+    let (pulled, passes) = collect(&net, d).await;
+    assert_eq!(pulled, 127, "{}; {passes}", row_transfers(&net));
     let report = net.reconstructor.reconstruct_segment(d, 2).await;
     assert_eq!(report.held, 127);
     assert!(!report.complete, "{report:?}");
@@ -39,7 +40,8 @@ async fn reconstruction() {
     let mut rows: Vec<u8> = (0..126).map(|i| (2 * i + 1) as u8).collect();
     rows.extend([0, 2, 4, 6]);
     push_and_leave(&net, d, &rows).await;
-    assert_eq!(collect(&net, d, 130).await, 130);
+    let (pulled, passes) = collect(&net, d).await;
+    assert_eq!(pulled, 130, "{}; {passes}", row_transfers(&net));
     let report = net.reconstructor.reconstruct_segment(d, 2).await;
     assert!(report.complete, "{report:?}");
     assert_eq!(report.recovered, ROWS - 130);
@@ -63,17 +65,50 @@ async fn reconstruction() {
     assert!(sample_all(&net, d).await.into_iter().all(|a| a));
 }
 
-/// The reconstructor collects rows of `d` in 4 s windows until it holds `expected` (at most
-/// 60 s, as a reconstructor collects in several passes); returns the rows it holds.
-async fn collect(net: &Net, d: DataIndex, expected: usize) -> usize {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        net.reconstructor
+/// The reconstructor collects rows in passes of 4 s while a pass still gets rows, as the
+/// automatic reconstruction does (`ReconstructPolicy::collect_passes`): under load one 4 s pass
+/// need not reach every row. Cached lookups can have missed custodians (on Windows CI two passes
+/// got 118 of 127 rows), so before each further pass, the lookups of the rows still missing are
+/// dropped. Returns the rows pulled and a description of
+/// the passes, with how many of the rows still missing some node holds.
+async fn collect(net: &Net, d: DataIndex) -> (usize, String) {
+    let reconstructor = &net.reconstructor;
+    let missing = || -> Vec<RowIndex> {
+        (0..=u8::MAX)
+            .map(RowIndex)
+            .filter(|&r| !reconstructor.store.contains(&(d, r)))
+            .collect()
+    };
+    let mut passes = Vec::new();
+    let mut pulled = 0;
+    for pass in 0..5 {
+        if pass > 0 {
+            for r in missing() {
+                reconstructor
+                    .custody
+                    .forget(&reconstructor.custody.key(d, r));
+            }
+        }
+        let report = reconstructor
             .collect_segment(d, Instant::now() + Duration::from_secs(4))
             .await;
-        let held = net.reconstructor.store.rows_of(d).len();
-        if held >= expected || Instant::now() >= deadline {
-            return held;
+        pulled += report.pulled;
+        let done = report.pulled == 0;
+        passes.push(report);
+        if done {
+            break;
         }
     }
+    let held_elsewhere = missing()
+        .into_iter()
+        .filter(|r| holders(net, d, r.0) > 0)
+        .count();
+    let passes = format!(
+        "{held_elsewhere} missing rows held by custodians; passes (pulled, failed, elapsed): {:?}",
+        passes
+            .iter()
+            .map(|p| (p.pulled, p.failed, p.elapsed))
+            .collect::<Vec<_>>()
+    );
+    (pulled, passes)
 }

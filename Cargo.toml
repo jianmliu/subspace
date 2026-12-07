@@ -27,6 +27,8 @@ members = [
     "test/subspace-test-service",
     "test/subspace-farmerless-dev-node",
 ]
+# Research crates of the AIP analyses (SP1 zkVM programs, PoCs), each with its own Cargo.lock.
+exclude = ["aip"]
 
 [workspace.dependencies]
 ab-blake3 = "0.2.0"
@@ -230,6 +232,7 @@ sp-api = { git = "https://github.com/autonomys/polkadot-sdk", rev = "c2ece7ab11f
 sp-application-crypto = { git = "https://github.com/autonomys/polkadot-sdk", rev = "c2ece7ab11f8245193c3fe4c398e192e096e5394", default-features = false }
 sp-arithmetic = { git = "https://github.com/autonomys/polkadot-sdk", rev = "c2ece7ab11f8245193c3fe4c398e192e096e5394", default-features = false }
 sp-auto-id = { version = "0.1.0", path = "domains/primitives/auto-id", default-features = false }
+sp-bitcoin-anchor = { version = "0.1.0", path = "crates/sp-bitcoin-anchor", default-features = false }
 sp-block-builder = { git = "https://github.com/autonomys/polkadot-sdk", rev = "c2ece7ab11f8245193c3fe4c398e192e096e5394", default-features = false }
 sp-block-fees = { version = "0.1.0", path = "domains/primitives/block-fees", default-features = false }
 sp-blockchain = { git = "https://github.com/autonomys/polkadot-sdk", rev = "c2ece7ab11f8245193c3fe4c398e192e096e5394", default-features = false }

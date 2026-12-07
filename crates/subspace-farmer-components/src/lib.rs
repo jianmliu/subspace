@@ -6,6 +6,8 @@
 #![warn(rust_2018_idioms, missing_debug_implementations, missing_docs)]
 
 pub mod auditing;
+// PoC-2 (AIP-3 Sections 5-7): data slots, per-slot versions, empty slots, refills
+pub mod data_slots;
 pub mod file_ext;
 pub mod plotting;
 pub mod proving;

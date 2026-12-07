@@ -30,6 +30,10 @@ async fn start() -> Net {
         // once below the 50 that `subspace-networking`'s request handler queues (it drops the
         // rest).
         parallel_rows: 4,
+        // Pushing 256 rows of 1 MiB through one debug-built process takes minutes on a slow CI
+        // runner; the default offer and fetch timeouts (20 s, 60 s) are for real networks
+        offer_timeout: Duration::from_secs(300),
+        fetch_timeout: Duration::from_secs(300),
         sample_window: Duration::from_secs(30),
         extended_cache_rows: 256,
         ..DasConfig::default()
@@ -102,6 +106,28 @@ async fn push(net: &Net, d: DataIndex, rows: Vec<StoredRow>, pushed: &[u8]) {
     settle(net).await;
 }
 
+/// Row transfer counters summed over the network, for failure messages.
+fn row_transfers(net: &Net) -> String {
+    let mut sum = [0u64; 6];
+    for n in net.nodes.iter().chain([&net.writer]) {
+        let m = n.metrics.snapshot();
+        for (total, value) in sum.iter_mut().zip([
+            m.row_offers_sent,
+            m.row_offers_accepted,
+            m.row_fetches,
+            m.row_fetches_failed,
+            m.rows_stored,
+            m.rows_rejected,
+        ]) {
+            *total += value;
+        }
+    }
+    format!(
+        "offers sent {}, accepted {}; fetches {}, failed {}; rows stored {}, rejected {}",
+        sum[0], sum[1], sum[2], sum[3], sum[4], sum[5]
+    )
+}
+
 async fn sample_all(net: &Net, d: DataIndex, which: &[usize]) -> Vec<bool> {
     let segment = net.feed.get(d).unwrap();
     join_all(which.iter().map(|&i| {
@@ -147,7 +173,7 @@ async fn custody_sampling_silence_and_withholding() {
     let every: Vec<u8> = (0..=u8::MAX).collect();
     push(&net, d, rows.clone(), &every).await;
     for r in 0..=u8::MAX {
-        assert_eq!(holders(&net, d, r), 4, "row {r}");
+        assert_eq!(holders(&net, d, r), 4, "row {r}; {}", row_transfers(&net));
     }
     assert!(sample_all(&net, d, &all).await.into_iter().all(|a| a));
     let served: u64 = net

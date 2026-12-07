@@ -1,0 +1,11 @@
+2026-12-05T20:08:52.125893Z  INFO subspace_farmer::data_slots: PoC-2: data slots max_pieces_in_sector=1000 history_slots=500 active_live_set_version=None active_live_set_len=None pieces_dir=Some("/private/tmp/claude-501/s/930307218185/scratchpad/poc2-run/pieces")
+2026-12-05T20:12:52.268378Z  INFO subspace_farmer::data_slots: PoC-2: active live-set version changed previous=None current=Some(1) len=Some(1)
+2026-12-05T20:16:57.509717Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: refilled data slots sector_index=0 version=1 refilled=500 unavailable=0 dead=0 time=244.73823775s
+2026-12-05T20:20:53.736840Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: refilled data slots sector_index=1 version=1 refilled=500 unavailable=0 dead=0 time=235.28235625s
+2026-12-05T20:20:53.736884Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=2 slots_refilled=1000 slots_unavailable=0 time=481.467736542s
+2026-12-05T20:25:40.862843Z  INFO subspace_farmer::data_slots: PoC-2: active live-set version changed previous=Some(1) current=Some(2) len=Some(0)
+2026-12-05T20:45:11.638095Z  INFO subspace_farmer::data_slots: PoC-2: active live-set version changed previous=Some(2) current=Some(3) len=Some(1)
+2026-12-05T20:49:18.992507Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: refilled data slots sector_index=0 version=3 refilled=500 unavailable=0 dead=500 time=245.680371209s
+2026-12-05T20:53:46.792352Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: refilled data slots sector_index=1 version=3 refilled=500 unavailable=0 dead=500 time=266.89317025s
+2026-12-05T20:53:46.792403Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=3 sector_count=2 sectors_rewritten=2 slots_refilled=1000 slots_unavailable=0 time=515.153386416s
+2026-12-05T20:06:25.534804Z  INFO subspace_farmer::data_slots: PoC-2: data slots max_pieces_in_sector=1000 history_slots=1000 active_live_set_version=None active_live_set_len=None pieces_dir=None

@@ -114,6 +114,11 @@ impl TryFrom<&[u8]> for Blake3Hash {
 impl Blake3Hash {
     /// Size of BLAKE3 hash output (in bytes).
     pub const SIZE: usize = 32;
+
+    /// Hash from its bytes
+    pub const fn new(bytes: [u8; Self::SIZE]) -> Self {
+        Self(bytes)
+    }
 }
 
 /// BLAKE3 hashing of a single value.

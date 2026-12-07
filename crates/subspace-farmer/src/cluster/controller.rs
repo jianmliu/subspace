@@ -14,10 +14,12 @@ use crate::cluster::cache::{ClusterCacheReadPieceRequest, ClusterCacheReadPieces
 use crate::cluster::nats_client::{
     GenericBroadcast, GenericNotification, GenericRequest, GenericStreamRequest, NatsClient,
 };
+use crate::data_slots::checked_data_segment_count;
 use crate::farm::{PieceCacheId, PieceCacheOffset};
 use crate::farmer_cache::FarmerCache;
 use crate::node_client::NodeClient;
 use anyhow::anyhow;
+use async_lock::Mutex as AsyncMutex;
 use async_nats::HeaderValue;
 use async_trait::async_trait;
 use futures::channel::mpsc;
@@ -27,15 +29,17 @@ use futures::{FutureExt, Stream, StreamExt, select, stream};
 use parity_scale_codec::{Decode, Encode};
 use parking_lot::Mutex;
 use rand::prelude::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Poll;
 use subspace_core_primitives::pieces::{Piece, PieceIndex};
-use subspace_core_primitives::segments::{SegmentHeader, SegmentIndex};
+use subspace_core_primitives::segments::{DataSegmentIndex, SegmentHeader, SegmentIndex};
+use subspace_core_primitives::{BlockHash, SlotNumber};
 use subspace_data_retrieval::piece_getter::PieceGetter;
 use subspace_rpc_primitives::{
-    FarmerAppInfo, RewardSignatureResponse, RewardSigningInfo, SlotInfo, SolutionResponse,
+    DataSegmentState, DataSlotsInfo, FarmerAppInfo, LiveSetMembership, LiveSetVersionInfo,
+    RewardSignatureResponse, RewardSigningInfo, SlotInfo, SolutionResponse, TicketSubmission,
 };
 use tracing::{debug, error, trace, warn};
 
@@ -88,6 +92,17 @@ struct ClusterControllerRewardSigningBroadcast {
 
 impl GenericBroadcast for ClusterControllerRewardSigningBroadcast {
     const SUBJECT: &'static str = "subspace.controller.reward-signing-info";
+}
+
+/// PoC-2: broadcast with the slot of every new best block, by controllers (storage tickets are
+/// accepted only for slots that have a block)
+#[derive(Debug, Clone, Encode, Decode)]
+struct ClusterControllerBlockSlotBroadcast {
+    slot: SlotNumber,
+}
+
+impl GenericBroadcast for ClusterControllerBlockSlotBroadcast {
+    const SUBJECT: &'static str = "subspace.controller.poc2-block-slot";
 }
 
 /// Broadcast with archived segment headers by controllers
@@ -148,6 +163,61 @@ impl GenericRequest for ClusterControllerSegmentHeadersRequest {
     const SUBJECT: &'static str = "subspace.controller.segment-headers";
     type Response = Vec<Option<SegmentHeader>>;
 }
+
+/// PoC-2: data-slot reads forwarded to the node (`NodeClient::data_slots_info` and friends)
+#[derive(Debug, Clone, Encode, Decode)]
+enum ClusterControllerDataSlotsRequest {
+    Info {
+        at: Option<BlockHash>,
+    },
+    /// Part of a live list: `max` segments from `offset` (a whole list of about 541,000 segments,
+    /// 4.3 MB, does not fit one NATS message)
+    LiveSetChunk {
+        version: u32,
+        at: Option<BlockHash>,
+        offset: u64,
+        max: u32,
+    },
+    LiveSetVersionInfo {
+        version: u32,
+        at: Option<BlockHash>,
+    },
+    LiveSetMemberships {
+        version: u32,
+        live_indexes: Vec<u64>,
+        at: Option<BlockHash>,
+    },
+    DataSegment {
+        index: DataSegmentIndex,
+        at: Option<BlockHash>,
+    },
+    /// A SCALE-encoded signed storage ticket for the node (`NodeClient::submit_ticket`)
+    SubmitTicket {
+        signed_ticket: Vec<u8>,
+    },
+}
+
+/// PoC-2: response to [`ClusterControllerDataSlotsRequest`], same variant as the request
+#[derive(Debug, Clone, Encode, Decode)]
+enum ClusterControllerDataSlotsResponse {
+    Info(DataSlotsInfo),
+    /// Total length of the list and the segments of the chunk asked for, `None` if the version is
+    /// unknown
+    LiveSetChunk(Option<(u64, Vec<DataSegmentIndex>)>),
+    LiveSetVersionInfo(Option<LiveSetVersionInfo>),
+    LiveSetMemberships(Option<Vec<Option<LiveSetMembership>>>),
+    DataSegment(Option<DataSegmentState>),
+    TicketSubmitted(TicketSubmission),
+}
+
+impl GenericRequest for ClusterControllerDataSlotsRequest {
+    const SUBJECT: &'static str = "subspace.controller.poc2-data-slots";
+    type Response = Result<ClusterControllerDataSlotsResponse, String>;
+}
+
+/// PoC-2: segments per [`ClusterControllerDataSlotsRequest::LiveSetChunk`], 8 bytes each: about
+/// 1 MiB per message, below the 2 MiB `max_payload` the cluster requires of NATS
+const LIVE_SET_CHUNK_SEGMENTS: u32 = 128 * 1024;
 
 /// Find piece with specified index in cache
 #[derive(Debug, Clone, Encode, Decode)]
@@ -602,6 +672,128 @@ impl NodeClient for ClusterNodeClient {
         // Acknowledgement is unnecessary/unsupported
         Ok(())
     }
+
+    async fn data_slots_info(&self, at: Option<BlockHash>) -> anyhow::Result<DataSlotsInfo> {
+        match self
+            .data_slots_request(ClusterControllerDataSlotsRequest::Info { at })
+            .await?
+        {
+            ClusterControllerDataSlotsResponse::Info(info) => Ok(info),
+            response => Err(anyhow!("Unexpected data slots response {response:?}")),
+        }
+    }
+
+    /// Fetched in chunks of `LIVE_SET_CHUNK_SEGMENTS`, a whole list being larger than a NATS
+    /// message; the list is bounded by the number of data segments on chain at `at`, as the
+    /// controller reports it (see `assemble_live_set_chunks`)
+    async fn live_set(
+        &self,
+        version: u32,
+        at: Option<BlockHash>,
+    ) -> anyhow::Result<Option<Vec<DataSegmentIndex>>> {
+        let max_len =
+            checked_data_segment_count(self.data_slots_info(at).await?.data_segment_count)?;
+        assemble_live_set_chunks(version, max_len, |offset| async move {
+            let response = self
+                .data_slots_request(ClusterControllerDataSlotsRequest::LiveSetChunk {
+                    version,
+                    at,
+                    offset,
+                    max: LIVE_SET_CHUNK_SEGMENTS,
+                })
+                .await?;
+            match response {
+                ClusterControllerDataSlotsResponse::LiveSetChunk(chunk) => Ok(chunk),
+                response => Err(anyhow!("Unexpected data slots response {response:?}")),
+            }
+        })
+        .await
+    }
+
+    async fn live_set_version_info(
+        &self,
+        version: u32,
+        at: Option<BlockHash>,
+    ) -> anyhow::Result<Option<LiveSetVersionInfo>> {
+        match self
+            .data_slots_request(ClusterControllerDataSlotsRequest::LiveSetVersionInfo {
+                version,
+                at,
+            })
+            .await?
+        {
+            ClusterControllerDataSlotsResponse::LiveSetVersionInfo(info) => Ok(info),
+            response => Err(anyhow!("Unexpected data slots response {response:?}")),
+        }
+    }
+
+    async fn live_set_memberships(
+        &self,
+        version: u32,
+        live_indexes: Vec<u64>,
+        at: Option<BlockHash>,
+    ) -> anyhow::Result<Option<Vec<Option<LiveSetMembership>>>> {
+        match self
+            .data_slots_request(ClusterControllerDataSlotsRequest::LiveSetMemberships {
+                version,
+                live_indexes,
+                at,
+            })
+            .await?
+        {
+            ClusterControllerDataSlotsResponse::LiveSetMemberships(memberships) => Ok(memberships),
+            response => Err(anyhow!("Unexpected data slots response {response:?}")),
+        }
+    }
+
+    async fn data_segment(
+        &self,
+        index: DataSegmentIndex,
+        at: Option<BlockHash>,
+    ) -> anyhow::Result<Option<DataSegmentState>> {
+        match self
+            .data_slots_request(ClusterControllerDataSlotsRequest::DataSegment { index, at })
+            .await?
+        {
+            ClusterControllerDataSlotsResponse::DataSegment(state) => Ok(state),
+            response => Err(anyhow!("Unexpected data slots response {response:?}")),
+        }
+    }
+
+    async fn submit_ticket(&self, signed_ticket: Vec<u8>) -> anyhow::Result<TicketSubmission> {
+        match self
+            .data_slots_request(ClusterControllerDataSlotsRequest::SubmitTicket { signed_ticket })
+            .await?
+        {
+            ClusterControllerDataSlotsResponse::TicketSubmitted(submission) => Ok(submission),
+            response => Err(anyhow!("Unexpected data slots response {response:?}")),
+        }
+    }
+
+    async fn subscribe_block_slots(
+        &self,
+    ) -> anyhow::Result<Pin<Box<dyn Stream<Item = SlotNumber> + Send + 'static>>> {
+        let subscription = self
+            .nats_client
+            .subscribe_to_broadcasts::<ClusterControllerBlockSlotBroadcast>(None, None)
+            .await?
+            .map(|broadcast| broadcast.slot);
+
+        Ok(Box::pin(subscription))
+    }
+}
+
+impl ClusterNodeClient {
+    // PoC-2
+    async fn data_slots_request(
+        &self,
+        request: ClusterControllerDataSlotsRequest,
+    ) -> anyhow::Result<ClusterControllerDataSlotsResponse> {
+        self.nats_client
+            .request(&request, None)
+            .await?
+            .map_err(|error| anyhow!("Data slots request failed on controller: {error}"))
+    }
 }
 
 /// Create controller service that handles things like broadcasting information (for example slot
@@ -632,6 +824,9 @@ where
             result = archived_segment_headers_broadcaster(nats_client, node_client, instance).fuse() => {
                 result
             },
+            result = block_slots_broadcaster(nats_client, node_client, instance).fuse() => {
+                result
+            },
             result = solution_response_forwarder(nats_client, node_client, instance).fuse() => {
                 result
             },
@@ -642,6 +837,9 @@ where
                 result
             },
             result = segment_headers_responder(nats_client, node_client).fuse() => {
+                result
+            },
+            result = data_slots_responder(nats_client, node_client).fuse() => {
                 result
             },
             result = find_piece_responder(nats_client, farmer_caches).fuse() => {
@@ -663,6 +861,9 @@ where
                 result
             },
             result = segment_headers_responder(nats_client, node_client).fuse() => {
+                result
+            },
+            result = data_slots_responder(nats_client, node_client).fuse() => {
                 result
             },
             result = find_piece_responder(nats_client, farmer_caches).fuse() => {
@@ -710,6 +911,38 @@ where
             .await
         {
             warn!(%slot, %error, "Failed to broadcast slot info");
+        }
+    }
+
+    Ok(())
+}
+
+/// PoC-2: broadcast the slot of every new best block. Storage tickets are optional: if the node
+/// does not support block slots, this logs once and does nothing, rather than stop the controller.
+async fn block_slots_broadcaster<NC>(
+    nats_client: &NatsClient,
+    node_client: &NC,
+    instance: &str,
+) -> anyhow::Result<()>
+where
+    NC: NodeClient,
+{
+    let mut block_slots = match node_client.subscribe_block_slots().await {
+        Ok(block_slots) => block_slots,
+        Err(error) => {
+            warn!(%error, "PoC-2: no block slots from the node, farmers submit no storage tickets");
+            return futures::future::pending().await;
+        }
+    };
+
+    while let Some(slot) = block_slots.next().await {
+        trace!(%slot, "New block slot");
+
+        if let Err(error) = nats_client
+            .broadcast(&ClusterControllerBlockSlotBroadcast { slot }, instance)
+            .await
+        {
+            warn!(%slot, %error, "Failed to broadcast block slot");
         }
     }
 
@@ -909,6 +1142,181 @@ where
         .await
 }
 
+/// PoC-2: reassemble the live list of `version` from chunks `fetch_chunk(offset)` returns (the
+/// list's total length and the segments from `offset`, `None` if the version is not served).
+///
+/// The total of the first chunk is pinned: it must be at most `max_len` (the number of data
+/// segments on chain, which bounds every list) and every later chunk must report the same total.
+/// Every chunk before the end must be non-empty and fit what is left of the list. So every request
+/// grows the list, and at most `max_len` segments are ever taken: the loop always ends.
+async fn assemble_live_set_chunks<F, Fut>(
+    version: u32,
+    max_len: u64,
+    mut fetch_chunk: F,
+) -> anyhow::Result<Option<Vec<DataSegmentIndex>>>
+where
+    F: FnMut(u64) -> Fut,
+    Fut: Future<Output = anyhow::Result<Option<(u64, Vec<DataSegmentIndex>)>>>,
+{
+    let mut segments = Vec::new();
+    let mut pinned_total = None;
+    loop {
+        let offset = segments.len() as u64;
+        let Some((total, chunk)) = fetch_chunk(offset).await? else {
+            if pinned_total.is_none() {
+                return Ok(None);
+            }
+            return Err(anyhow!(
+                "Live list of version {version} no longer served after {offset} segments"
+            ));
+        };
+        let total = match pinned_total {
+            None => {
+                if total > max_len {
+                    return Err(anyhow!(
+                        "Live list of version {version} has {total} segments, more than the \
+                        {max_len} data segments on chain"
+                    ));
+                }
+                *pinned_total.insert(total)
+            }
+            Some(pinned_total) if pinned_total != total => {
+                return Err(anyhow!(
+                    "Live list of version {version} changed length from {pinned_total} to {total} \
+                    between chunks"
+                ));
+            }
+            Some(pinned_total) => pinned_total,
+        };
+        // `offset <= total` holds: every chunk taken fit what was left
+        let remaining = total - offset;
+        if chunk.len() as u64 > remaining.min(u64::from(LIVE_SET_CHUNK_SEGMENTS)) {
+            return Err(anyhow!(
+                "Live list chunk of {} segments at {offset} does not fit a list of {total}",
+                chunk.len()
+            ));
+        }
+        if remaining == 0 {
+            return Ok(Some(segments));
+        }
+        if chunk.is_empty() {
+            return Err(anyhow!(
+                "Empty live list chunk at {offset} of a list of {total} segments"
+            ));
+        }
+        segments.extend(chunk);
+        if segments.len() as u64 == total {
+            return Ok(Some(segments));
+        }
+    }
+}
+
+/// PoC-2: answers [`ClusterControllerDataSlotsRequest`] from the node. The last
+/// [`LIVE_SET_CACHE_VERSIONS`] live lists fetched are kept, so that their chunks do not each fetch
+/// the whole list again (a version's list never changes), also while farmers fetch different
+/// versions.
+async fn data_slots_responder<NC>(nats_client: &NatsClient, node_client: &NC) -> anyhow::Result<()>
+where
+    NC: NodeClient,
+{
+    let last_live_set = &LastLiveSet::default();
+    nats_client
+        .request_responder(
+            None,
+            Some("subspace.controller".to_string()),
+            |request: ClusterControllerDataSlotsRequest| async move {
+                let response = match request {
+                    ClusterControllerDataSlotsRequest::Info { at } => node_client
+                        .data_slots_info(at)
+                        .await
+                        .map(ClusterControllerDataSlotsResponse::Info),
+                    ClusterControllerDataSlotsRequest::LiveSetChunk {
+                        version,
+                        at,
+                        offset,
+                        max,
+                    } => live_set_chunk(node_client, last_live_set, version, at, offset, max)
+                        .await
+                        .map(ClusterControllerDataSlotsResponse::LiveSetChunk),
+                    ClusterControllerDataSlotsRequest::LiveSetVersionInfo { version, at } => {
+                        node_client
+                            .live_set_version_info(version, at)
+                            .await
+                            .map(ClusterControllerDataSlotsResponse::LiveSetVersionInfo)
+                    }
+                    ClusterControllerDataSlotsRequest::LiveSetMemberships {
+                        version,
+                        live_indexes,
+                        at,
+                    } => node_client
+                        .live_set_memberships(version, live_indexes, at)
+                        .await
+                        .map(ClusterControllerDataSlotsResponse::LiveSetMemberships),
+                    ClusterControllerDataSlotsRequest::DataSegment { index, at } => node_client
+                        .data_segment(index, at)
+                        .await
+                        .map(ClusterControllerDataSlotsResponse::DataSegment),
+                    ClusterControllerDataSlotsRequest::SubmitTicket { signed_ticket } => {
+                        node_client
+                            .submit_ticket(signed_ticket)
+                            .await
+                            .map(ClusterControllerDataSlotsResponse::TicketSubmitted)
+                    }
+                };
+                Some(response.map_err(|error| error.to_string()))
+            },
+        )
+        .await
+}
+
+/// PoC-2: number of live lists [`LastLiveSet`] keeps
+const LIVE_SET_CACHE_VERSIONS: usize = 4;
+
+/// PoC-2: the last live lists the controller fetched, with their versions, most recent last. The
+/// lock is held while a missing list is fetched, so that concurrent chunk requests fetch it once.
+type LastLiveSet = AsyncMutex<VecDeque<(u32, Arc<Vec<DataSegmentIndex>>)>>;
+
+/// PoC-2: `max` segments of the live list of `version` from `offset`, with the list's length
+async fn live_set_chunk<NC>(
+    node_client: &NC,
+    last_live_set: &LastLiveSet,
+    version: u32,
+    at: Option<BlockHash>,
+    offset: u64,
+    max: u32,
+) -> anyhow::Result<Option<(u64, Vec<DataSegmentIndex>)>>
+where
+    NC: NodeClient,
+{
+    let mut last_live_set = last_live_set.lock().await;
+    let cached = last_live_set
+        .iter()
+        .find(|(cached_version, _segments)| *cached_version == version)
+        .map(|(_version, segments)| Arc::clone(segments));
+    let segments = match cached {
+        Some(segments) => segments,
+        None => {
+            let Some(segments) = node_client.live_set(version, at).await? else {
+                return Ok(None);
+            };
+            let segments = Arc::new(segments);
+            if last_live_set.len() >= LIVE_SET_CACHE_VERSIONS {
+                last_live_set.pop_front();
+            }
+            last_live_set.push_back((version, Arc::clone(&segments)));
+            segments
+        }
+    };
+    drop(last_live_set);
+    let max = max.min(LIVE_SET_CHUNK_SEGMENTS);
+    let start = usize::try_from(offset)
+        .unwrap_or(usize::MAX)
+        .min(segments.len());
+    let end = start.saturating_add(max as usize).min(segments.len());
+    let chunk = segments[start..end].to_vec();
+    Ok(Some((segments.len() as u64, chunk)))
+}
+
 async fn find_piece_responder(
     nats_client: &NatsClient,
     farmer_caches: &[(&str, &FarmerCache)],
@@ -1023,4 +1431,143 @@ where
             },
         )
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data_slots::tests::{MockNode, live_list};
+
+    /// PoC-2: chunks of a live list reassemble into the list, the node being asked once
+    #[tokio::test]
+    async fn live_set_chunks_reassemble() {
+        let node = MockNode::new(live_list());
+        let last_live_set = LastLiveSet::default();
+        let mut segments = Vec::new();
+        loop {
+            let (total, chunk) =
+                live_set_chunk(&node, &last_live_set, 1, None, segments.len() as u64, 2)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert!(chunk.len() <= 2);
+            segments.extend(chunk);
+            if segments.len() as u64 == total {
+                break;
+            }
+        }
+        assert_eq!(segments, live_list());
+        // Past the end: empty; unknown version: none
+        let (total, chunk) = live_set_chunk(&node, &last_live_set, 1, None, u64::MAX, 2)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(total, live_list().len() as u64);
+        assert!(chunk.is_empty());
+        assert!(
+            live_set_chunk(&node, &last_live_set, 9, None, 0, 2)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// Scripted controller for [`assemble_live_set_chunks`]: answers request `n` with
+    /// `replies[n]`, counting requests
+    async fn assemble(
+        max_len: u64,
+        replies: Vec<Option<(u64, Vec<DataSegmentIndex>)>>,
+    ) -> (anyhow::Result<Option<Vec<DataSegmentIndex>>>, usize) {
+        let replies = parking_lot::Mutex::new(replies.into_iter());
+        let requests = std::sync::atomic::AtomicUsize::new(0);
+        let result = assemble_live_set_chunks(1, max_len, |_offset| {
+            requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // Past the script: the reply that used to loop forever (total below what was taken)
+            let reply = replies.lock().next().unwrap_or(Some((1, Vec::new())));
+            async move { Ok(reply) }
+        })
+        .await;
+        (result, requests.into_inner())
+    }
+
+    fn segments(range: std::ops::Range<u64>) -> Vec<DataSegmentIndex> {
+        range.map(DataSegmentIndex).collect()
+    }
+
+    /// Re-review item 1: the client's reassembly ends on a controller that changes the total,
+    /// returns empty chunks or reports a list longer than the data segments on chain
+    #[tokio::test]
+    async fn live_set_chunk_client_always_ends() {
+        // Well-behaved
+        let (result, requests) = assemble(
+            10,
+            vec![Some((5, segments(0..3))), Some((5, segments(3..5)))],
+        )
+        .await;
+        assert_eq!(result.unwrap().unwrap(), segments(0..5));
+        assert_eq!(requests, 2);
+        let (result, _) = assemble(10, vec![Some((0, Vec::new()))]).await;
+        assert_eq!(result.unwrap().unwrap(), Vec::new());
+        let (result, _) = assemble(10, vec![None]).await;
+        assert!(result.unwrap().is_none());
+
+        // A later reply's total below what was taken (formerly an endless loop)
+        let (result, requests) =
+            assemble(10, vec![Some((5, segments(0..3))), Some((1, Vec::new()))]).await;
+        assert!(result.is_err());
+        assert_eq!(requests, 2);
+        // A later reply's total above the first
+        let (result, requests) = assemble(
+            100,
+            vec![Some((5, segments(0..3))), Some((50, segments(3..5)))],
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(requests, 2);
+        // Empty chunk before the end
+        let (result, requests) =
+            assemble(10, vec![Some((5, segments(0..3))), Some((5, Vec::new()))]).await;
+        assert!(result.is_err());
+        assert_eq!(requests, 2);
+        // Chunk larger than what is left
+        let (result, _) = assemble(10, vec![Some((2, segments(0..3)))]).await;
+        assert!(result.is_err());
+        // Total above the data segments on chain: rejected before anything is accumulated
+        let (result, requests) = assemble(10, vec![Some((u64::MAX, segments(0..3)))]).await;
+        assert!(result.is_err());
+        assert_eq!(requests, 1);
+        // Version no longer served midway
+        let (result, _) = assemble(10, vec![Some((5, segments(0..3))), None]).await;
+        assert!(result.is_err());
+    }
+
+    /// Re-review item 4: chunks of several versions requested alternately are all kept (up to
+    /// [`LIVE_SET_CACHE_VERSIONS`]), so they do not evict each other
+    #[tokio::test]
+    async fn live_set_chunks_of_several_versions_are_cached() {
+        use crate::data_slots::tests::list_v2;
+
+        let node = MockNode::new(live_list());
+        node.add_version(2, list_v2());
+        let last_live_set = LastLiveSet::default();
+        for _ in 0..3 {
+            for (version, list) in [(1, live_list()), (2, list_v2())] {
+                let (total, chunk) = live_set_chunk(&node, &last_live_set, version, None, 0, 2)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(total, list.len() as u64);
+                assert_eq!(chunk, list[..2]);
+            }
+        }
+        assert_eq!(last_live_set.lock().await.len(), 2);
+        for version in 3..10 {
+            node.add_version(version, list_v2());
+            live_set_chunk(&node, &last_live_set, version, None, 0, 2)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        assert_eq!(last_live_set.lock().await.len(), LIVE_SET_CACHE_VERSIONS);
+    }
 }

@@ -17,44 +17,13 @@ use subspace_core_primitives::segments::SegmentCommitment;
 use subspace_kzg::{Kzg, Scalar};
 use subspace_verification::is_record_commitment_hash_valid;
 
-/// Status of a data segment (AIP-3 Section 4, AIP-6 Section 5.1).
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-pub enum SegmentStatus {
-    /// Archived, not confirmed available
-    Pending,
-    /// Confirmed available
-    Live,
-    /// Recoverability shown by solutions
-    Plotted,
-    /// Predicate fired; still counts for solutions
-    SoftExpired,
-    /// Left the live set
-    HardExpired,
-    /// Shown under-replicated; left the live set
-    Demoted,
-    /// Never confirmed
-    Dropped,
-}
+/// Status of a data segment (AIP-3 Section 4, AIP-6 Section 5.1). PoC-2: one definition, shared
+/// with the runtime and the `no_std` verifier.
+pub use subspace_core_primitives::data_slots::DataSegmentStatus as SegmentStatus;
 
-impl SegmentStatus {
-    /// Whether pieces of a segment in this status count for solutions
-    pub fn counts_for_solutions(self) -> bool {
-        matches!(self, Self::Live | Self::Plotted | Self::SoftExpired)
-    }
-}
-
-/// What a data-slot solution carries in addition to `Solution`.
-#[derive(Debug, Clone)]
-pub struct DataSlotWitness {
-    /// Live-set version the slot was filled at
-    pub version: u32,
-    /// Length of the live list of that version
-    pub live_set_len: u64,
-    /// Merkle path of the data segment in that live list
-    pub live_set_proof: Vec<Blake3Hash>,
-    /// The data segment the piece belongs to
-    pub data_segment: DataSegmentIndex,
-}
+/// What a data-slot solution carries in addition to the history-slot fields; PoC-2 moved it into
+/// `Solution::data_slot`.
+pub use subspace_core_primitives::solutions::DataSlotWitness;
 
 /// Chain state the verifier needs.
 pub struct DataSlotCheckParams<'a> {
@@ -121,17 +90,18 @@ pub fn verify_data_slot_piece(
     let root = (params.live_root)(witness.version).ok_or(DataSlotError::UnknownVersion)?;
     let target = derive_data_slot(sector_id, offset, witness.version, witness.live_set_len)
         .ok_or(DataSlotError::EmptyLiveSet)?;
+    let data_segment = witness.data_segment;
     if !verify_membership(
         &root,
         witness.live_set_len,
         target.live_index,
-        witness.data_segment,
+        data_segment,
         &witness.live_set_proof,
     ) {
         return Err(DataSlotError::NotInLiveSet);
     }
     let (segment_commitment, status) =
-        (params.data_segment)(witness.data_segment).ok_or(DataSlotError::UnknownSegment)?;
+        (params.data_segment)(data_segment).ok_or(DataSlotError::UnknownSegment)?;
     if !status.counts_for_solutions() {
         return Err(DataSlotError::SegmentNotLive(status));
     }

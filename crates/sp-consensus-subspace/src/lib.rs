@@ -42,6 +42,13 @@ use subspace_proof_of_space::Table;
 #[cfg(feature = "std")]
 use subspace_proof_of_space::shim::ShimTable;
 use subspace_verification::VerifySolutionParams;
+// PoC-2
+use subspace_core_primitives::data_slots::DataSegmentStatus;
+use subspace_core_primitives::pieces::RecordCommitment;
+use subspace_core_primitives::segments::DataSegmentIndex;
+use subspace_core_primitives::solutions::DataSlotWitness;
+/// PoC-2: re-exported for runtime API implementations
+pub use subspace_verification::DataSlotPieceCheckParams;
 
 /// The `ConsensusEngineId` of Subspace.
 const SUBSPACE_ENGINE_ID: ConsensusEngineId = *b"SUB_";
@@ -221,6 +228,111 @@ where
     }
 }
 
+/// PoC-2: a storage ticket (AIP-6 Section 5.4.1): an audit result from a data slot whose chunk
+/// lies within the era's ticket range, for a segment whose blob is `Live` and not yet
+/// `Recoverable`. It has the fields of a solution and is verified like one, but adds no fork weight
+/// and earns no block or vote reward. Unlike a vote it is not bound to a fork: it may be included
+/// within `W_t` eras of its slot. Identified by `(public_key, sector_index, piece_offset, slot)`.
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode, TypeInfo, DecodeWithMemTracking)]
+pub enum Ticket<RewardAddress> {
+    /// V0 of the storage ticket.
+    V0 {
+        /// Slot whose audit produced the ticket
+        slot: Slot,
+        /// The data-slot solution (`Solution::data_slot` must be present)
+        solution: Solution<RewardAddress>,
+        /// Proof of time of `slot`, from which the audit challenge is derived
+        proof_of_time: PotOutput,
+    },
+}
+
+impl<RewardAddress> Ticket<RewardAddress>
+where
+    RewardAddress: Encode,
+{
+    /// Solution contained within.
+    pub fn solution(&self) -> &Solution<RewardAddress> {
+        let Self::V0 { solution, .. } = self;
+        solution
+    }
+
+    /// Slot whose audit produced the ticket.
+    pub fn slot(&self) -> &Slot {
+        let Self::V0 { slot, .. } = self;
+        slot
+    }
+
+    /// Hash of the ticket, signed with the farmer's reward key.
+    pub fn hash(&self) -> H256 {
+        hashing::blake2_256(&self.encode()).into()
+    }
+}
+
+/// PoC-2: a storage ticket signed with the farmer's reward key.
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode, TypeInfo, DecodeWithMemTracking)]
+pub struct SignedTicket<RewardAddress> {
+    /// The ticket
+    pub ticket: Ticket<RewardAddress>,
+    /// Reward signature over `ticket.hash()`
+    pub signature: RewardSignature,
+}
+
+/// PoC-2: why a storage ticket is invalid (AIP-6 Section 5.4.1).
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Encode, Decode, TypeInfo)]
+pub enum TicketError {
+    /// Not from a data slot (`Solution::data_slot` is `None`)
+    NotDataSlot,
+    /// `T_blk` tickets are already in the block
+    BlockFull,
+    /// The slot has no block on this chain, or the PoT output does not match its block
+    UnknownTicketSlot,
+    /// More than `W_t` eras after its slot
+    OutsideWindow,
+    /// Counted before
+    Duplicate,
+    /// The segment's blob is not `Live` or `Plotted`, or the segment belongs to no blob
+    NotCandidate,
+    /// The slot is not after the blob became `Live`
+    SlotBeforeLive,
+    /// Bad ticket signature
+    BadSignature,
+    /// The solution does not verify at the ticket range (version, witness, proofs, range)
+    InvalidSolution,
+    /// The sector's history size or the witness's live-set version is newer than the ticket
+    /// slot's block: the data was plotted after the slot
+    PlottedAfterSlot,
+}
+
+impl From<TicketError> for sp_runtime::transaction_validity::TransactionValidityError {
+    fn from(error: TicketError) -> Self {
+        use sp_runtime::transaction_validity::InvalidTransaction;
+        Self::Invalid(match error {
+            TicketError::NotDataSlot => InvalidTransaction::Call,
+            TicketError::BlockFull => InvalidTransaction::ExhaustsResources,
+            TicketError::UnknownTicketSlot => InvalidTransaction::Future,
+            TicketError::OutsideWindow => InvalidTransaction::Stale,
+            TicketError::Duplicate => InvalidTransaction::Stale,
+            TicketError::NotCandidate => InvalidTransaction::Stale,
+            TicketError::SlotBeforeLive => InvalidTransaction::Call,
+            TicketError::BadSignature => InvalidTransaction::BadProof,
+            TicketError::InvalidSolution => InvalidTransaction::BadProof,
+            TicketError::PlottedAfterSlot => InvalidTransaction::BadProof,
+        })
+    }
+}
+
+/// PoC-2: why a node did not put a storage ticket into its transaction pool
+/// (`SubspaceApi::submit_ticket_extrinsic`).
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Encode, Decode, TypeInfo)]
+pub enum TicketSubmissionError {
+    /// Invalid at the node's best block
+    Invalid(TicketError),
+    /// Valid at the node's best block, but the transaction pool refused it: already in the pool,
+    /// the farmer's pool quota slot taken by another of its tickets, the pool full, or invalid
+    /// in the pool's own validation (for the block after the best block). The node logs why.
+    RefusedByPool,
+}
+
 /// Signed farmer vote.
 #[derive(Debug, Clone, Eq, PartialEq, Encode, Decode, TypeInfo, DecodeWithMemTracking)]
 pub struct SignedVote<Number, Hash, RewardAddress> {
@@ -364,6 +476,7 @@ impl<RewardAddress> From<&Solution<RewardAddress>> for WrappedSolution {
             chunk: solution.chunk,
             chunk_witness: solution.chunk_witness,
             proof_of_space: solution.proof_of_space,
+            data_slot: solution.data_slot.clone(),
         })
     }
 }
@@ -437,6 +550,50 @@ impl PotExtension {
     }
 }
 
+/// PoC-2: see [`consensus::data_segment_commitment`].
+#[cfg(feature = "std")]
+pub fn derive_data_segment_commitment(
+    kzg: &Kzg,
+    source_record_commitments: &[RecordCommitment],
+) -> Option<SegmentCommitment> {
+    use std::num::NonZeroUsize;
+    use std::sync::OnceLock;
+    use subspace_core_primitives::hashes::blake3_254_hash_to_scalar;
+    use subspace_core_primitives::segments::{ArchivedHistorySegment, RecordedHistorySegment};
+    use subspace_erasure_coding::ErasureCoding;
+    use subspace_kzg::{Commitment, Scalar};
+
+    static ERASURE_CODING: OnceLock<ErasureCoding> = OnceLock::new();
+
+    if source_record_commitments.len() != RecordedHistorySegment::NUM_RAW_RECORDS {
+        return None;
+    }
+    let erasure_coding = ERASURE_CODING.get_or_init(|| {
+        ErasureCoding::new(
+            NonZeroUsize::new(ArchivedHistorySegment::NUM_PIECES.ilog2() as usize)
+                .expect("Not zero; qed"),
+        )
+        .expect("Valid scale; qed")
+    });
+    let source = source_record_commitments
+        .iter()
+        .map(|commitment| Commitment::try_from(commitment).ok())
+        .collect::<Option<Vec<_>>>()?;
+    let extended = erasure_coding.extend_commitments(&source).ok()?;
+    let polynomial = kzg
+        .poly(
+            &extended
+                .iter()
+                .map(|commitment| {
+                    Scalar::try_from(blake3_254_hash_to_scalar(&commitment.to_bytes()))
+                        .expect("Created by dedicated hash function; qed")
+                })
+                .collect::<Vec<_>>(),
+        )
+        .ok()?;
+    kzg.commit(&polynomial).ok().map(SegmentCommitment::from)
+}
+
 /// Consensus-related runtime interface
 #[runtime_interface]
 pub trait Consensus {
@@ -495,6 +652,32 @@ pub trait Consensus {
                 )
                 .map_err(|error| error.to_string()),
             }
+        }
+    }
+
+    /// PoC-2: commitment of a data segment built from its source record commitments (AIP-6
+    /// Section 3): extend them to the segment's 256 record commitments by erasure coding, then
+    /// commit to their hashes, as the archiver does for history segments. `None` if the number of
+    /// commitments is wrong or one is not a valid commitment.
+    fn data_segment_commitment(
+        &mut self,
+        source_record_commitments: PassFatPointerAndDecode<Vec<RecordCommitment>>,
+    ) -> AllocateAndReturnByCodec<Option<SegmentCommitment>> {
+        #[cfg(feature = "runtime-benchmarks")]
+        {
+            derive_data_segment_commitment(kzg_instance(), &source_record_commitments)
+        }
+
+        #[cfg(not(feature = "runtime-benchmarks"))]
+        {
+            use sp_externalities::ExternalitiesExt;
+
+            let kzg = &self
+                .extension::<KzgExtension>()
+                .expect("No `KzgExtension` associated for the current context!")
+                .0;
+
+            derive_data_segment_commitment(kzg, &source_record_commitments)
         }
     }
 
@@ -564,7 +747,7 @@ impl PotParameters {
 
 sp_api::decl_runtime_apis! {
     /// API necessary for block authorship with Subspace.
-    #[api_version(2)]
+    #[api_version(3)]
     pub trait SubspaceApi<RewardAddress: Encode + Decode> {
         /// Proof of time parameters
         fn pot_parameters() -> PotParameters;
@@ -609,6 +792,62 @@ sp_api::decl_runtime_apis! {
         /// Returns the consumed weight of the block.
         /// Available from api_version >= 2
         fn block_weight() -> Weight;
+
+        /// PoC-2: number of history slots `H = ⌊φ · M⌋` (AIP-3 Section 5); equals
+        /// `max_pieces_in_sector` while sectors have no data slots. The runtime is its one source.
+        fn history_slots() -> u16;
+
+        /// PoC-2: chain state a data-slot witness names, for verifying a solution in the block
+        /// built on top of the block this is called at (block import, slot worker).
+        fn data_slot_piece_check_params(witness: DataSlotWitness) -> DataSlotPieceCheckParams;
+
+        /// PoC-2: latest live-set version active for solutions in the block built on top of the
+        /// block this is called at; farmers fill data slots at it.
+        fn active_live_set_version() -> Option<u32>;
+
+        /// PoC-2: live list of a live-set version, in increasing order. Reads the version's whole
+        /// tree; prefer `live_set_memberships`. `None` as there.
+        fn live_set(version: u32) -> Option<Vec<DataSegmentIndex>>;
+
+        /// PoC-2: the data segments at `live_indexes` of a live-set version and their proofs,
+        /// each read along one path of the version's tree (AIP-3 Section 4a), in request order
+        /// (`None` for an index out of range). `None` if the version is unknown or its tree is no
+        /// longer kept: the runtime keeps the items of the active version, the one before it and
+        /// newer ones, and only the root and length of older versions.
+        fn live_set_memberships(
+            version: u32,
+            live_indexes: Vec<u64>,
+        ) -> Option<Vec<Option<(DataSegmentIndex, subspace_core_primitives::solutions::LiveSetProof)>>>;
+
+        /// PoC-2: number of data segments ever registered; every data segment index, so every
+        /// entry of any live list, is below it.
+        fn data_segment_count() -> u64;
+
+        /// PoC-2: submit a storage ticket as an unsigned extrinsic (AIP-6 Section 5.4.4, stage
+        /// E1). Only useful in an offchain context. The ticket is first checked at this block,
+        /// so that a rejection says why; then the transaction pool validates it again.
+        ///
+        /// Changed in place (it returned `()`) without a version bump: like every PoC-2 method
+        /// here it is new in `api_version(3)`, which no deployed chain has.
+        fn submit_ticket_extrinsic(
+            signed_ticket: SignedTicket<RewardAddress>,
+        ) -> Result<(), TicketSubmissionError>;
+
+        /// PoC-2: the ticket range `r_t` of the current era (AIP-6 Section 5.4.1), `None` while
+        /// it cannot be computed yet.
+        fn ticket_range() -> Option<SolutionRange>;
+
+        /// PoC-2: the measured plotting rate `R̂` in sectors per day (AIP-6 Section 6), `None`
+        /// while the estimator's window has too little data.
+        fn plotting_rate_estimate() -> Option<u64>;
+
+        /// PoC-2: root and length of a live-set version's list, without decoding the list.
+        fn live_set_version_info(
+            version: u32,
+        ) -> Option<(subspace_core_primitives::hashes::Blake3Hash, u64)>;
+
+        /// PoC-2: commitment and status of a data segment.
+        fn data_segment(index: DataSegmentIndex) -> Option<(SegmentCommitment, DataSegmentStatus)>;
     }
 }
 

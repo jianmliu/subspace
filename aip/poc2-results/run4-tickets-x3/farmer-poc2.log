@@ -1,0 +1,229 @@
+2026-12-06T01:20:59.022082Z  INFO subspace_farmer::data_slots: PoC-2: data slots max_pieces_in_sector=1000 history_slots=500 active_live_set_version=None active_live_set_len=None data_segment_count=0 pieces_dir=Some("/private/tmp/claude-501/s/930307218185/scratchpad/poc2-run5/pieces")
+2026-12-06T01:20:59.405041Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: submitting storage tickets for block slots max_tickets_per_slot=4
+2026-12-06T01:22:30.257314Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=655 candidate_sectors=1 submitted=0 time=9.335334ms
+2026-12-06T01:22:30.747857Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=656 candidate_sectors=1 submitted=0 time=8.794375ms
+2026-12-06T01:22:47.506517Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=686 candidate_sectors=1 submitted=0 time=8.682417ms
+2026-12-06T01:23:19.364485Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=743 candidate_sectors=1 submitted=0 time=12.228667ms
+2026-12-06T01:23:31.474395Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=765 candidate_sectors=1 submitted=0 time=9.905416ms
+2026-12-06T01:23:34.124216Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=770 candidate_sectors=1 submitted=0 time=10.459833ms
+2026-12-06T01:23:35.114654Z  INFO subspace_farmer::data_slots: PoC-2: active live-set version changed previous=None current=Some(1) len=Some(1)
+2026-12-06T01:23:52.029622Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=802 candidate_sectors=1 submitted=0 time=25.979041ms
+2026-12-06T01:23:56.480420Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=810 candidate_sectors=1 submitted=0 time=10.055625ms
+2026-12-06T01:24:05.381687Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=826 candidate_sectors=1 submitted=0 time=29.202125ms
+2026-12-06T01:24:10.395584Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=835 candidate_sectors=1 submitted=0 time=10.3925ms
+2026-12-06T01:24:19.340517Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=851 candidate_sectors=1 submitted=0 time=10.66975ms
+2026-12-06T01:24:26.625970Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=864 candidate_sectors=1 submitted=0 time=20.045667ms
+2026-12-06T01:24:31.628335Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=873 candidate_sectors=1 submitted=0 time=19.082334ms
+2026-12-06T01:24:42.806435Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=893 candidate_sectors=1 submitted=0 time=18.801417ms
+2026-12-06T01:24:47.257709Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=901 candidate_sectors=1 submitted=0 time=9.306917ms
+2026-12-06T01:24:50.087149Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=906 candidate_sectors=1 submitted=0 time=32.999208ms
+2026-12-06T01:24:53.435841Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=912 candidate_sectors=1 submitted=0 time=33.699875ms
+2026-12-06T01:24:56.213402Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=917 candidate_sectors=1 submitted=0 time=19.869625ms
+2026-12-06T01:24:57.917105Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=918 candidate_sectors=1 submitted=0 time=1.157683667s
+2026-12-06T01:24:58.997649Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=922 candidate_sectors=1 submitted=0 time=9.835667ms
+2026-12-06T01:25:03.945882Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=930 candidate_sectors=1 submitted=0 time=487.543459ms
+2026-12-06T01:25:05.171421Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=933 candidate_sectors=1 submitted=0 time=13.188333ms
+2026-12-06T01:25:12.352824Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: refilled data slots sector_index=0 version=1 refilled=500 unavailable=0 dead=0 time=96.261238042s
+2026-12-06T01:25:16.405670Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=951 candidate_sectors=1 submitted=0 time=1.132497167s
+2026-12-06T01:25:31.774680Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=955 candidate_sectors=1 submitted=4 time=14.317938542s
+2026-12-06T01:25:45.717295Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=973 candidate_sectors=1 submitted=4 time=13.942493083s
+2026-12-06T01:25:56.300353Z  WARN {farm_index=0}: subspace_farmer::single_disk_farm::farming: Failed to send solution to node, skipping further proving for this slot slot=1024 sector_index=0 error=ErrorObject { code: ServerError(9001), message: "Solution was ignored", data: None }
+2026-12-06T01:25:58.398060Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=997 candidate_sectors=1 submitted=3 time=12.680656791s
+2026-12-06T01:26:08.378365Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1023 candidate_sectors=1 submitted=3 time=9.9801975s
+2026-12-06T01:26:17.851694Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1044 candidate_sectors=1 submitted=3 time=9.473206834s
+2026-12-06T01:26:24.165289Z  WARN {farm_index=0}: subspace_farmer::single_disk_farm::farming: Failed to send solution to node, skipping further proving for this slot slot=1074 sector_index=0 error=ErrorObject { code: ServerError(9001), message: "Solution was ignored", data: None }
+2026-12-06T01:26:30.784991Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1056 candidate_sectors=1 submitted=4 time=12.933171875s
+2026-12-06T01:26:44.473311Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1073 candidate_sectors=1 submitted=4 time=13.688202583s
+2026-12-06T01:26:58.181704Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1101 candidate_sectors=1 submitted=4 time=13.708281417s
+2026-12-06T01:27:02.072023Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: refilled data slots sector_index=1 version=1 refilled=500 unavailable=0 dead=0 time=108.303662084s
+2026-12-06T01:27:02.072206Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=2 slots_refilled=1000 slots_unavailable=0 time=206.9563275s
+2026-12-06T01:27:12.397416Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1124 candidate_sectors=1 submitted=4 time=14.215571875s
+2026-12-06T01:27:26.358959Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1160 candidate_sectors=2 submitted=4 time=13.961384375s
+2026-12-06T01:27:33.198868Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=1.115998209s
+2026-12-06T01:27:40.952685Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1184 candidate_sectors=2 submitted=4 time=14.593639958s
+2026-12-06T01:27:55.247116Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1202 candidate_sectors=2 submitted=4 time=14.294337417s
+2026-12-06T01:28:04.325503Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=1.122703333s
+2026-12-06T01:28:04.965740Z  WARN {farm_index=0}: subspace_farmer::single_disk_farm::farming: Failed to send solution to node, skipping further proving for this slot slot=1254 sector_index=0 error=ErrorObject { code: ServerError(9001), message: "Solution was ignored", data: None }
+2026-12-06T01:28:06.373231Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1236 candidate_sectors=2 submitted=3 time=11.126026709s
+2026-12-06T01:28:18.194561Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1253 candidate_sectors=2 submitted=4 time=11.821227292s
+2026-12-06T01:28:29.283250Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1277 candidate_sectors=2 submitted=4 time=11.088616959s
+2026-12-06T01:28:35.439950Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=1.110156541s
+2026-12-06T01:28:42.921620Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1289 candidate_sectors=2 submitted=4 time=13.638449708s
+2026-12-06T01:28:48.500200Z  WARN {farm_index=0}: subspace_farmer::single_disk_farm::farming: Failed to send solution to node, skipping further proving for this slot slot=1331 sector_index=1 error=ErrorObject { code: ServerError(9001), message: "Solution was ignored", data: None }
+2026-12-06T01:28:54.273292Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1319 candidate_sectors=2 submitted=4 time=11.352549792s
+2026-12-06T01:29:05.634882Z  WARN {farm_index=0}: subspace_farmer::single_disk_farm::farming: Failed to send solution to node, skipping further proving for this slot slot=1361 sector_index=1 error=ErrorObject { code: ServerError(9001), message: "Solution was ignored", data: None }
+2026-12-06T01:29:06.448193Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=1.005486s
+2026-12-06T01:29:08.983911Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1339 candidate_sectors=2 submitted=4 time=14.711078334s
+2026-12-06T01:29:21.168635Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1367 candidate_sectors=2 submitted=4 time=12.184826417s
+2026-12-06T01:29:24.009425Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1389 candidate_sectors=2 submitted=1 time=2.840733083s
+2026-12-06T01:29:36.570129Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1392 candidate_sectors=2 submitted=4 time=12.560713875s
+2026-12-06T01:29:36.951805Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1411 candidate_sectors=1 submitted=0 time=381.613667ms
+2026-12-06T01:29:37.421508Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=969.909ms
+2026-12-06T01:29:53.677067Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1425 candidate_sectors=2 submitted=4 time=12.902526667s
+2026-12-06T01:30:02.387007Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1445 candidate_sectors=2 submitted=3 time=8.709863583s
+2026-12-06T01:30:09.318736Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=1.895313292s
+2026-12-06T01:30:13.322875Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1463 candidate_sectors=2 submitted=3 time=10.935814291s
+2026-12-06T01:30:18.987462Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1480 candidate_sectors=2 submitted=2 time=5.664495041s
+2026-12-06T01:30:27.318224Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1488 candidate_sectors=2 submitted=3 time=8.330721542s
+2026-12-06T01:30:32.849121Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1505 candidate_sectors=2 submitted=2 time=5.530812042s
+2026-12-06T01:30:40.369187Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=1.047115375s
+2026-12-06T01:30:40.753788Z  WARN {farm_index=0}: subspace_farmer::single_disk_farm::farming: Failed to send solution to node, skipping further proving for this slot slot=1531 sector_index=1 error=ErrorObject { code: ServerError(9001), message: "Solution was ignored", data: None }
+2026-12-06T01:30:41.618396Z  WARN {farm_index=0}: subspace_farmer::single_disk_farm::farming: Failed to send solution to node, skipping further proving for this slot slot=1533 sector_index=1 error=ErrorObject { code: ServerError(9001), message: "Solution was ignored", data: None }
+2026-12-06T01:30:47.352901Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1518 candidate_sectors=2 submitted=4 time=14.329591375s
+2026-12-06T01:30:53.263468Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1541 candidate_sectors=2 submitted=2 time=5.910474167s
+2026-12-06T01:30:59.135120Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1553 candidate_sectors=2 submitted=2 time=5.871595334s
+2026-12-06T01:31:05.875990Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1560 candidate_sectors=2 submitted=2 time=6.740811625s
+2026-12-06T01:31:10.165481Z  WARN {farm_index=0}: subspace_farmer::single_disk_farm::farming: Failed to send solution to node, skipping further proving for this slot slot=1584 sector_index=0 error=ErrorObject { code: ServerError(9001), message: "Solution was ignored", data: None }
+2026-12-06T01:31:11.548341Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=1.175103542s
+2026-12-06T01:31:20.766116Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1576 candidate_sectors=1 submitted=4 time=14.890001291s
+2026-12-06T01:31:29.111235Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1606 candidate_sectors=2 submitted=2 time=6.705883292s
+2026-12-06T01:31:38.997403Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1615 candidate_sectors=2 submitted=3 time=9.886096208s
+2026-12-06T01:31:42.515741Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=965.184709ms
+2026-12-06T01:31:49.678654Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1635 candidate_sectors=1 submitted=3 time=10.681160167s
+2026-12-06T01:31:49.696265Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1652 candidate_sectors=2 submitted=0 time=17.506042ms
+2026-12-06T01:31:56.113052Z  WARN {farm_index=0}: subspace_farmer::single_disk_farm::farming: Failed to send solution to node, skipping further proving for this slot slot=1665 sector_index=1 error=ErrorObject { code: ServerError(9001), message: "Solution was ignored", data: None }
+2026-12-06T01:32:04.772228Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1657 candidate_sectors=2 submitted=4 time=13.710438417s
+2026-12-06T01:32:10.600932Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1681 candidate_sectors=2 submitted=2 time=5.828628875s
+2026-12-06T01:32:13.812739Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=1.293311417s
+2026-12-06T01:32:17.174588Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1691 candidate_sectors=1 submitted=2 time=6.573595834s
+2026-12-06T01:32:22.837388Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1703 candidate_sectors=1 submitted=2 time=5.662711417s
+2026-12-06T01:32:29.116874Z  WARN {farm_index=0}: subspace_farmer::single_disk_farm::farming: Failed to send solution to node, skipping further proving for this slot slot=1724 sector_index=0 error=ErrorObject { code: ServerError(9001), message: "Solution was ignored", data: None }
+2026-12-06T01:32:29.564089Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1713 candidate_sectors=2 submitted=2 time=6.726639417s
+2026-12-06T01:32:38.222060Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1724 candidate_sectors=2 submitted=3 time=8.657893583s
+2026-12-06T01:32:41.119915Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1740 candidate_sectors=1 submitted=1 time=2.897815541s
+2026-12-06T01:32:45.959800Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=2.143679042s
+2026-12-06T01:32:47.050467Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1745 candidate_sectors=1 submitted=2 time=5.930480875s
+2026-12-06T01:32:53.532672Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1746 candidate_sectors=2 submitted=2 time=6.482149125s
+2026-12-06T01:32:56.265779Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1767 candidate_sectors=2 submitted=1 time=2.733054708s
+2026-12-06T01:33:02.341144Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1769 candidate_sectors=2 submitted=2 time=6.075303833s
+2026-12-06T01:33:13.709501Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1783 candidate_sectors=2 submitted=4 time=11.368308292s
+2026-12-06T01:33:16.930063Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=966.928417ms
+2026-12-06T01:33:19.341068Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1796 candidate_sectors=2 submitted=2 time=5.631505458s
+2026-12-06T01:33:19.361650Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1804 candidate_sectors=2 submitted=0 time=20.513917ms
+2026-12-06T01:33:29.162643Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1819 candidate_sectors=2 submitted=2 time=6.999516s
+2026-12-06T01:33:35.265163Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1827 candidate_sectors=2 submitted=2 time=6.102468583s
+2026-12-06T01:33:39.526096Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1841 candidate_sectors=2 submitted=1 time=4.260872917s
+2026-12-06T01:33:45.752067Z  WARN {farm_index=0}: subspace_farmer::single_disk_farm::farming: Failed to send solution to node, skipping further proving for this slot slot=1861 sector_index=1 error=ErrorObject { code: ServerError(9001), message: "Solution was ignored", data: None }
+2026-12-06T01:33:48.146921Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=1.213645s
+2026-12-06T01:33:49.212942Z  WARN {farm_index=0}: subspace_farmer::single_disk_farm::farming: Failed to send solution to node, skipping further proving for this slot slot=1867 sector_index=1 error=ErrorObject { code: ServerError(9001), message: "Solution was ignored", data: None }
+2026-12-06T01:33:49.213026Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1847 candidate_sectors=2 submitted=2 time=9.68688175s
+2026-12-06T01:33:53.279736Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1866 candidate_sectors=1 submitted=1 time=4.066595209s
+2026-12-06T01:33:58.789381Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1872 candidate_sectors=2 submitted=2 time=5.509590708s
+2026-12-06T01:34:01.505964Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1880 candidate_sectors=1 submitted=1 time=2.716532583s
+2026-12-06T01:34:07.904940Z  WARN {farm_index=0}: subspace_farmer::single_disk_farm::farming: Failed to send solution to node, skipping further proving for this slot slot=1901 sector_index=0 error=ErrorObject { code: ServerError(9001), message: "Solution was ignored", data: None }
+2026-12-06T01:34:16.435237Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1901 candidate_sectors=1 submitted=3 time=8.73181275s
+2026-12-06T01:34:19.590803Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=1.442110792s
+2026-12-06T01:34:20.087687Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1916 candidate_sectors=1 submitted=1 time=3.652413542s
+2026-12-06T01:34:22.856940Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1923 candidate_sectors=1 submitted=1 time=2.769224333s
+2026-12-06T01:34:26.706844Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1929 candidate_sectors=1 submitted=1 time=3.223930292s
+2026-12-06T01:34:35.853558Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1932 candidate_sectors=2 submitted=3 time=9.146658208s
+2026-12-06T01:34:35.861862Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1946 candidate_sectors=1 submitted=0 time=8.243917ms
+2026-12-06T01:34:39.036921Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1952 candidate_sectors=2 submitted=1 time=2.684556625s
+2026-12-06T01:34:44.537998Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1953 candidate_sectors=1 submitted=2 time=5.501017417s
+2026-12-06T01:34:47.245634Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1962 candidate_sectors=1 submitted=1 time=2.707561625s
+2026-12-06T01:34:50.556317Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=962.094584ms
+2026-12-06T01:34:56.326330Z  WARN {farm_index=0}: subspace_farmer::single_disk_farm::farming: Failed to send solution to node, skipping further proving for this slot slot=1986 sector_index=0 error=ErrorObject { code: ServerError(9001), message: "Solution was ignored", data: None }
+2026-12-06T01:35:02.548434Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1978 candidate_sectors=1 submitted=3 time=11.587263666s
+2026-12-06T01:35:02.558171Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=1992 candidate_sectors=1 submitted=0 time=9.636042ms
+2026-12-06T01:35:08.434271Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2004 candidate_sectors=1 submitted=1 time=2.914453459s
+2026-12-06T01:35:08.443379Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2009 candidate_sectors=1 submitted=0 time=9.068ms
+2026-12-06T01:35:15.266272Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2014 candidate_sectors=1 submitted=1 time=4.166802125s
+2026-12-06T01:35:15.275840Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2021 candidate_sectors=1 submitted=0 time=9.466ms
+2026-12-06T01:35:21.784527Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=1.225825334s
+2026-12-06T01:35:23.784139Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2029 candidate_sectors=2 submitted=1 time=4.299264542s
+2026-12-06T01:35:29.530019Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2033 candidate_sectors=2 submitted=2 time=5.745817916s
+2026-12-06T01:35:35.017583Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2044 candidate_sectors=1 submitted=2 time=5.487492958s
+2026-12-06T01:35:48.822842Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2065 candidate_sectors=2 submitted=3 time=9.159228459s
+2026-12-06T01:35:51.885999Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2077 candidate_sectors=1 submitted=1 time=3.06310075s
+2026-12-06T01:35:52.751343Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=963.88525ms
+2026-12-06T01:35:59.084226Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2093 candidate_sectors=2 submitted=1 time=3.702812208s
+2026-12-06T01:36:06.473418Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2098 candidate_sectors=2 submitted=2 time=7.389132167s
+2026-12-06T01:36:07.305817Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2112 candidate_sectors=2 submitted=0 time=832.303125ms
+2026-12-06T01:36:10.021638Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2113 candidate_sectors=1 submitted=1 time=2.71576975s
+2026-12-06T01:36:15.814474Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2116 candidate_sectors=2 submitted=2 time=5.792745917s
+2026-12-06T01:36:23.910112Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=1.154420292s
+2026-12-06T01:36:28.752387Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2129 candidate_sectors=2 submitted=4 time=12.937817875s
+2026-12-06T01:36:37.829003Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2139 candidate_sectors=2 submitted=3 time=9.076542208s
+2026-12-06T01:36:43.234659Z  WARN {farm_index=0}: subspace_farmer::single_disk_farm::farming: Failed to send solution to node, skipping further proving for this slot slot=2178 sector_index=0 error=ErrorObject { code: ServerError(9001), message: "Solution was ignored", data: None }
+2026-12-06T01:36:47.360477Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2164 candidate_sectors=2 submitted=2 time=9.531384209s
+2026-12-06T01:36:50.382438Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2185 candidate_sectors=2 submitted=1 time=3.021862417s
+2026-12-06T01:36:54.055672Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2190 candidate_sectors=2 submitted=1 time=3.673141042s
+2026-12-06T01:36:54.414117Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2197 candidate_sectors=1 submitted=0 time=358.388417ms
+2026-12-06T01:36:54.879943Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=966.200167ms
+2026-12-06T01:36:59.551206Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2200 candidate_sectors=2 submitted=1 time=4.125245125s
+2026-12-06T01:37:02.576836Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2206 candidate_sectors=1 submitted=1 time=3.025544959s
+2026-12-06T01:37:02.721556Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2213 candidate_sectors=1 submitted=0 time=9.104209ms
+2026-12-06T01:37:03.273670Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2214 candidate_sectors=1 submitted=0 time=9.092333ms
+2026-12-06T01:37:10.964114Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2220 candidate_sectors=1 submitted=1 time=4.35599225s
+2026-12-06T01:37:10.982730Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2227 candidate_sectors=2 submitted=0 time=18.521042ms
+2026-12-06T01:37:20.155287Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2228 candidate_sectors=1 submitted=3 time=9.064859666s
+2026-12-06T01:37:24.580594Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2238 candidate_sectors=1 submitted=1 time=4.425196417s
+2026-12-06T01:37:25.424300Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2253 candidate_sectors=1 submitted=0 time=311.177292ms
+2026-12-06T01:37:25.971575Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=1.089285s
+2026-12-06T01:37:36.377625Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2267 candidate_sectors=2 submitted=1 time=3.468492791s
+2026-12-06T01:37:39.252192Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2268 candidate_sectors=2 submitted=1 time=2.874497875s
+2026-12-06T01:37:42.548194Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2278 candidate_sectors=1 submitted=1 time=3.295955667s
+2026-12-06T01:37:45.768314Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2285 candidate_sectors=1 submitted=1 time=2.740632125s
+2026-12-06T01:37:48.953512Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2286 candidate_sectors=1 submitted=1 time=3.185142667s
+2026-12-06T01:37:52.580718Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2294 candidate_sectors=2 submitted=1 time=3.627118542s
+2026-12-06T01:37:56.942147Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=966.070375ms
+2026-12-06T01:38:03.712992Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2322 candidate_sectors=1 submitted=0 time=10.022291ms
+2026-12-06T01:38:11.109978Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2327 candidate_sectors=2 submitted=1 time=4.623870916s
+2026-12-06T01:38:11.127546Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2334 candidate_sectors=2 submitted=0 time=17.51725ms
+2026-12-06T01:38:15.558523Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2336 candidate_sectors=1 submitted=1 time=4.029957791s
+2026-12-06T01:38:18.569515Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2340 candidate_sectors=1 submitted=1 time=3.010943542s
+2026-12-06T01:38:21.689096Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2345 candidate_sectors=1 submitted=1 time=3.119522375s
+2026-12-06T01:38:24.424523Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2352 candidate_sectors=2 submitted=1 time=2.735327334s
+2026-12-06T01:38:28.037697Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=1.091805167s
+2026-12-06T01:38:31.613590Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2355 candidate_sectors=2 submitted=2 time=7.188975625s
+2026-12-06T01:38:34.601172Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2371 candidate_sectors=1 submitted=1 time=2.98750825s
+2026-12-06T01:38:43.235524Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2376 candidate_sectors=2 submitted=3 time=8.634276917s
+2026-12-06T01:38:46.156178Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2392 candidate_sectors=1 submitted=1 time=2.920560375s
+2026-12-06T01:38:52.139677Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2398 candidate_sectors=1 submitted=2 time=5.840322375s
+2026-12-06T01:38:59.166543Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=1.124854666s
+2026-12-06T01:39:00.717034Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2410 candidate_sectors=2 submitted=2 time=7.688994084s
+2026-12-06T01:39:00.735168Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2420 candidate_sectors=2 submitted=0 time=18.042625ms
+2026-12-06T01:39:00.881589Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2424 candidate_sectors=1 submitted=0 time=10.330291ms
+2026-12-06T01:39:05.293217Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2425 candidate_sectors=2 submitted=1 time=3.86921175s
+2026-12-06T01:39:05.361256Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2432 candidate_sectors=1 submitted=0 time=9.243833ms
+2026-12-06T01:39:12.348676Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2433 candidate_sectors=2 submitted=2 time=6.444704583s
+2026-12-06T01:39:22.264013Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2451 candidate_sectors=1 submitted=2 time=6.267357916s
+2026-12-06T01:39:25.018653Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2458 candidate_sectors=2 submitted=1 time=2.754561333s
+2026-12-06T01:39:30.314310Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=1.144711959s
+2026-12-06T01:39:34.346442Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2464 candidate_sectors=2 submitted=3 time=9.327711s
+2026-12-06T01:39:44.171693Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2481 candidate_sectors=2 submitted=3 time=9.825150875s
+2026-12-06T01:39:46.929891Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2498 candidate_sectors=2 submitted=1 time=2.758128791s
+2026-12-06T01:39:56.701536Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2518 candidate_sectors=2 submitted=1 time=3.11500625s
+2026-12-06T01:39:56.719382Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2520 candidate_sectors=2 submitted=0 time=17.7835ms
+2026-12-06T01:40:01.397620Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=1.079132917s
+2026-12-06T01:40:01.952880Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2533 candidate_sectors=1 submitted=0 time=9.872625ms
+2026-12-06T01:40:04.517758Z  WARN {farm_index=0}: subspace_farmer::single_disk_farm::farming: Failed to send solution to node, skipping further proving for this slot slot=2537 sector_index=1 error=ErrorObject { code: ServerError(9001), message: "Solution was ignored", data: None }
+2026-12-06T01:40:05.365047Z  WARN {farm_index=0}: subspace_farmer::single_disk_farm::farming: Failed to send solution to node, skipping further proving for this slot slot=2538 sector_index=1 error=ErrorObject { code: ServerError(9001), message: "Solution was ignored", data: None }
+2026-12-06T01:40:05.365111Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2537 candidate_sectors=2 submitted=0 time=1.183869083s
+2026-12-06T01:40:10.073430Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2546 candidate_sectors=2 submitted=0 time=889.5725ms
+2026-12-06T01:40:12.249915Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2550 candidate_sectors=1 submitted=0 time=844.325709ms
+2026-12-06T01:40:18.946082Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2563 candidate_sectors=1 submitted=0 time=300.724209ms
+2026-12-06T01:40:20.597478Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2566 candidate_sectors=1 submitted=0 time=286.886ms
+2026-12-06T01:40:21.991442Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2569 candidate_sectors=2 submitted=0 time=18.633333ms
+2026-12-06T01:40:27.002733Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2577 candidate_sectors=1 submitted=0 time=579.712333ms
+2026-12-06T01:40:32.382966Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=981.518958ms
+2026-12-06T01:40:35.617138Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2592 candidate_sectors=1 submitted=0 time=852.277416ms
+2026-12-06T01:40:35.890380Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2594 candidate_sectors=1 submitted=0 time=10.231583ms
+2026-12-06T01:40:37.862803Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2596 candidate_sectors=1 submitted=0 time=874.475667ms
+2026-12-06T01:40:41.462319Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2604 candidate_sectors=2 submitted=0 time=19.302541ms
+2026-12-06T01:40:48.100069Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2616 candidate_sectors=1 submitted=0 time=9.683916ms
+2026-12-06T01:40:58.094420Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2634 candidate_sectors=2 submitted=0 time=18.8185ms
+2026-12-06T01:41:03.527654Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=0 time=1.140793333s
+2026-12-06T01:41:03.603136Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2641 candidate_sectors=1 submitted=0 time=1.607762041s
+2026-12-06T01:41:04.497901Z  WARN {farm_index=0}: subspace_farmer::single_disk_farm::farming: Failed to send solution to node, skipping further proving for this slot slot=2645 sector_index=0 error=ErrorObject { code: ServerError(9001), message: "Solution was ignored", data: None }
+2026-12-06T01:41:04.497966Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2644 candidate_sectors=1 submitted=0 time=810.305667ms
+2026-12-06T01:41:11.510214Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2658 candidate_sectors=1 submitted=0 time=10.43225ms
+2026-12-06T01:41:19.857181Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2673 candidate_sectors=2 submitted=0 time=19.367583ms
+2026-12-06T01:41:25.399062Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2683 candidate_sectors=1 submitted=0 time=10.635125ms
+2026-12-06T01:41:26.512918Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2685 candidate_sectors=2 submitted=0 time=18.141833ms
+2026-12-06T01:41:29.280354Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2690 candidate_sectors=1 submitted=0 time=10.232042ms
+2026-12-06T01:41:29.951309Z  INFO subspace_farmer::data_slots: PoC-2: active live-set version changed previous=Some(1) current=Some(2) len=Some(0)
+2026-12-06T01:41:30.930818Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=2 sector_count=2 sectors_rewritten=0 slots_refilled=0 slots_unavailable=1000 time=978.683959ms
+2026-12-06T01:41:33.744118Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2697 candidate_sectors=1 submitted=0 time=566.595625ms
+2026-12-06T01:41:34.297735Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2699 candidate_sectors=1 submitted=0 time=9.974834ms
+2026-12-06T01:41:34.859036Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::tickets: PoC-2: storage tickets slot=2700 candidate_sectors=2 submitted=0 time=18.359166ms
