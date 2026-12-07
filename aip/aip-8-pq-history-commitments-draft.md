@@ -108,8 +108,8 @@ Measured on a 4-core cloud VM ([`pq-analysis/dual_commitment_measurements.md`](.
 2. Archiver: emit `SegmentHeader::V1` with the segment root from the activation block; keep record-root lists.
 3. `pallet-subspace`: `SegmentRoot` map, V1 handling in `store_segment_headers`, the legacy migration.
 4. `subspace-networking`: request protocol for record-root lists.
-5. A recomputation tool: fetch pieces from the DSN, check each with `is_piece_valid` against on-chain segment commitments, write the roots, lists and digest.
-6. Test on a development chain: activation mid-history, recomputation of the earlier segments, migration.
+5. **Built:** the recomputation tool `history-roots` (`crates/subspace-history-roots`): fetches pieces from the DSN (piece caches, farmers' plots, or both), checks each with `is_piece_valid` against the segment commitments the node reports, writes the roots, lists and digest, and re-checks an output offline. On a development chain two runs agreed on the digest of segments 0–3, and segment 0 read from a farmer's plot gave the same root ([`pq-analysis/devchain_recompute`](./pq-analysis/devchain_recompute/)); about 40 s per segment on 4 cores.
+6. Test on a development chain: activation mid-history, recomputation of the earlier segments (done for the recomputation alone, above), migration.
 
 ## Open questions
 
@@ -125,5 +125,6 @@ Measured on a 4-core cloud VM ([`pq-analysis/dual_commitment_measurements.md`](.
   - 激活之后归档的段：段头升级为 V1，带 32 字节段根，由每个节点的归档器推导，与 KZG 段承诺一样由共识检查；每个段的 256 个记录根（8 KiB）由归档节点保存并按需提供。
   - 激活之前的历史：至少 3 个独立的归档运营者各自取回全部 piece，用 `is_piece_valid` 对照链上段承诺逐个校验，重算记录根和段根并公布摘要；摘要全部一致才提出运行时升级，把这些段根写入链上状态。之后任何持有历史的人都能复核，KZG 仍安全时一个 piece 就能证明某个根算错了。
 - **不变的**：piece、扇区、绘图、审计和解都不变，PoAS 仍用 KZG。以后另一个 AIP 可以把 PoAS 换成 832 字节的 Merkle 证明，不必重新归档或重新绘图。
+- **重算工具**：已实现 `history-roots`，并在开发链上跑通：两次独立运行对段 0–3 得到相同的摘要，从农民绘图读出的段 0 段根也一致；每段约 40 秒（4 核）。
 - **成本**：每段归档多 2.6 秒（4 线程，+16%）；段头多 32 字节；链上状态每段 32 字节（现在约 1,500 段，48 KB）；重算现有历史每方约 35 核时，读约 375 GiB 的 piece。
 - **待定**：重算方的数量和人选；激活时间；数据段的哈希根；PoS 表在量子搜索下是否安全。
