@@ -9,6 +9,7 @@ use std::process::exit;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use subspace_core_primitives::pieces::{PieceOffset, Record};
+use subspace_core_primitives::pos::PosSeed;
 use subspace_core_primitives::sectors::SectorId;
 use subspace_farmer_components::plotting::RecordsEncoder;
 use subspace_farmer_components::sector::SectorContentsMap;
@@ -38,6 +39,30 @@ impl RecordsEncoder for WgpuRecordsEncoder {
         records: &mut [Record],
         abort_early: &AtomicBool,
     ) -> anyhow::Result<SectorContentsMap> {
+        let pos_seeds = (PieceOffset::ZERO..)
+            .take(records.len())
+            .map(|piece_offset| Some(sector_id.derive_evaluation_seed(piece_offset)))
+            .collect::<Vec<_>>();
+        self.encode_records_with_seeds(sector_id, records, &pos_seeds, abort_early)
+    }
+
+    // PoC-2: one seed per record (AIP-3 Section 6); `None` is an empty data slot, which stays a
+    // zero record with no encoded chunk (AIP-6 Section 5.6), as in `CpuRecordsEncoder`
+    fn encode_records_with_seeds(
+        &mut self,
+        _sector_id: &SectorId,
+        records: &mut [Record],
+        pos_seeds: &[Option<PosSeed>],
+        abort_early: &AtomicBool,
+    ) -> anyhow::Result<SectorContentsMap> {
+        if pos_seeds.len() != records.len() {
+            return Err(anyhow::anyhow!(
+                "{} seeds for {} records",
+                pos_seeds.len(),
+                records.len()
+            ));
+        }
+
         let pieces_in_sector = records
             .len()
             .try_into()
@@ -46,7 +71,8 @@ impl RecordsEncoder for WgpuRecordsEncoder {
 
         {
             let iter = Mutex::new(
-                (PieceOffset::ZERO..)
+                pos_seeds
+                    .iter()
                     .zip(records.iter_mut())
                     .zip(sector_contents_map.iter_record_bitfields_mut()),
             );
@@ -69,15 +95,19 @@ impl RecordsEncoder for WgpuRecordsEncoder {
 
                         // This instead of `while` above because otherwise mutex will be held for the
                         // duration of the loop and will limit concurrency to 1 record
-                        let Some(((piece_offset, record), mut encoded_chunks_used)) =
+                        let Some(((pos_seed, record), mut encoded_chunks_used)) =
                             iter.lock().next()
                         else {
                             return;
                         };
-                        let pos_seed = sector_id.derive_evaluation_seed(piece_offset);
+                        // PoC-2: empty data slot, not encoded
+                        let Some(pos_seed) = pos_seed else {
+                            record.as_flattened_mut().fill(0);
+                            continue;
+                        };
 
                         if let Err(error) = device.generate_and_encode_pospace(
-                            &pos_seed,
+                            pos_seed,
                             record,
                             encoded_chunks_used.iter_mut(),
                         ) {

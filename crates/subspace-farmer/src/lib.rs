@@ -1,10 +1,4 @@
-#![feature(
-    exact_size_is_empty,
-    fmt_helpers_for_derive,
-    future_join,
-    iter_collect_into,
-    try_blocks
-)]
+#![feature(exact_size_is_empty, fmt_helpers_for_derive, future_join, try_blocks)]
 #![warn(rust_2018_idioms, missing_debug_implementations, missing_docs)]
 
 //! `subspace-farmer` is both a library and an app for everything related to farming on Subspace.
@@ -41,6 +35,7 @@
 
 #[cfg(feature = "cluster")]
 pub mod cluster;
+pub mod data_slots;
 pub mod disk_piece_cache;
 pub mod farm;
 pub mod farmer_cache;
@@ -49,6 +44,7 @@ pub mod node_client;
 pub mod plotter;
 pub mod single_disk_farm;
 pub mod thread_pool_manager;
+pub mod tickets;
 pub mod utils;
 
 /// Size of the LRU cache for peers.

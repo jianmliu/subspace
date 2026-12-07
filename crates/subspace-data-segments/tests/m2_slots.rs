@@ -119,7 +119,7 @@ fn live_set_proofs() {
             if len > 1 {
                 assert!(!verify_membership(&root, len, (i + 1) % len, seg, &p));
                 let mut bad = p.clone();
-                bad[0] = Blake3Hash::default();
+                bad.siblings[0].count += 1;
                 assert!(!verify_membership(&root, len, i, seg, &bad));
             }
         }
@@ -274,7 +274,7 @@ fn data_slot_verification() {
     );
     // A wrong live-set proof, a wrong length, or another segment claimed
     let mut e = w.clone();
-    e.live_set_proof[0] = Blake3Hash::default();
+    e.live_set_proof.siblings[0].count += 1;
     assert_eq!(check(&e, pos, offset), Err(DataSlotError::NotInLiveSet));
     let mut e = w.clone();
     e.live_set_len = 11;

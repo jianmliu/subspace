@@ -1,0 +1,141 @@
+H = 500 (already set)
+[    0.0s #7] ** lifecycle start
+blob 0x2f1083061fa63cb7c86848f6b3e5fe1e162cb0daf1ba74503614e49b2baa7841: 130023424 bytes, 1 data segment(s), retention OnRelease { source: 0, object: [101, 18, 18, 104, 86, 134, 83, 24, 252, 212, 149, 84, 103, 230, 136, 32, 247, 148, 145, 250, 159, 82, 125, 92, 89, 216, 88, 174, 209, 90, 236, 224] }
+  segment 0: built and staged in 26.3s (commitment 0x847291fd7bcbf94e08355686272ae3be06c5b04bceb4589fc60f8f6374725f316c55c98508a0550864776eac30c483b3)
+  open_blob in #14
+  add_records x1 in #15..#15
+  close_blob in #16: data segments [0] (Pending)
+  pieces of data segment 0 -> /private/tmp/claude-501/s/930307218185/scratchpad/poc2-run/pieces/data-segment-0
+[   33.0s #14] ** blob opened
+[   33.0s #16] ** all data segments [0] registered Pending
+[   33.0s #16] ** blob closed: data segments [DataSegmentIndex(0)]
+set_blob_live in #17
+[   34.6s #17] ** all data segments [0] Live
+[   34.6s #17] data segment 0 -> Live
+advance_live_set_version: version 1 at #18
+[   35.7s #18] ** live-set version 1 created: len 1, lists tracked [0]
+[   74.5s #27] ** live-set version Some(1) active from the next block
+waiting up to 300 blocks for data-slot hits and Plotted (the farmer must have --poc2-data-pieces-dir /private/tmp/claude-501/s/930307218185/scratchpad/poc2-run/pieces)
+[  339.3s #51] ** every data segment hit at least once
+[  339.3s #51] block solution data@869(v1,seg 0), votes []
+[  339.3s #51] hits: segments [0=1], blob 1
+[  343.3s #52] block solution data@785(v1,seg 0), votes []
+[  343.3s #52] hits: segments [0=2], blob 2
+[  359.5s #54] block solution data@720(v1,seg 0), votes []
+[  359.5s #54] hits: segments [0=3], blob 3
+[  396.3s #60] block solution data@722(v1,seg 0), votes []
+[  396.3s #60] hits: segments [0=4], blob 4
+[  401.9s #61] block solution data@587(v1,seg 0), votes []
+[  401.9s #61] hits: segments [0=5], blob 5
+[  434.6s #66] block solution data@995(v1,seg 0), votes []
+[  434.6s #66] hits: segments [0=6], blob 6
+[  438.1s #68] block solution data@901(v1,seg 0), votes []
+[  438.1s #68] hits: segments [0=7], blob 7
+[  446.7s #69] block solution data@514(v1,seg 0), votes []
+[  446.7s #69] hits: segments [0=8], blob 8
+[  449.7s #70] block solution data@828(v1,seg 0), votes []
+[  449.7s #70] hits: segments [0=9], blob 9
+[  454.7s #72] block solution data@531(v1,seg 0), votes []
+[  454.7s #72] hits: segments [0=10], blob 10
+[  461.3s #73] block solution data@849(v1,seg 0), votes []
+[  461.3s #73] hits: segments [0=11], blob 11
+[  468.9s #75] block solution data@970(v1,seg 0), votes []
+[  468.9s #75] hits: segments [0=12], blob 12
+[  482.0s #76] block solution data@767(v1,seg 0), votes []
+[  482.0s #76] hits: segments [0=13], blob 13
+[  495.2s #78] block solution data@931(v1,seg 0), votes []
+[  495.2s #78] hits: segments [0=14], blob 14
+[  504.3s #80] block solution data@840(v1,seg 0), votes []
+[  504.3s #80] hits: segments [0=15], blob 15
+[  506.8s #81] block solution data@945(v1,seg 0), votes []
+[  506.8s #81] hits: segments [0=16], blob 16
+[  509.8s #82] block solution data@928(v1,seg 0), votes []
+[  509.8s #82] hits: segments [0=17], blob 17
+[  513.9s #83] block solution data@628(v1,seg 0), votes []
+[  513.9s #83] hits: segments [0=18], blob 18
+[  516.4s #84] block solution data@940(v1,seg 0), votes []
+[  516.4s #84] hits: segments [0=19], blob 19
+[  518.9s #85] block solution data@724(v1,seg 0), votes []
+[  518.9s #85] hits: segments [0=20], blob 20
+[  540.6s #89] block solution data@796(v1,seg 0), votes []
+[  540.6s #89] hits: segments [0=21], blob 21
+[  547.2s #91] block solution data@838(v1,seg 0), votes []
+[  547.2s #91] hits: segments [0=22], blob 22
+[  553.8s #92] block solution data@647(v1,seg 0), votes []
+[  553.8s #92] hits: segments [0=23], blob 23
+[  619.8s #99] block solution data@511(v1,seg 0), votes []
+[  619.8s #99] hits: segments [0=24], blob 24
+[  636.0s #101] block solution data@850(v1,seg 0), votes []
+[  636.0s #101] hits: segments [0=25], blob 25
+[  640.5s #102] block solution data@562(v1,seg 0), votes []
+[  640.5s #102] hits: segments [0=26], blob 26
+[  647.6s #103] block solution data@667(v1,seg 0), votes []
+[  647.6s #103] hits: segments [0=27], blob 27
+[  662.7s #104] block solution data@558(v1,seg 0), votes []
+[  662.7s #104] hits: segments [0=28], blob 28
+[  678.8s #109] block solution data@963(v1,seg 0), votes []
+[  678.8s #109] hits: segments [0=29], blob 29
+[  679.3s #110] block solution data@889(v1,seg 0), votes []
+[  679.3s #110] hits: segments [0=30], blob 30
+[  684.4s #111] block solution data@519(v1,seg 0), votes []
+[  684.4s #111] hits: segments [0=31], blob 31
+[  691.5s #113] block solution data@782(v1,seg 0), votes []
+[  691.5s #113] hits: segments [0=32], blob 32
+[  704.6s #115] block solution data@802(v1,seg 0), votes []
+[  704.6s #115] hits: segments [0=33], blob 33
+[  725.7s #122] block solution data@581(v1,seg 0), votes []
+[  725.7s #122] hits: segments [0=34], blob 34
+[  728.7s #123] block solution data@838(v1,seg 0), votes []
+[  728.7s #123] hits: segments [0=35], blob 35
+[  733.3s #125] ** all data segments [0] Plotted
+[  733.3s #125] ** blob Plotted with 36 hits
+[  733.3s #125] data segment 0 -> Plotted
+[  733.3s #125] block solution data@909(v1,seg 0), votes []
+[  733.3s #125] hits: segments [0=36], blob 36
+release_blob in #126
+[  736.7s #126] ** all data segments [0] SoftExpired
+[  736.7s #126] ** blob released (predicate fired)
+[  736.7s #126] data segment 0 -> SoftExpired
+[  736.7s #126] block solution data@816(v1,seg 0), votes []
+[  736.7s #126] hits: segments [0=37], blob 37
+hard-expiry queue (segment, eligible at): [(0, 136)]; processed at era boundaries, at most max(1, 10% of counting segments) per era
+[  740.7s #127] block solution data@999(v1,seg 0), votes []
+[  740.7s #127] hits: segments [0=38], blob 38
+[  742.7s #128] block solution data@621(v1,seg 0), votes []
+[  742.7s #128] hits: segments [0=39], blob 39
+[  747.3s #131] block solution data@730(v1,seg 0), votes []
+[  747.3s #131] hits: segments [0=40], blob 40
+[  753.4s #132] block solution data@786(v1,seg 0), votes []
+[  753.4s #132] hits: segments [0=41], blob 41
+[  759.4s #133] block solution data@739(v1,seg 0), votes []
+[  759.4s #133] hits: segments [0=42], blob 42
+[  760.9s #134] block solution data@870(v1,seg 0), votes []
+[  760.9s #134] hits: segments [0=43], blob 43
+[  769.9s #136] block solution data@556(v1,seg 0), votes []
+[  769.9s #136] hits: segments [0=44], blob 44
+[  785.5s #140] ** all data segments [0] HardExpired
+[  785.5s #140] data segment 0 -> HardExpired
+[  785.5s #140] block solution data@760(v1,seg 0), votes []
+[  785.5s #140] hits: segments [0=45], blob 45
+advance_live_set_version: version 2 at #141
+[  787.6s #141] ** live-set version 2 created: len 0, lists tracked [] (none of the tracked segments)
+[  843.9s #150] ** live-set version Some(2) active from the next block
+
+Timeline (blob 0x2f1083061fa63cb7c86848f6b3e5fe1e162cb0daf1ba74503614e49b2baa7841, data segments [0]):
+  #7           0.0s  lifecycle start
+  #14         33.0s  blob opened
+  #16         33.0s  all data segments [0] registered Pending
+  #16         33.0s  blob closed: data segments [DataSegmentIndex(0)]
+  #17         34.6s  all data segments [0] Live
+  #18         35.7s  live-set version 1 created: len 1, lists tracked [0]
+  #27         74.5s  live-set version Some(1) active from the next block
+  #51        339.3s  every data segment hit at least once
+  #125       733.3s  all data segments [0] Plotted
+  #125       733.3s  blob Plotted with 36 hits
+  #126       736.7s  all data segments [0] SoftExpired
+  #126       736.7s  blob released (predicate fired)
+  #140       785.5s  all data segments [0] HardExpired
+  #141       787.6s  live-set version 2 created: len 0, lists tracked [] (none of the tracked segments)
+  #150       843.9s  live-set version Some(2) active from the next block
+Solutions seen: blocks 98 history / 45 data; votes 0 history / 0 data; final segment hits [(0, 45)]
+EXIT=0

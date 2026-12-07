@@ -19,7 +19,7 @@ fi
 set -x
 
 # Pruning the target directory is only required if we're using a build cache or running locally
-# The crates under ./aip are research code outside the workspace (SP1 zkVM programs, PoCs).
+# ./aip holds AIP analysis code (SP1 guest programs, standalone tools) outside the workspace
 for crate in $(find . -path ./target -prune -o -path ./aip -prune -o -name Cargo.toml -print | xargs -n 1 dirname | grep -v '^[.]$' | sort); do
   echo "Checking '$crate' will compile individually:"
   pushd "$crate"

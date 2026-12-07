@@ -72,6 +72,12 @@ tracing.workspace = true
 ulid = { workspace = true, features = ["serde"] }
 zeroize.workspace = true
 
+[dev-dependencies]
+# PoC-2: tickets are checked against the runtime's own types and signature check
+sp-consensus-slots = { workspace = true, features = ["std"] }
+sp-consensus-subspace = { workspace = true, features = ["std"] }
+sp-runtime = { workspace = true, features = ["std"] }
+
 [features]
 default = ["default-library", "binary"]
 cluster = ["dep:async-nats"]

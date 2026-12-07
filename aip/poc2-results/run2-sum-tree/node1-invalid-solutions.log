@@ -1,0 +1,4 @@
+2026-12-05T22:38:59.717604Z  INFO Consensus: substrate: 🏆 Imported #140 (0x994d…0273 → 0x86ce…b403)
+2026-12-05T22:39:01.358663Z  WARN Consensus: sc_consensus_subspace::slot_worker: Invalid solution received slot=1581 error=Data segment status HardExpired does not count for solutions
+2026-12-05T22:39:01.865655Z  WARN Consensus: sc_consensus_subspace::slot_worker: Invalid solution received slot=1582 error=Data segment status HardExpired does not count for solutions
+2026-12-05T22:39:06.624261Z  WARN Consensus: sc_consensus_subspace::slot_worker: Invalid solution received slot=1591 error=Data segment status HardExpired does not count for solutions

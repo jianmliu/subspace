@@ -2,7 +2,7 @@
 //! events, and read the two things that live only in block bodies (the commitment list posted by
 //! `create`/`update`, and a record published by `publish_answer`).
 //!
-//! `crate::mock_chain::MockChain` implements it in process around the pallet; step 5 implements
+//! `mock_chain::MockChain` (feature `mock-chain`) implements it in process around the pallet; step 5 implements
 //! it against the farmerless development node.
 
 use crate::types::*;

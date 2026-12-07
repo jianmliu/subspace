@@ -17,25 +17,26 @@ use core::num::NonZeroU64;
 #[cfg(feature = "kzg")]
 use core::simd::Simd;
 use parity_scale_codec::{Decode, Encode, MaxEncodedLen};
+use scale_info::TypeInfo;
 use schnorrkel::SignatureError;
 use schnorrkel::context::SigningContext;
+use subspace_core_primitives::data_slots::{
+    DataSegmentStatus, DataSlotTarget, derive_data_slot, verify_live_set_membership,
+};
 #[cfg(feature = "kzg")]
 use subspace_core_primitives::hashes::blake3_254_hash_to_scalar;
 use subspace_core_primitives::hashes::{Blake3Hash, blake3_hash_list, blake3_hash_with_key};
 #[cfg(feature = "kzg")]
 use subspace_core_primitives::pieces::{PieceArray, Record, RecordWitness};
-#[cfg(feature = "kzg")]
-use subspace_core_primitives::pos::PosSeed;
+use subspace_core_primitives::pieces::{PieceIndex, PieceOffset};
 use subspace_core_primitives::pot::PotOutput;
-#[cfg(feature = "kzg")]
-use subspace_core_primitives::sectors::SectorId;
-use subspace_core_primitives::sectors::SectorSlotChallenge;
+use subspace_core_primitives::sectors::{EMPTY_DATA_SLOT_VERSION, SectorId, SectorSlotChallenge};
 #[cfg(feature = "kzg")]
 use subspace_core_primitives::segments::ArchivedHistorySegment;
-use subspace_core_primitives::segments::{HistorySize, SegmentCommitment};
+use subspace_core_primitives::segments::{DataSegmentIndex, HistorySize, SegmentCommitment};
 #[cfg(feature = "kzg")]
 use subspace_core_primitives::solutions::Solution;
-use subspace_core_primitives::solutions::{RewardSignature, SolutionRange};
+use subspace_core_primitives::solutions::{DataSlotWitness, RewardSignature, SolutionRange};
 use subspace_core_primitives::{BlockForkWeight, BlockNumber, PublicKey, ScalarBytes, SlotNumber};
 #[cfg(feature = "kzg")]
 use subspace_kzg::{Commitment, Kzg, Scalar, Witness};
@@ -72,6 +73,69 @@ pub enum Error {
     /// Piece verification failed
     #[error("Piece verification failed")]
     InvalidPiece,
+    /// PoC-2: a data-slot solution reached the history-slot piece check. Its piece is checked
+    /// against the live set and the data-segment chain instead (AIP-3 Section 7), which callers
+    /// must do; until they do, such solutions are rejected rather than checked as history pieces.
+    #[error("Data-slot piece check is not available here")]
+    DataSlotPieceCheckUnavailable,
+    /// PoC-2: a solution without a data-slot witness at a data-slot offset, i.e. a history piece
+    /// stored in a data slot
+    #[error("History piece at data-slot offset {piece_offset} (history slots: {history_slots})")]
+    HistoryPieceAtDataOffset {
+        /// Offset of the piece
+        piece_offset: u16,
+        /// `H`, the number of history slots
+        history_slots: u16,
+    },
+    /// PoC-2: a solution with a data-slot witness at a history-slot offset
+    #[error(
+        "Data-slot witness at history-slot offset {piece_offset} (history slots: {history_slots})"
+    )]
+    DataSlotWitnessAtHistoryOffset {
+        /// Offset of the piece
+        piece_offset: u16,
+        /// `H`, the number of history slots
+        history_slots: u16,
+    },
+    /// PoC-2: `history_slots` exceeds `max_pieces_in_sector` in the piece-check parameters
+    #[error("History slots {history_slots} exceed max pieces in sector {max_pieces_in_sector}")]
+    InvalidHistorySlots {
+        /// `H`
+        history_slots: u16,
+        /// `M`
+        max_pieces_in_sector: u16,
+    },
+    /// PoC-2: the data-slot parameters were resolved for another version or data segment than
+    /// the solution's witness names
+    #[error("Data-slot check parameters do not match the solution's witness")]
+    DataSlotParamsMismatch,
+    /// PoC-2: the witness names the empty-slot version (AIP-6 Section 5.6)
+    #[error("Solution from an empty data slot")]
+    EmptyDataSlot,
+    /// PoC-2: the witness's live-set version is not active for verification yet (newer than the
+    /// latest version that is at least `D_v` blocks old, or no version is active)
+    #[error("Live-set version {version} is not active (active: {active_version:?})")]
+    DataSlotVersionNotActive {
+        /// Version in the witness
+        version: u32,
+        /// Latest active version, if any
+        active_version: Option<u32>,
+    },
+    /// PoC-2: the root of the witness's live-set version is not known
+    #[error("Unknown live-set version {0}")]
+    UnknownLiveSetVersion(u32),
+    /// PoC-2: the witness claims an empty live list
+    #[error("Empty live set")]
+    EmptyLiveSet,
+    /// PoC-2: the live-set proof does not place the data segment at the slot's derived index
+    #[error("Data segment is not at the data slot's index of the live set")]
+    NotInLiveSet,
+    /// PoC-2: the data segment is not known to the chain
+    #[error("Unknown data segment {0:?}")]
+    UnknownDataSegment(DataSegmentIndex),
+    /// PoC-2: the data segment's status does not count for solutions
+    #[error("Data segment status {0:?} does not count for solutions")]
+    DataSegmentNotCounting(DataSegmentStatus),
     /// Solution is outside of challenge range
     #[error(
         "Solution distance {solution_distance} is outside of solution range \
@@ -162,11 +226,42 @@ pub fn is_within_solution_range(
     (solution_distance <= solution_range / 2).then_some(solution_distance)
 }
 
+/// PoC-2: the history piece a history slot holds, drawn over the `history_slots` (`H = ⌊φ · M⌋`)
+/// as AIP-3 Section 5 specifies, or `None` for a data slot (`piece_offset >= history_slots`).
+///
+/// The one derivation shared by `verify_solution` (the piece's position) and its callers (block
+/// import, the slot worker and `pallet-subspace` votes look up the segment commitment of
+/// `segment_index()`), so a regression to `M` cannot reach only some of them. `H` and `M` pick the
+/// same position within a segment and differ only in the segment, beyond the minimum history
+/// size and for recent-history offsets.
+pub fn history_piece_index(
+    sector_id: &SectorId,
+    piece_offset: PieceOffset,
+    history_size: HistorySize,
+    history_slots: u16,
+    recent_segments: HistorySize,
+    recent_history_fraction: (HistorySize, HistorySize),
+) -> Option<PieceIndex> {
+    (u16::from(piece_offset) < history_slots).then(|| {
+        sector_id.derive_piece_index(
+            piece_offset,
+            history_size,
+            history_slots,
+            recent_segments,
+            recent_history_fraction,
+        )
+    })
+}
+
 /// Parameters for checking piece validity
 #[derive(Debug, Clone, Encode, Decode, MaxEncodedLen)]
 pub struct PieceCheckParams {
     /// How many pieces one sector is supposed to contain (max)
     pub max_pieces_in_sector: u16,
+    /// PoC-2: number of history slots `H = ⌊φ · M⌋` (AIP-3 Section 5). Offsets below `H` are
+    /// history slots and offsets from `H` up are data slots. Equal to `max_pieces_in_sector` while
+    /// sectors have no data slots.
+    pub history_slots: u16,
     /// Segment commitment of segment to which piece belongs
     pub segment_commitment: SegmentCommitment,
     /// Number of latest archived segments that are considered "recent history"
@@ -179,6 +274,81 @@ pub struct PieceCheckParams {
     pub current_history_size: HistorySize,
     /// Segment commitment at `min_sector_lifetime` from sector creation (if exists)
     pub sector_expiration_check_segment_commitment: Option<SegmentCommitment>,
+    /// PoC-2: chain state for the solution's data-slot witness, if it has one. A data-slot
+    /// solution without it is rejected with [`Error::DataSlotPieceCheckUnavailable`].
+    pub data_slot: Option<DataSlotPieceCheckParams>,
+}
+
+/// PoC-2: chain state for the piece check of a data-slot solution (AIP-3 Section 7), resolved by
+/// the caller for the solution's [`DataSlotWitness`]. Everything here is looked up from the
+/// witness's `version` and `data_segment`, which are repeated so that a mismatch fails closed.
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode, MaxEncodedLen, TypeInfo)]
+pub struct DataSlotPieceCheckParams {
+    /// Live-set version the rest was resolved for (the witness's `version`)
+    pub version: u32,
+    /// Latest live-set version active for verification at this block: created at least `D_v`
+    /// blocks before it (AIP-3 Section 4). `None` if no version is active yet.
+    pub active_version: Option<u32>,
+    /// Root of live-set version `version`, if known. Every version's root is kept.
+    pub live_set_root: Option<Blake3Hash>,
+    /// Data segment the rest was resolved for (the witness's `data_segment`)
+    pub data_segment: DataSegmentIndex,
+    /// Commitment and status of `data_segment` at the block's height, if known
+    pub data_segment_state: Option<(SegmentCommitment, DataSegmentStatus)>,
+}
+
+impl DataSlotPieceCheckParams {
+    /// Check a data-slot witness against these parameters, without the record check: the version
+    /// is active and known, `data_segment` is at the slot's derived index of that version's live
+    /// list, and its status counts. Returns the segment's commitment and the slot's target.
+    pub fn check_witness(
+        &self,
+        sector_id: &SectorId,
+        piece_offset: PieceOffset,
+        witness: &DataSlotWitness,
+    ) -> Result<(SegmentCommitment, DataSlotTarget), Error> {
+        if witness.version != self.version || witness.data_segment != self.data_segment {
+            return Err(Error::DataSlotParamsMismatch);
+        }
+        if witness.version == EMPTY_DATA_SLOT_VERSION {
+            return Err(Error::EmptyDataSlot);
+        }
+        if self
+            .active_version
+            .is_none_or(|active_version| witness.version > active_version)
+        {
+            return Err(Error::DataSlotVersionNotActive {
+                version: witness.version,
+                active_version: self.active_version,
+            });
+        }
+        let root = self
+            .live_set_root
+            .ok_or(Error::UnknownLiveSetVersion(witness.version))?;
+        let target = derive_data_slot(
+            sector_id,
+            piece_offset,
+            witness.version,
+            witness.live_set_len,
+        )
+        .ok_or(Error::EmptyLiveSet)?;
+        if !verify_live_set_membership(
+            &root,
+            witness.live_set_len,
+            target.live_index,
+            witness.data_segment,
+            &witness.live_set_proof,
+        ) {
+            return Err(Error::NotInLiveSet);
+        }
+        let (segment_commitment, status) = self
+            .data_segment_state
+            .ok_or(Error::UnknownDataSegment(witness.data_segment))?;
+        if !status.counts_for_solutions() {
+            return Err(Error::DataSegmentNotCounting(status));
+        }
+        Ok((segment_commitment, target))
+    }
 }
 
 /// Parameters for solution verification
@@ -221,23 +391,6 @@ pub fn verify_solution<'a, PosTable, RewardAddress>(
 where
     PosTable: Table,
 {
-    verify_solution_with_pos_seed::<PosTable, RewardAddress>(solution, slot, params, kzg, None)
-}
-
-/// PoC-1 (AIP-3 Section 6): [`verify_solution`] with an explicit proof-of-space seed, for data
-/// slots whose seed binds the live-set version and record commitment (`pos_seed_data`). With
-/// `None`, the seed is derived from the sector and piece offset as today.
-#[cfg(feature = "kzg")]
-pub fn verify_solution_with_pos_seed<'a, PosTable, RewardAddress>(
-    solution: &'a Solution<RewardAddress>,
-    slot: SlotNumber,
-    params: &'a VerifySolutionParams,
-    kzg: &'a Kzg,
-    pos_seed: Option<PosSeed>,
-) -> Result<SolutionRange, Error>
-where
-    PosTable: Table,
-{
     use subspace_core_primitives::solutions::SolutionPotVerifier;
 
     let VerifySolutionParams {
@@ -257,9 +410,21 @@ where
     let sector_slot_challenge = sector_id.derive_sector_slot_challenge(&global_challenge);
     let s_bucket_audit_index = sector_slot_challenge.s_bucket_audit_index();
 
+    // PoC-2: data slots bind the live-set version and record commitment into the seed (AIP-3
+    // Section 6), and history slots keep today's seed. The seed always follows from the solution,
+    // so a data-slot proof of space cannot be checked under another version's seed.
+    let pos_seed = match &solution.data_slot {
+        Some(data_slot) => sector_id.derive_data_slot_evaluation_seed(
+            solution.piece_offset,
+            data_slot.version,
+            &solution.record_commitment,
+        ),
+        None => sector_id.derive_evaluation_seed(solution.piece_offset),
+    };
+
     // Check that proof of space is valid
     if !<PosTable as SolutionPotVerifier>::is_proof_valid(
-        &pos_seed.unwrap_or_else(|| sector_id.derive_evaluation_seed(solution.piece_offset)),
+        &pos_seed,
         s_bucket_audit_index.into(),
         &solution.proof_of_space,
     ) {
@@ -294,14 +459,24 @@ where
 
     if let Some(PieceCheckParams {
         max_pieces_in_sector,
+        history_slots,
         segment_commitment,
         recent_segments,
         recent_history_fraction,
         min_sector_lifetime,
         current_history_size,
         sector_expiration_check_segment_commitment,
+        data_slot: data_slot_params,
     }) = piece_check_params
     {
+        // PoC-2: `H > M` would make offsets beyond the sector history slots
+        if history_slots > max_pieces_in_sector {
+            return Err(Error::InvalidHistorySlots {
+                history_slots: *history_slots,
+                max_pieces_in_sector: *max_pieces_in_sector,
+            });
+        }
+
         // `+1` here is due to the possibility of plotting a sector that was just archived and whose
         // segment root is just being included in this very block we're checking (parent block,
         // which is where `current_history_size` comes from doesn't know about this block yet)
@@ -320,6 +495,36 @@ where
                 max_pieces_in_sector: *max_pieces_in_sector,
             });
         }
+
+        // PoC-2: the slot kind follows from the offset, not from what the solution claims
+        // (AIP-3 Section 5), so data slots cannot be filled with history pieces
+        let piece_offset = u16::from(solution.piece_offset);
+        // PoC-2: for a data slot, the commitment of its data segment and the piece position in it
+        let data_slot_piece = match (piece_offset >= *history_slots, &solution.data_slot) {
+            (false, None) => None,
+            (false, Some(_)) => {
+                return Err(Error::DataSlotWitnessAtHistoryOffset {
+                    piece_offset,
+                    history_slots: *history_slots,
+                });
+            }
+            (true, None) => {
+                return Err(Error::HistoryPieceAtDataOffset {
+                    piece_offset,
+                    history_slots: *history_slots,
+                });
+            }
+            // The piece of a data slot is checked against the live set and the data-segment
+            // chain (AIP-3 Section 7) with the chain state the caller resolved; without it, reject
+            (true, Some(witness)) => {
+                let data_slot_params = data_slot_params
+                    .as_ref()
+                    .ok_or(Error::DataSlotPieceCheckUnavailable)?;
+                let (segment_commitment, target) =
+                    data_slot_params.check_witness(&sector_id, solution.piece_offset, witness)?;
+                Some((segment_commitment, u32::from(target.position)))
+            }
+        };
 
         if let Some(sector_expiration_check_segment_commitment) =
             sector_expiration_check_segment_commitment
@@ -343,24 +548,38 @@ where
             }
         }
 
-        let position = sector_id
-            .derive_piece_index(
-                solution.piece_offset,
-                solution.history_size,
-                *max_pieces_in_sector,
-                *recent_segments,
-                *recent_history_fraction,
-            )
-            .position();
+        // PoC-2: a data-slot piece is checked against its data segment's commitment at the slot's
+        // derived position; sector expiry above applies to the whole sector, data slots included
+        let (segment_commitment, position) = match data_slot_piece {
+            Some((data_segment_commitment, position)) => (data_segment_commitment, position),
+            None => (
+                *segment_commitment,
+                // PoC-2: history pieces are drawn over the history slots only; the slot-kind
+                // check above guarantees a history offset here
+                history_piece_index(
+                    &sector_id,
+                    solution.piece_offset,
+                    solution.history_size,
+                    *history_slots,
+                    *recent_segments,
+                    *recent_history_fraction,
+                )
+                .ok_or(Error::HistoryPieceAtDataOffset {
+                    piece_offset: u16::from(solution.piece_offset),
+                    history_slots: *history_slots,
+                })?
+                .position(),
+            ),
+        };
 
-        // Check that piece is part of the blockchain history
+        // Check that piece is part of the blockchain history (or, PoC-2, of its data segment)
         if !is_record_commitment_hash_valid(
             kzg,
             &Scalar::try_from(blake3_254_hash_to_scalar(
                 solution.record_commitment.as_ref(),
             ))
             .expect("Create correctly by dedicated hash function; qed"),
-            segment_commitment,
+            &segment_commitment,
             &solution.record_witness,
             position,
         ) {
@@ -513,6 +732,52 @@ mod tests {
     use subspace_core_primitives::REWARD_SIGNING_CONTEXT;
 
     const HASH: [u8; 32] = [7u8; 32];
+
+    /// PoC-2: history pieces are drawn over `H`, not `M`. With history beyond the minimum
+    /// history size, an offset that is in the recent-history prefix of `M` slots but not of `H`
+    /// slots picks a different segment under `H` than under `M`; data-slot offsets have none.
+    #[test]
+    fn history_piece_index_is_drawn_over_history_slots() {
+        let hs = |n| HistorySize::from(core::num::NonZeroU64::new(n).unwrap());
+        let (max_pieces, history_slots) = (20u16, 10u16);
+        let (recent_segments, recent_history_fraction) = (hs(5), (hs(1), hs(10)));
+        let derive = |sector_id: &SectorId, offset: u16, history_size, slots| {
+            history_piece_index(
+                sector_id,
+                PieceOffset::from(offset),
+                history_size,
+                slots,
+                recent_segments,
+                recent_history_fraction,
+            )
+        };
+        let mut differing_sectors = 0;
+        for sector_index in 0..64u16 {
+            let sector_id = SectorId::new(Blake3Hash::from(HASH), sector_index, hs(51));
+            let over_h = derive(&sector_id, 3, hs(51), history_slots).unwrap();
+            let over_m = derive(&sector_id, 3, hs(51), max_pieces).unwrap();
+            // Same position within a segment either way
+            assert_eq!(over_h.position(), over_m.position());
+            if over_h.segment_index() != over_m.segment_index() {
+                differing_sectors += 1;
+            }
+            // Data-slot offsets have no history piece
+            assert_eq!(
+                derive(&sector_id, history_slots, hs(51), history_slots),
+                None
+            );
+            assert_eq!(
+                derive(&sector_id, max_pieces - 1, hs(51), history_slots),
+                None
+            );
+            // The last history slot has one
+            assert!(derive(&sector_id, history_slots - 1, hs(51), history_slots).is_some());
+        }
+        assert!(
+            differing_sectors > 0,
+            "H and M must pick different segments for some sectors"
+        );
+    }
 
     fn ordinary_pair() -> Keypair {
         MiniSecretKey::from_bytes(&[7u8; 32])
