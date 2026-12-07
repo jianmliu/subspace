@@ -8,13 +8,20 @@
 //!   could start it: it confirms by pulling the rows asked for, obtains them, and does not
 //!   reconstruct.
 //!
+//! - With admission (step 6): only announcements signed by an eligible farmer key are kept and
+//!   returned; a node that announces itself unsigned, or with a key that is not eligible, is not
+//!   found.
+//!
 //! Uses the all-zero segment (identity proofs, no FK20).
 
 mod support;
 
 use sc_das::metrics::MetricsSnapshot;
+use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use subspace_das::{DataIndex, RowIndex};
+use subspace_networking::libp2p::identity::Keypair;
 use subspace_networking::protocols::request_response::handlers::das::DasSampleRequest;
 use support::*;
 
@@ -118,6 +125,73 @@ async fn discovery_and_confirmed_evidence() {
     assert_eq!(delta.reconstruction_attempts, 0);
     assert_eq!(delta.decode_core_micros, 0);
     assert!(delta.evidence_rows_pulled >= 3);
+    for dr in drivers {
+        dr.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn signed_admission() {
+    let net = start().await;
+    let recon = net.reconstructor.id();
+    let d = DataIndex(0);
+    let all: Vec<u8> = (0..=u8::MAX).collect();
+    push_and_leave(&net, d, &all).await;
+    let farmer = Keypair::generate_ed25519();
+    let eligible: Arc<HashSet<Vec<u8>>> = Arc::new([farmer.public().encode_protobuf()].into());
+    let everyone: Vec<_> = net
+        .nodes
+        .iter()
+        .chain([&net.reconstructor, &net.writer])
+        .cloned()
+        .collect();
+    for n in &everyone {
+        n.set_eligible_farmers(Some(Arc::clone(&eligible)));
+    }
+    net.reconstructor.set_farmer_key(Some(farmer));
+    // Two impostors: the writer unsigned, and a node with a key that is not eligible.
+    let unsigned = net.writer.id();
+    let impostor = &net.nodes[1];
+    impostor.set_farmer_key(Some(Keypair::generate_ed25519()));
+    let era = net.feed.era().era;
+    for _ in 0..3 {
+        net.writer.announce_now(era, 0).await;
+        impostor.announce_now(era, 0).await;
+    }
+    let drivers: Vec<_> = everyone.iter().map(|n| n.start_driver()).collect();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !net
+        .nodes
+        .iter()
+        .all(|n| n.reconstructors_for(d).contains(&recon))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "nodes did not find the reconstructor"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    for _ in 0..2 {
+        net.writer.announce_now(era, 0).await;
+        impostor.announce_now(era, 0).await;
+    }
+    // Let every node ask the registry again after the impostors' announcements.
+    tokio::time::sleep(Duration::from_secs(25)).await;
+    for n in &net.nodes {
+        let found = n.reconstructors_for(d);
+        assert!(found.contains(&recon));
+        assert!(!found.contains(&unsigned), "unsigned announcement admitted");
+        assert!(!found.contains(&impostor.id()), "ineligible key admitted");
+    }
+    let refused: u64 = everyone
+        .iter()
+        .map(|n| n.metrics.snapshot().registry_refused)
+        .sum();
+    assert!(refused >= 4, "refused {refused}");
+    for n in &everyone {
+        let held = n.registry_entries(era, 0);
+        assert!(held.iter().all(|p| *p == recon), "{held:?}");
+    }
     for dr in drivers {
         dr.abort();
     }

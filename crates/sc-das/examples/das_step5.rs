@@ -26,6 +26,21 @@
 //!   observation window `--many-window` after the last `mark_live`.
 //!
 //! Reconstructors are Kademlia clients with their own CPU permits (`--recon-cpu`, default 2).
+//!
+//! Step 6 runs (same harness, `--out .../step6/...`):
+//! - `RF<k>`, `RFO<k>`: as `A`, and `--fakes` clients announce themselves as reconstructors every
+//!   `--fake-every` seconds, starting `--fake-head` seconds before the trial, and hold nothing.
+//!   `--fake-keys` of them have eligible farmer keys (an attacker with that many farmers).
+//!   `RF`: with admission (signed announcements, one entry per key, no push-out);
+//!   `RFO`: step 5's registry (anyone, oldest dropped).
+//! - `AI<k>`, `AIO<k>`: as `A` with `k` ≥ 2, and reconstructor 2 is inert (announced, never
+//!   starts). `AI`: with notices (the split counts only reconstructors that said they started);
+//!   `AIO`: without (step 5: the cover check).
+//! - `MR<k>`, `MF<k>`: as `M`, with notices (`MR`), and also with the first-round budget
+//!   (`MF`, `--first-segments`). `M` and `MN` run without either, as in step 5.
+//!
+//! Unless a mode says otherwise, step 6's defaults are on: admission (the active reconstructors
+//! hold eligible keys), notices, and the first-round budget.
 
 mod common;
 
@@ -48,6 +63,7 @@ use std::time::{Duration, Instant};
 use subspace_core_primitives::pieces::RecordCommitment;
 use subspace_das::row::Row;
 use subspace_das::{DasSetup, DataIndex, ROWS, RowIndex};
+use subspace_networking::libp2p::identity::Keypair;
 use subspace_networking::libp2p::{Multiaddr, PeerId};
 use subspace_networking::protocols::request_response::handlers::das::DasSampleRequest;
 use tokio::sync::Semaphore;
@@ -75,6 +91,11 @@ struct Args {
     many_window: u64,
     budget_segments: usize,
     budget_rpm: u64,
+    fakes: usize,
+    fake_every: u64,
+    fake_keys: usize,
+    fake_head: u64,
+    first_segments: usize,
 }
 
 fn parse_args() -> Args {
@@ -101,6 +122,11 @@ fn parse_args() -> Args {
         many_window: 480,
         budget_segments: ResampleBudget::default().max_segments,
         budget_rpm: ResampleBudget::default().requests_per_minute,
+        fakes: 40,
+        fake_every: 5,
+        fake_keys: 2,
+        fake_head: 15,
+        first_segments: ResampleBudget::default().first_segments,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -131,6 +157,11 @@ fn parse_args() -> Args {
             "--many-window" => args.many_window = v().parse().unwrap(),
             "--budget-segments" => args.budget_segments = v().parse().unwrap(),
             "--budget-rpm" => args.budget_rpm = v().parse().unwrap(),
+            "--fakes" => args.fakes = v().parse().unwrap(),
+            "--fake-every" => args.fake_every = v().parse().unwrap(),
+            "--fake-keys" => args.fake_keys = v().parse().unwrap(),
+            "--fake-head" => args.fake_head = v().parse().unwrap(),
+            "--first-segments" => args.first_segments = v().parse().unwrap(),
             other => panic!("unknown option {other}"),
         }
     }
@@ -315,6 +346,9 @@ struct Ctx {
     recons: Vec<Arc<DasNode>>,
     recon_addresses: Vec<(PeerId, Multiaddr)>,
     sybils: Vec<Arc<DasNode>>,
+    fakes: Vec<Arc<DasNode>>,
+    recon_keys: Vec<Keypair>,
+    eligible: Arc<HashSet<Vec<u8>>>,
     seg: SegmentData,
     extended: Vec<Arc<subspace_das::row::ExtendedRow>>,
     zero: SegmentData,
@@ -328,6 +362,82 @@ struct Csvs {
     timeline: String,
     discovery: String,
     load: String,
+    step6: String,
+}
+
+/// Step 6's per-trial counters (`step6.csv`).
+#[allow(clippy::too_many_arguments)]
+fn step6_line(
+    csv: &mut Csvs,
+    trial: usize,
+    run_name: &str,
+    mode: &str,
+    k: usize,
+    captured: usize,
+    heal_all_s: Option<f64>,
+    available_end: usize,
+    convinced_first: usize,
+    honest_nodes: &[Arc<DasNode>],
+    honest_delta: &[MetricsSnapshot],
+    active: &[Arc<DasNode>],
+    recon_delta: &[MetricsSnapshot],
+    d: DataIndex,
+    fakes: &[Arc<DasNode>],
+    fake_delta: &[MetricsSnapshot],
+    all_delta: &[MetricsSnapshot],
+    live: Instant,
+) {
+    let recon = |f: &dyn Fn(&SegmentStatus, &MetricsSnapshot) -> String| {
+        active
+            .iter()
+            .zip(recon_delta)
+            .map(|(r, m)| f(&r.segment_status(d).unwrap_or_default(), m))
+            .collect::<Vec<_>>()
+            .join(";")
+    };
+    let fake_ids: HashSet<PeerId> = fakes.iter().map(|f| f.id()).collect();
+    let active_ids: Vec<PeerId> = active.iter().map(|r| r.id()).collect();
+    let mut fakes_known: Vec<usize> = honest_nodes
+        .iter()
+        .map(|n| {
+            n.reconstructors_for(d)
+                .iter()
+                .filter(|p| fake_ids.contains(p))
+                .count()
+        })
+        .collect();
+    fakes_known.sort();
+    let know_all_recons = honest_nodes
+        .iter()
+        .filter(|n| {
+            let have = n.reconstructors_for(d);
+            active_ids.iter().all(|p| have.contains(p))
+        })
+        .count();
+    let sum = |f: &dyn Fn(&MetricsSnapshot) -> u64, v: &[MetricsSnapshot]| -> u64 {
+        v.iter().map(f).sum()
+    };
+    let _ = writeln!(
+        csv.step6,
+        "{trial},{run_name},{mode},{k},{captured},{},{available_end},{},{convinced_first},{},{},{},{},{},{},{},{},{},{},{},{},{},{know_all_recons},{},{}",
+        heal_all_s.map_or(String::new(), |h| format!("{:.0}", h * 1e3)),
+        honest_nodes.len(),
+        recon(&|s, _| s.reconstruction.recovered.len().to_string()),
+        recon(&|s, _| s.reconstruction.covered.len().to_string()),
+        recon(&|s, _| s.reconstruction.left_to_others.to_string()),
+        recon(&|s, _| ms(s.reconstruction.done_at, live)),
+        recon(&|_, m| m.notices_sent.to_string()),
+        recon(&|_, m| m.started_received.to_string()),
+        recon(&|_, m| format!("{:.0}", m.proof_set_micros as f64 / 1e6)),
+        sum(&|m| m.recovered_received, honest_delta),
+        sum(&|m| m.fallback_hits, honest_delta),
+        sum(&|m| m.sample_fallbacks, honest_delta),
+        sum(&|m| m.sample_requests_served, fake_delta),
+        fakes_known.get(fakes_known.len() / 2).copied().unwrap_or(0),
+        fakes_known.last().copied().unwrap_or(0),
+        sum(&|m| m.registry_refused, all_delta),
+        sum(&|m| m.first_deferred, honest_delta),
+    );
 }
 
 async fn run(args: Args, seg: SegmentData, mut out: Out) {
@@ -366,6 +476,26 @@ async fn run(args: Args, seg: SegmentData, mut out: Out) {
             sybils.push(client(&net, &base).await);
         }
     }
+    let mut fakes = Vec::new();
+    if args.runs.iter().any(|r| r.starts_with("RF")) {
+        for _ in 0..args.fakes {
+            fakes.push(client(&net, &base).await);
+        }
+    }
+    // Farmer keys: one per reconstructor, and `--fake-keys` held by fakes; all eligible.
+    let recon_keys: Vec<Keypair> = (0..max_recons)
+        .map(|_| Keypair::generate_ed25519())
+        .collect();
+    let mut eligible: HashSet<Vec<u8>> = recon_keys
+        .iter()
+        .map(|k| k.public().encode_protobuf())
+        .collect();
+    for f in fakes.iter().take(args.fake_keys) {
+        let key = Keypair::generate_ed25519();
+        eligible.insert(key.public().encode_protobuf());
+        f.set_farmer_key(Some(key));
+    }
+    let eligible = Arc::new(eligible);
     out.line(&format!(
         "# PoC-4 step 5: reconstructor discovery, re-sampling budget, confirmed trigger (b)\n\n{n} nodes + writer + {max_recons} reconstructors ({} CPU permits each) + {} Sybil clients, {} shared CPU permits (+ as many for sample checks); network up in {:.1} s. Reconstructors {}.\n",
         args.recon_cpu,
@@ -385,6 +515,9 @@ async fn run(args: Args, seg: SegmentData, mut out: Out) {
         recons,
         recon_addresses,
         sybils,
+        fakes,
+        recon_keys,
+        eligible,
         seg,
         extended,
         zero,
@@ -402,6 +535,9 @@ async fn run(args: Args, seg: SegmentData, mut out: Out) {
         load: String::from(
             "trial,run,t_s,honest_sample_requests,honest_resample_requests,honest_row_fetches,recoverable_available,unrecoverable_available\n",
         ),
+        step6: String::from(
+            "trial,run,mode,reconstructors,captured_rows,heal_all_ms,available_end,honest,convinced_first,recon_recovered,recon_covered,recon_left_to_others,recon_done_ms,recon_notices_sent,recon_started_received,recon_fk20_core_s,honest_recovered_notices,honest_fallback_hits,honest_fallback_requests,fake_requests_served,fakes_known_median,fakes_known_max,honest_knowing_all_reconstructors,registry_refused,honest_first_deferred\n",
+        ),
     };
     out.line("| trial | run | captured | honest | convinced at verdict | all honest available after `mark_live` | samplers knowing all reconstructors (median / max after start) | discovery per node: lookups / requests | reconstructors: trigger, confirmations (dismissed), attempts, held, recovered, done after verdict | reconstructor CPU (checks / decode / FK20) core-s | honest requests after verdict |");
     out.line("|---|---|---|---|---|---|---|---|---|---|---|");
@@ -413,7 +549,12 @@ async fn run(args: Args, seg: SegmentData, mut out: Out) {
             strata: 1,
         };
         assign(&ctx.net, params).await;
-        for r in ctx.recons.iter().chain(ctx.sybils.iter()) {
+        for r in ctx
+            .recons
+            .iter()
+            .chain(ctx.sybils.iter())
+            .chain(ctx.fakes.iter())
+        {
             r.custody.set_params(params);
         }
         join_all(
@@ -457,7 +598,7 @@ async fn run(args: Args, seg: SegmentData, mut out: Out) {
             trial += 1;
             let mode = run_name.trim_end_matches(|c: char| c.is_ascii_digit());
             let k: usize = run_name[mode.len()..].parse().unwrap();
-            if mode == "M" || mode == "MN" {
+            if matches!(mode, "M" | "MN" | "MR" | "MF") {
                 many_trial(
                     &args, &ctx, &world, trial, run_name, mode, k, &mut csv, &mut out,
                 )
@@ -473,6 +614,7 @@ async fn run(args: Args, seg: SegmentData, mut out: Out) {
             out.file("timeline.csv", &csv.timeline);
             out.file("discovery.csv", &csv.discovery);
             out.file("load.csv", &csv.load);
+            out.file("step6.csv", &csv.step6);
             let summary = out.summary.clone();
             out.file("summary.md", &summary);
         }
@@ -495,13 +637,19 @@ struct World {
 /// Reset every node for a trial and set the adversaries' policy (none in `H` and `S`).
 fn reset(args: &Args, ctx: &Ctx, world: &World, mode: &str, k: usize) {
     let net = &ctx.net;
+    let m_mode = matches!(mode, "M" | "MN" | "MR" | "MF");
     for node in net
         .nodes
         .iter()
         .chain(ctx.recons.iter())
         .chain(ctx.sybils.iter())
+        .chain(ctx.fakes.iter())
     {
         node.store.clear();
+        node.clear_notices();
+        node.set_eligible_farmers((mode != "RFO").then(|| Arc::clone(&ctx.eligible)));
+        node.set_notices(!matches!(mode, "AIO" | "M" | "MN"));
+        node.set_trigger_enabled(true);
         node.manifests.clear();
         node.set_policy(ServePolicy::default());
         if args.harness_reconstructors {
@@ -522,9 +670,20 @@ fn reset(args: &Args, ctx: &Ctx, world: &World, mode: &str, k: usize) {
             ResampleBudget {
                 max_segments: args.budget_segments,
                 requests_per_minute: args.budget_rpm,
+                first_segments: if m_mode && mode != "MF" {
+                    0
+                } else {
+                    args.first_segments
+                },
                 ..ResampleBudget::default()
             }
         });
+    }
+    for (r, key) in ctx.recons.iter().zip(&ctx.recon_keys) {
+        r.set_farmer_key(Some(key.clone()));
+    }
+    if (mode == "AI" || mode == "AIO") && k >= 2 {
+        ctx.recons[1].set_trigger_enabled(false);
     }
     if mode != "H" && mode != "SY" && mode != "SN" {
         let active_ids: Vec<PeerId> = ctx.recons[..k].iter().map(|r| r.id()).collect();
@@ -675,6 +834,22 @@ async fn trial_one(
         .collect();
     let all_before = snapshots(&net.nodes);
     let recon_before = snapshots(&active);
+    let fakes_before = snapshots(&ctx.fakes);
+    // Fakes announce themselves from before the trial (step 6, `RF`, `RFO`).
+    let stop_fakes = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if mode == "RF" || mode == "RFO" {
+        let fakes = ctx.fakes.clone();
+        let stop = Arc::clone(&stop_fakes);
+        let era = world.params.era;
+        let every = Duration::from_secs(args.fake_every);
+        tokio::spawn(async move {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                join_all(fakes.iter().map(|f| f.announce_now(era, 0))).await;
+                tokio::time::sleep(every).await;
+            }
+        });
+        tokio::time::sleep(Duration::from_secs(args.fake_head)).await;
+    }
     let started = Instant::now();
     let drivers: Vec<_> = honest_nodes
         .iter()
@@ -789,6 +964,7 @@ async fn trial_one(
     for dr in drivers {
         dr.abort();
     }
+    stop_fakes.store(true, std::sync::atomic::Ordering::Relaxed);
     let known = know.await.unwrap_or_default();
     let honest_after = snapshots(&honest_nodes);
     let all_after = snapshots(&net.nodes);
@@ -857,6 +1033,31 @@ async fn trial_one(
     let honest_known = &known[..honest_nodes.len().min(known.len())];
     let (know_all, know_med, know_max) = know_stats(honest_known);
     let (cols, recon_cell, cpu_cell) = recon_columns(&active, d, &recon_delta, verdict_point);
+    let fake_delta: Vec<MetricsSnapshot> = snapshots(&ctx.fakes)
+        .iter()
+        .zip(&fakes_before)
+        .map(|(a, b)| a.since(b))
+        .collect();
+    step6_line(
+        csv,
+        trial,
+        run_name,
+        mode,
+        k,
+        world.captured.len(),
+        heal_all.parse::<f64>().ok().map(|h| h / 1e3),
+        available_end,
+        convinced_first,
+        &honest_nodes,
+        &honest_delta,
+        &active,
+        &recon_delta,
+        d,
+        &ctx.fakes,
+        &fake_delta,
+        &all_delta,
+        live,
+    );
     let _ = writeln!(
         csv.trials,
         "{trial},{},{run_name},{mode},{k},{},{},{convinced_first},{available_end},{all_available},{heal_all},{heal_med:.0},{honest_requests},{know_all},{know_med:.0},{know_max:.0},{lookups:.2},{requests:.2},{disc_ms:.0},{announces},{queries},{}",
@@ -947,6 +1148,27 @@ async fn many_trial(
         .map(|i| DataIndex(base + i))
         .collect();
     let active: Vec<Arc<DasNode>> = ctx.recons[..k].to_vec();
+    // A reconstruction of the previous trial (FK20 can outlast its window) must not load this
+    // one: wait until every reconstructor's CPU permits have been free for 30 s (at most 20 min).
+    let idle_since = Instant::now();
+    let mut free_since: Option<Instant> = None;
+    while idle_since.elapsed() < Duration::from_secs(1200) {
+        let free = ctx
+            .recons
+            .iter()
+            .all(|r| r.config.cpu.available_permits() == args.recon_cpu);
+        match (free, free_since) {
+            (true, Some(t)) if t.elapsed() >= Duration::from_secs(30) => break,
+            (true, None) => free_since = Some(Instant::now()),
+            (false, _) => free_since = None,
+            _ => {}
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    println!(
+        "trial {trial} {run_name}: waited {:.0} s for reconstructors to go idle",
+        idle_since.elapsed().as_secs_f64()
+    );
     reset(args, ctx, world, mode, k);
     let all_rows: Vec<u8> = (0..=u8::MAX).collect();
     seed_filtered(net, recoverable, &ctx.seg, &ctx.extended, &all_rows, |_| {
@@ -1150,6 +1372,26 @@ async fn many_trial(
     let rec_rounds_median = rec_rounds.get(rec_rounds.len() / 2).copied().unwrap_or(0);
     let window_after_last = Instant::now().saturating_duration_since(last_live);
     let (cols, recon_cell, cpu_cell) = recon_columns(&active, recoverable, &recon_delta, rec_live);
+    step6_line(
+        csv,
+        trial,
+        run_name,
+        mode,
+        k,
+        world.captured.len(),
+        heal_all,
+        available_end,
+        convinced_first,
+        &honest_nodes,
+        &honest_end,
+        &active,
+        &recon_delta,
+        recoverable,
+        &[],
+        &[],
+        &honest_end,
+        rec_live,
+    );
     let _ = writeln!(
         csv.trials,
         "{trial},{},{run_name},{mode},{k},{},{},{convinced_first},{available_end},{},{},,,,,,,,,,,{}",

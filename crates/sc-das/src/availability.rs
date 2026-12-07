@@ -60,6 +60,9 @@ use subspace_core_primitives::hashes::blake3_hash;
 use subspace_das::grid::SOURCE_ROWS;
 use subspace_das::{DataIndex, ROWS, RowIndex};
 use subspace_networking::libp2p::PeerId;
+use subspace_networking::protocols::request_response::handlers::das::{
+    DasReconstructionEvent, DasReconstructionNotice,
+};
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::task::JoinHandle;
 
@@ -69,7 +72,15 @@ use tokio::task::JoinHandle;
 /// in the segment's last round, in eighths, smallest first (a segment that cannot be
 /// reconstructed lacks more than half of its rows, so about half of a round's rows or more fail
 /// on it, while a recoverable segment that a few custodians withhold fails on few); then the
-/// newest. A round held back for [`ResampleBudget::max_defer`] goes first.
+/// newest. A round held back for [`ResampleBudget::max_defer`] goes first, and so does one that a
+/// reconstructor's "recovered" notice moved forward ([`ReconstructPolicy::notices`]).
+///
+/// First rounds (PoC-4 step 6) are bounded separately: at most
+/// [`ResampleBudget::first_segments`] at a time, oldest first, and re-sampling rounds that are not
+/// overdue wait while first rounds are queued. A burst of new `Pending` segments otherwise
+/// overloads the network (step 5: 0–2 of 48 nodes convinced at the verdict when 13 segments
+/// arrived within 36 s). `T_s` counts from the start of a segment's first round, so queuing does
+/// not shorten it; `D_s` (about 600 s) leaves time for the queue.
 #[derive(Debug, Clone)]
 pub struct ResampleBudget {
     /// Segments re-sampled at a time (0: no bound)
@@ -81,6 +92,8 @@ pub struct ResampleBudget {
     /// A due round held back this long goes ahead of all others (no segment starves; the bounds
     /// above still apply)
     pub max_defer: Duration,
+    /// First sampling rounds at a time (0: no bound, step 5's behaviour)
+    pub first_segments: usize,
 }
 
 impl Default for ResampleBudget {
@@ -89,6 +102,7 @@ impl Default for ResampleBudget {
             max_segments: 4,
             requests_per_minute: 600,
             max_defer: Duration::from_secs(120),
+            first_segments: 4,
         }
     }
 }
@@ -100,6 +114,7 @@ impl ResampleBudget {
             max_segments: 0,
             requests_per_minute: 0,
             max_defer: Duration::from_secs(120),
+            first_segments: 0,
         }
     }
 }
@@ -217,6 +232,16 @@ pub struct SegmentStatus {
     pub charged: u64,
     /// When a due re-sampling round was first held back by the budget
     pub deferred_since: Option<Instant>,
+    /// When the driver first saw the segment
+    pub seen: Option<Instant>,
+    /// The first round was held back by [`ResampleBudget::first_segments`]
+    pub first_deferred: bool,
+    /// A reconstructor's "recovered" notice moved the next round forward
+    pub notified: bool,
+    /// "Recovered" notices received for the segment
+    pub notices: u32,
+    /// Reconstructors whose "recovered" notice was counted
+    pub notified_by: Vec<PeerId>,
     /// Reconstruction (reconstructors only)
     pub reconstruction: ReconstructionStatus,
 }
@@ -295,6 +320,76 @@ impl DasNode {
             e.peers.insert(peer);
         }
         e.rows.insert(row);
+        drop(evidence);
+        let mut askers = self.askers.lock();
+        let a = askers.entry(data_index).or_default();
+        if a.len() < 512 {
+            a.insert(peer);
+        }
+    }
+
+    /// Send a reconstruction notice about a segment to peers (in the background).
+    pub(crate) fn send_notices(
+        self: &Arc<Self>,
+        data_index: DataIndex,
+        event: DasReconstructionEvent,
+        peers: Vec<PeerId>,
+    ) {
+        let me = self.id();
+        for peer in peers.into_iter().filter(|p| *p != me) {
+            let das = Arc::clone(self);
+            das.metrics.notices_sent.fetch_add(1, Ordering::Relaxed);
+            tokio::spawn(async move {
+                let notice = DasReconstructionNotice {
+                    data_index: data_index.0,
+                    event,
+                };
+                let addresses = das.custody.addresses(&peer);
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    das.node().send_generic_request(peer, addresses, notice),
+                )
+                .await;
+            });
+        }
+    }
+
+    /// A reconstruction notice from `peer`. Only notices from reconstructors this node knows for
+    /// the segment count, and a "recovered" notice moves a round forward once per segment and
+    /// reconstructor, so a stranger cannot make the node sample.
+    pub(crate) fn handle_notice(&self, peer: PeerId, notice: DasReconstructionNotice) {
+        let d = DataIndex(notice.data_index);
+        if self.feed.get(d).is_none() || !self.reconstructors_for(d).contains(&peer) {
+            return;
+        }
+        match notice.event {
+            DasReconstructionEvent::Started => {
+                if self.started_by.lock().entry(d).or_default().insert(peer) {
+                    self.metrics
+                        .started_received
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            DasReconstructionEvent::Recovered => {
+                let now = Instant::now();
+                let mut status = self.status.lock();
+                let Some(st) = status.get_mut(&d) else {
+                    return;
+                };
+                if st.notified_by.contains(&peer) {
+                    return;
+                }
+                st.notified_by.push(peer);
+                st.notices += 1;
+                if st.available_at.is_none() && st.rounds > 0 && !st.sampling && !st.notified {
+                    st.next_sample = Some(now);
+                    st.notified = true;
+                    self.metrics
+                        .recovered_received
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
     }
 
     /// The missing rows whose proof sets this reconstructor computes (all of them without
@@ -312,10 +407,20 @@ impl DasNode {
         missing: &[RowIndex],
     ) -> HashSet<RowIndex> {
         let me = self.id();
+        // With notices, only reconstructors that said they started on the segment get a share: a
+        // known reconstructor that never starts would otherwise hold its share until the cover
+        // check.
+        let started = self.notices.load(Ordering::Relaxed).then(|| {
+            self.started_by
+                .lock()
+                .get(&data_index)
+                .cloned()
+                .unwrap_or_default()
+        });
         let others: Vec<PeerId> = self
             .reconstructors_for(data_index)
             .into_iter()
-            .filter(|&p| p != me)
+            .filter(|&p| p != me && started.as_ref().is_none_or(|s| s.contains(&p)))
             .collect();
         if !self.config.reconstruct.split || others.is_empty() {
             return missing.iter().copied().collect();
@@ -335,11 +440,14 @@ impl DasNode {
         let pending = self.feed.pending();
         let ids: HashSet<DataIndex> = pending.iter().map(|s| s.data_index).collect();
         self.evidence.lock().retain(|d, _| ids.contains(d));
+        self.askers.lock().retain(|d, _| ids.contains(d));
+        self.started_by.lock().retain(|d, _| ids.contains(d));
         let mut to_sample = Vec::new();
         let mut to_reconstruct = Vec::new();
         let mut to_prefetch = Vec::new();
         let mut to_confirm = Vec::new();
         let mut due_resample = Vec::new();
+        let mut due_first = Vec::new();
         let mut candidates = Vec::new();
         // Live first; then the share of the last round's rows that failed, in eighths, smallest
         // first (a segment that cannot be reconstructed lacks more than half of its rows, so
@@ -360,19 +468,18 @@ impl DasNode {
             for segment in pending {
                 let d = segment.data_index;
                 let st = status.entry(d).or_default();
+                st.seen.get_or_insert(now);
                 if st.available_at.is_none()
                     && !st.sampling
                     && st.next_sample.is_none_or(|t| now >= t)
                 {
                     if st.rounds == 0 {
-                        st.sampling = true;
-                        st.first_sampling.get_or_insert(now);
-                        to_sample.push(segment.clone());
+                        due_first.push(segment.clone());
                     } else {
                         due_resample.push(segment.clone());
                     }
                 }
-                if !self.is_reconstructor() {
+                if !self.is_reconstructor() || !self.trigger_enabled.load(Ordering::Relaxed) {
                     continue;
                 }
                 let early = *self.early.lock();
@@ -440,8 +547,30 @@ impl DasNode {
                 r.trigger.get_or_insert(trigger);
                 to_reconstruct.push((d, r.attempts, permit));
             }
-            // Re-sampling rounds that are due, within the budget, by priority.
+            // First rounds: oldest first, at most `first_segments` at a time.
             let budget = self.resample_budget.read().clone();
+            let mut first_running = status
+                .values()
+                .filter(|st| st.sampling && st.rounds == 0)
+                .count();
+            due_first.sort_by_key(|s| (status[&s.data_index].seen, s.data_index));
+            let mut first_queued = false;
+            for segment in due_first {
+                let st = status.get_mut(&segment.data_index).expect("inserted above");
+                if budget.first_segments > 0 && first_running >= budget.first_segments {
+                    first_queued = true;
+                    if !st.first_deferred {
+                        st.first_deferred = true;
+                        self.metrics.first_deferred.fetch_add(1, Ordering::Relaxed);
+                    }
+                    continue;
+                }
+                st.sampling = true;
+                st.first_sampling.get_or_insert(now);
+                first_running += 1;
+                to_sample.push(segment);
+            }
+            // Re-sampling rounds that are due, within the budget, by priority.
             let mut tokens = self.budget.lock();
             if budget.requests_per_minute > 0 {
                 let rate = budget.requests_per_minute as f64;
@@ -453,16 +582,21 @@ impl DasNode {
                 .values()
                 .filter(|st| st.sampling && st.rounds > 0)
                 .count();
+            let ahead = |st: &SegmentStatus| {
+                st.notified
+                    || st
+                        .deferred_since
+                        .is_some_and(|t| now.saturating_duration_since(t) >= budget.max_defer)
+            };
             due_resample.sort_by_key(|s| {
-                let overdue = status[&s.data_index]
-                    .deferred_since
-                    .is_some_and(|t| now.saturating_duration_since(t) >= budget.max_defer);
-                std::cmp::Reverse((overdue, priority(&status, s)))
+                std::cmp::Reverse((ahead(&status[&s.data_index]), priority(&status, s)))
             });
             for segment in due_resample {
                 let st = status.get_mut(&segment.data_index).expect("inserted above");
+                // While first rounds are queued, only rounds that go ahead of the queue start.
                 let within = (budget.max_segments == 0 || running < budget.max_segments)
-                    && (budget.requests_per_minute == 0 || tokens.0 > 0.0);
+                    && (budget.requests_per_minute == 0 || tokens.0 > 0.0)
+                    && (!first_queued || ahead(st));
                 if !within {
                     if !st.deferred {
                         st.deferred = true;
@@ -475,6 +609,7 @@ impl DasNode {
                 }
                 st.deferred = false;
                 st.deferred_since = None;
+                st.notified = false;
                 st.sampling = true;
                 if budget.requests_per_minute > 0 {
                     st.charged = st.last_requests.max(1);
@@ -611,6 +746,18 @@ impl DasNode {
         });
     }
 
+    /// Tell the samplers that asked for rows this node lacked that it now serves them; askers
+    /// that come later are told after the next recovery.
+    fn notify_recovered(self: &Arc<Self>, d: DataIndex) {
+        let askers: Vec<PeerId> = self
+            .askers
+            .lock()
+            .remove(&d)
+            .map(|a| a.into_iter().collect())
+            .unwrap_or_default();
+        self.send_notices(d, DasReconstructionEvent::Recovered, askers);
+    }
+
     fn update_reconstruction(&self, d: DataIndex, f: impl FnOnce(&mut SegmentStatus)) {
         if let Some(st) = self.status.lock().get_mut(&d) {
             f(st);
@@ -628,6 +775,16 @@ impl DasNode {
             .reconstruction_attempts
             .fetch_add(1, Ordering::Relaxed);
         let start = Instant::now();
+        let notices = self.notices.load(Ordering::Relaxed);
+        if notices && attempt == 1 {
+            // Before collecting: the others' share is computed after their own collection, so
+            // the notice normally arrives in time to count this node in.
+            self.send_notices(
+                d,
+                DasReconstructionEvent::Started,
+                self.reconstructors_for(d),
+            );
+        }
         // Collect in passes while a pass still gets rows: each row missing at decoding costs an
         // FK20 proof set (about 24 times a row check), so a row that was only slow (a busy
         // custodian) must not be left to FK20. Refused rows fail fast in each pass.
@@ -705,6 +862,9 @@ impl DasNode {
             "reconstruction: decoded and re-seeded"
         );
         drop(permit);
+        if notices {
+            self.notify_recovered(d);
+        }
 
         // Cover rows left to other reconstructors if they are still missing later.
         let left: Vec<RowIndex> = missing
@@ -767,6 +927,9 @@ impl DasNode {
                     let report = self.reconstruct_rows(d, policy.threads, Some(&still)).await;
                     self.reseed_segment(d, 8).await;
                     covered = report.rows;
+                    if notices && !covered.is_empty() {
+                        self.notify_recovered(d);
+                    }
                 }
                 self.update_reconstruction(d, |st| {
                     st.reconstruction.pulled_from_others = pulled.pulled;
