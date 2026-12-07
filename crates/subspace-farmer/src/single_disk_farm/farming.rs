@@ -11,11 +11,14 @@ use crate::farm::{
 use crate::node_client::NodeClient;
 use crate::single_disk_farm::Handlers;
 use crate::single_disk_farm::metrics::SingleDiskFarmMetrics;
+use crate::tickets::SentSolutions;
 use async_lock::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use futures::StreamExt;
 use futures::channel::mpsc;
+use parking_lot::Mutex;
 use rayon::ThreadPool;
 use std::collections::HashSet;
+use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
 use subspace_core_primitives::PublicKey;
@@ -27,6 +30,7 @@ use subspace_core_primitives::solutions::{Solution, SolutionRange};
 use subspace_erasure_coding::ErasureCoding;
 use subspace_farmer_components::ReadAtSync;
 use subspace_farmer_components::auditing::{AuditingError, audit_plot_sync};
+use subspace_farmer_components::data_slots::DataSlotWitnessProvider;
 use subspace_farmer_components::proving::{ProvableSolutions, ProvingError};
 use subspace_farmer_components::reading::ReadSectorRecordChunksMode;
 use subspace_farmer_components::sector::{SectorMetadata, SectorMetadataChecksummed};
@@ -72,7 +76,7 @@ where
 }
 
 /// Plot audit options
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct PlotAuditOptions<'a, 'b> {
     /// Public key of the farm
     pub public_key: &'a PublicKey,
@@ -94,6 +98,29 @@ pub struct PlotAuditOptions<'a, 'b> {
     /// Proof-of-space cutover: sectors with a history size above this use the new implementation,
     /// `None` on a farm with no pre-cutover sectors.
     pub cutover: Option<HistorySize>,
+    /// PoC-2: `H`, offsets below are history slots, from it up data slots (`max_pieces_in_sector`
+    /// on a chain without data slots)
+    pub history_slots: u16,
+    /// PoC-2: witnesses of data-slot solutions (`&NoDataSlotWitnesses` without data slots)
+    pub data_slot_witnesses: &'a (dyn DataSlotWitnessProvider + Sync),
+}
+
+impl fmt::Debug for PlotAuditOptions<'_, '_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlotAuditOptions")
+            .field("public_key", &self.public_key)
+            .field("reward_address", &self.reward_address)
+            .field("slot_info", &self.slot_info)
+            .field("sectors_metadata", &self.sectors_metadata)
+            .field("sectors_being_modified", &self.sectors_being_modified)
+            .field(
+                "read_sector_record_chunks_mode",
+                &self.read_sector_record_chunks_mode,
+            )
+            .field("cutover", &self.cutover)
+            .field("history_slots", &self.history_slots)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Plot auditing implementation
@@ -137,6 +164,8 @@ where
             sectors_being_modified,
             read_sector_record_chunks_mode: mode,
             cutover,
+            history_slots,
+            data_slot_witnesses,
         } = options;
 
         let audit_results = audit_plot_sync(
@@ -158,12 +187,16 @@ where
                     super::is_post_cutover(cutover, solution_candidates.history_size());
                 let table_generator = PosTable::generator_for(is_post_cutover);
 
-                let sector_solutions = solution_candidates.into_solutions(
+                // PoC-2: data-slot candidates use the data-slot seed and carry a witness, or are
+                // dropped (empty slot, or segment no longer counts)
+                let sector_solutions = solution_candidates.into_solutions_with_data_slots(
                     reward_address,
                     kzg,
                     erasure_coding,
                     mode,
                     move |seed: &PosSeed| table_generator.generate_parallel(seed),
+                    history_slots,
+                    data_slot_witnesses,
                 );
 
                 let sector_solutions = match sector_solutions {
@@ -205,6 +238,11 @@ pub(super) struct FarmingOptions<NC, PlotAudit> {
     pub(super) global_mutex: Arc<AsyncMutex<()>>,
     pub(super) metrics: Option<Arc<SingleDiskFarmMetrics>>,
     pub(super) cutover: Option<HistorySize>,
+    pub(super) history_slots: u16,
+    pub(super) data_slot_witnesses: Arc<dyn DataSlotWitnessProvider + Send + Sync>,
+    /// PoC-2: consensus solutions sent, so that the storage-ticket path of this farm does not
+    /// prove them again as tickets (the runtime would reject them as duplicates)
+    pub(super) sent_solutions: Arc<Mutex<SentSolutions>>,
 }
 
 /// Starts farming process.
@@ -235,6 +273,9 @@ where
         global_mutex,
         metrics,
         cutover,
+        history_slots,
+        data_slot_witnesses,
+        sent_solutions,
     } = farming_options;
 
     let farmer_app_info = node_client
@@ -258,6 +299,8 @@ where
         let mut problematic_sectors = Vec::new();
         let result = try {
             let start = Instant::now();
+            // Lock order, as in the piece reader and the PoC-2 refill: `sectors_metadata`, then
+            // `sectors_being_modified`
             let sectors_metadata = sectors_metadata.read().await;
 
             debug!(%slot, sector_count = %sectors_metadata.len(), "Reading sectors");
@@ -279,6 +322,8 @@ where
                             sectors_being_modified,
                             read_sector_record_chunks_mode,
                             cutover,
+                            history_slots,
+                            data_slot_witnesses: &*data_slot_witnesses,
                         })
                     })
                     .map_err(FarmingError::LowLevelAuditing)?
@@ -366,6 +411,7 @@ where
                         }
                     }
 
+                    let piece_offset = solution.piece_offset;
                     let response = SolutionResponse {
                         slot_number: slot,
                         solution,
@@ -392,6 +438,11 @@ where
                         );
                         break 'solutions_processing;
                     }
+                    // Noted before the global mutex is released: the ticket path of `slot` waits
+                    // for it before auditing
+                    sent_solutions
+                        .lock()
+                        .insert(slot, sector_index, piece_offset);
 
                     let time = start.elapsed();
                     if let Some(metrics) = &metrics {
@@ -432,8 +483,10 @@ where
                 .call_simple(&FarmingNotification::NonFatalError(Arc::new(error)));
 
             for sector_index in problematic_sectors.drain(..) {
-                // Inform others that this sector is being modified
-                sectors_being_modified.write().await.insert(sector_index);
+                // Inform others that this sector is being modified. PoC-2: if another task (a
+                // replot or a data-slot refill) already marked it, its mark is left alone: that
+                // task removes it, and a refill does not override the dummy metadata set below
+                let marked_here = sectors_being_modified.write().await.insert(sector_index);
                 // Replace metadata with a dummy one, so it will be picked up for replotting next
                 if let Some(existing_sector_metadata) = sectors_metadata
                     .write()
@@ -448,7 +501,9 @@ where
                     });
                 }
                 // Inform others that this sector is no longer being modified
-                sectors_being_modified.write().await.remove(&sector_index);
+                if marked_here {
+                    sectors_being_modified.write().await.remove(&sector_index);
+                }
             }
         } else {
             non_fatal_errors = 0;

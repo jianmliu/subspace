@@ -12,9 +12,10 @@ use std::time::Duration;
 use subspace_core_primitives::pieces::Record;
 use subspace_data_retrieval::piece_getter::PieceGetter;
 use subspace_erasure_coding::ErasureCoding;
-use subspace_farmer::cluster::controller::ClusterPieceGetter;
+use subspace_farmer::cluster::controller::{ClusterNodeClient, ClusterPieceGetter};
 use subspace_farmer::cluster::nats_client::NatsClient;
 use subspace_farmer::cluster::plotter::plotter_service;
+use subspace_farmer::data_slots::DataSlots;
 use subspace_farmer::plotter::Plotter;
 use subspace_farmer::plotter::cpu::CpuPlotter;
 use subspace_farmer::plotter::pool::PoolPlotter;
@@ -120,6 +121,16 @@ where
 
     let global_mutex = Arc::default();
 
+    // PoC-2: `H` and the active live set through the controller; no pieces directory in cluster
+    // mode, so data slots are left empty (and refilled by no one)
+    let data_slots = DataSlots::new(
+        Arc::new(ClusterNodeClient::new(nats_client.clone())),
+        None,
+        Duration::MAX,
+    )
+    .await
+    .map_err(|error| anyhow!("Failed to initialize data slots (PoC-2): {error}"))?;
+
     let mut plotters = Vec::<Box<dyn Plotter + Send + Sync>>::new();
 
     {
@@ -130,6 +141,7 @@ where
             kzg.clone(),
             erasure_coding.clone(),
             registry,
+            Some(Arc::clone(&data_slots)),
         )
         .await?;
 
@@ -146,6 +158,7 @@ where
             kzg,
             erasure_coding,
             registry,
+            Some(data_slots),
         )?;
 
         if let Some(cpu_plotter) = maybe_cpu_plotter {
@@ -173,6 +186,7 @@ fn init_cpu_plotter<PG, PosTable>(
     kzg: Kzg,
     erasure_coding: ErasureCoding,
     registry: &mut Registry,
+    data_slots: Option<Arc<DataSlots>>,
 ) -> anyhow::Result<Option<CpuPlotter<PG, PosTable>>>
 where
     PG: PieceGetter + Clone + Send + Sync + 'static,
@@ -263,6 +277,7 @@ where
         kzg,
         erasure_coding,
         Some(registry),
+        data_slots,
     );
 
     Ok(Some(cpu_plotter))

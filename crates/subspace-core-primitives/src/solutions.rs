@@ -1,15 +1,21 @@
 //! Solutions-related data structures and functions.
 
+#[cfg(not(feature = "std"))]
+extern crate alloc;
+
+use crate::data_slots::{LiveSetNode, LiveSetWord};
 use crate::pieces::{PieceOffset, Record, RecordCommitment, RecordWitness};
 use crate::pos::{PosProof, PosSeed};
 use crate::sectors::SectorIndex;
-use crate::segments::{HistorySize, SegmentIndex};
+use crate::segments::{DataSegmentIndex, HistorySize, SegmentIndex};
 use crate::{PublicKey, ScalarBytes};
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
 use core::array::TryFromSliceError;
 use core::fmt;
 use derive_more::{Deref, DerefMut, From, Into};
 use num_traits::WrappingSub;
-use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
+use parity_scale_codec::{Compact, Decode, DecodeWithMemTracking, Encode, Input, MaxEncodedLen};
 use scale_info::TypeInfo;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -247,6 +253,101 @@ pub trait SolutionPotVerifier {
     fn is_proof_valid(seed: &PosSeed, challenge_index: u32, proof: &PosProof) -> bool;
 }
 
+/// PoC-2: most sibling nodes in a live-set proof: four per band, at most
+/// [`crate::data_slots::MAX_LIVE_SET_BANDS`] bands (60). Equal to the most that
+/// [`crate::data_slots::verify_live_set_membership`] accepts, so decoding rejects exactly the
+/// proofs that could never verify by their depth.
+pub const MAX_LIVE_SET_PROOF_DEPTH: usize =
+    crate::data_slots::MAX_LIVE_SET_BANDS * crate::data_slots::LIVE_SET_LEVELS_PER_BAND;
+
+/// PoC-2: proof that a data segment is the `i`-th live segment of a live-set version (AIP-3
+/// Sections 4a and 7): the leaf word holding the segment's bit, and the sibling of every node on
+/// the path to the root, bottom-up, with their counts. Decoding rejects more than
+/// [`MAX_LIVE_SET_PROOF_DEPTH`] siblings before reading them, so a consensus type never allocates
+/// for an unbounded proof.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Encode, TypeInfo)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct LiveSetProof {
+    /// Leaf word holding the segment's bit
+    pub word: LiveSetWord,
+    /// Sibling nodes, bottom-up
+    pub siblings: Vec<LiveSetNode>,
+}
+
+impl LiveSetProof {
+    /// Proof from its parts, at most [`MAX_LIVE_SET_PROOF_DEPTH`] siblings
+    pub fn new(word: LiveSetWord, siblings: Vec<LiveSetNode>) -> Result<Self, &'static str> {
+        if siblings.len() > MAX_LIVE_SET_PROOF_DEPTH {
+            return Err("Live-set proof is deeper than MAX_LIVE_SET_PROOF_DEPTH");
+        }
+        Ok(Self { word, siblings })
+    }
+}
+
+impl Decode for LiveSetProof {
+    fn decode<I: Input>(input: &mut I) -> Result<Self, parity_scale_codec::Error> {
+        let word = LiveSetWord::decode(input)?;
+        let len = Compact::<u32>::decode(input)?.0 as usize;
+        if len > MAX_LIVE_SET_PROOF_DEPTH {
+            return Err("Live-set proof is deeper than MAX_LIVE_SET_PROOF_DEPTH".into());
+        }
+        let mut siblings = Vec::with_capacity(len);
+        for _ in 0..len {
+            siblings.push(LiveSetNode::decode(input)?);
+        }
+        Ok(Self { word, siblings })
+    }
+}
+
+impl DecodeWithMemTracking for LiveSetProof {}
+
+impl MaxEncodedLen for LiveSetProof {
+    fn max_encoded_len() -> usize {
+        LiveSetWord::max_encoded_len()
+            + Compact::<u32>::max_encoded_len()
+            + MAX_LIVE_SET_PROOF_DEPTH * LiveSetNode::max_encoded_len()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> Deserialize<'de> for LiveSetProof {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Parts {
+            word: LiveSetWord,
+            siblings: Vec<LiveSetNode>,
+        }
+        let parts = Parts::deserialize(deserializer)?;
+        Self::new(parts.word, parts.siblings).map_err(serde::de::Error::custom)
+    }
+}
+
+/// PoC-2: what a solution from a data slot carries in addition to the history-slot fields
+/// (AIP-3 Section 7).
+///
+/// History-slot solutions carry none. The verifier derives the proof-of-space seed from
+/// `version` and the solution's record commitment, checks that the slot's target in live-set
+/// version `version` is `data_segment` (by `live_set_proof` against that version's commitment), and that
+/// the segment still counts for solutions.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode, TypeInfo, DecodeWithMemTracking)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct DataSlotWitness {
+    /// Live-set version the slot was filled at
+    pub version: u32,
+    /// Length of the live list of that version
+    pub live_set_len: u64,
+    /// Proof that the data segment is the slot's target in that live set
+    pub live_set_proof: LiveSetProof,
+    /// The data segment the piece belongs to
+    pub data_segment: DataSegmentIndex,
+}
+
 /// Farmer solution for slot challenge.
 #[derive(Clone, Debug, Eq, PartialEq, Encode, Decode, TypeInfo, DecodeWithMemTracking)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -272,6 +373,12 @@ pub struct Solution<RewardAddress> {
     pub chunk_witness: ChunkWitness,
     /// Proof of space for piece offset
     pub proof_of_space: PosProof,
+    /// PoC-2: present if and only if the solution comes from a data slot (AIP-3 Section 7)
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub data_slot: Option<DataSlotWitness>,
 }
 
 impl<RewardAddressA> Solution<RewardAddressA> {
@@ -293,6 +400,7 @@ impl<RewardAddressA> Solution<RewardAddressA> {
             chunk,
             chunk_witness,
             proof_of_space,
+            data_slot,
         } = self;
         Solution {
             public_key,
@@ -305,6 +413,7 @@ impl<RewardAddressA> Solution<RewardAddressA> {
             chunk,
             chunk_witness,
             proof_of_space,
+            data_slot,
         }
     }
 }
@@ -323,6 +432,7 @@ impl<RewardAddress> Solution<RewardAddress> {
             chunk: ScalarBytes::default(),
             chunk_witness: ChunkWitness::default(),
             proof_of_space: PosProof::default(),
+            data_slot: None,
         }
     }
 }

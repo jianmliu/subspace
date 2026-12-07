@@ -19,6 +19,7 @@ use subspace_farmer::single_disk_farm::{
     SingleDiskFarm, SingleDiskFarmInfo, SingleDiskFarmSummary,
 };
 use subspace_farmer::utils::{recommended_number_of_farming_threads, tokio_rayon_spawn_handler};
+use subspace_farmer_components::data_slots::NoDataSlotWitnesses;
 use subspace_farmer_components::reading::ReadSectorRecordChunksMode;
 use subspace_farmer_components::sector::sector_size;
 use subspace_kzg::Kzg;
@@ -194,6 +195,7 @@ where
                                 solution_range: SolutionRange::MIN,
                                 // No solution will be found, pure audit
                                 voting_solution_range: SolutionRange::MIN,
+                                proof_of_time: Default::default(),
                             },
                             sectors_metadata: &sectors_metadata,
                             kzg: &kzg,
@@ -202,6 +204,9 @@ where
                             read_sector_record_chunks_mode:
                                 ReadSectorRecordChunksMode::ConcurrentChunks,
                             cutover,
+                            // PoC-2: offline, `H` unknown: every offset is treated as a history slot
+                            history_slots: u16::MAX,
+                            data_slot_witnesses: &NoDataSlotWitnesses,
                         };
 
                         black_box(plot_audit.audit::<PosTable>(black_box(options)))
@@ -231,6 +236,7 @@ where
                                 solution_range: SolutionRange::MIN,
                                 // No solution will be found, pure audit
                                 voting_solution_range: SolutionRange::MIN,
+                                proof_of_time: Default::default(),
                             },
                             sectors_metadata: &sectors_metadata,
                             kzg: &kzg,
@@ -239,6 +245,9 @@ where
                             read_sector_record_chunks_mode:
                                 ReadSectorRecordChunksMode::ConcurrentChunks,
                             cutover,
+                            // PoC-2: offline, `H` unknown: every offset is treated as a history slot
+                            history_slots: u16::MAX,
+                            data_slot_witnesses: &NoDataSlotWitnesses,
                         };
 
                         black_box(plot_audit.audit::<PosTable>(black_box(options)))
@@ -266,6 +275,7 @@ where
                                 solution_range: SolutionRange::MIN,
                                 // No solution will be found, pure audit
                                 voting_solution_range: SolutionRange::MIN,
+                                proof_of_time: Default::default(),
                             },
                             sectors_metadata: &sectors_metadata,
                             kzg: &kzg,
@@ -274,6 +284,9 @@ where
                             read_sector_record_chunks_mode:
                                 ReadSectorRecordChunksMode::ConcurrentChunks,
                             cutover,
+                            // PoC-2: offline, `H` unknown: every offset is treated as a history slot
+                            history_slots: u16::MAX,
+                            data_slot_witnesses: &NoDataSlotWitnesses,
                         };
 
                         black_box(plot_audit.audit::<PosTable>(black_box(options)))
@@ -367,6 +380,7 @@ where
                     solution_range: SolutionRange::MAX,
                     // Solution is guaranteed to be found
                     voting_solution_range: SolutionRange::MAX,
+                    proof_of_time: Default::default(),
                 },
                 sectors_metadata: &sectors_metadata,
                 kzg: &kzg,
@@ -374,6 +388,9 @@ where
                 sectors_being_modified: &HashSet::default(),
                 read_sector_record_chunks_mode: ReadSectorRecordChunksMode::ConcurrentChunks,
                 cutover,
+                // PoC-2: offline, `H` unknown: every offset is treated as a history slot
+                history_slots: u16::MAX,
+                data_slot_witnesses: &NoDataSlotWitnesses,
             };
 
             let mut audit_results = plot_audit.audit::<PosTable>(options).unwrap();
@@ -441,6 +458,7 @@ where
                     solution_range: SolutionRange::MAX,
                     // Solution is guaranteed to be found
                     voting_solution_range: SolutionRange::MAX,
+                    proof_of_time: Default::default(),
                 },
                 sectors_metadata: &sectors_metadata,
                 kzg: &kzg,
@@ -448,6 +466,9 @@ where
                 sectors_being_modified: &HashSet::default(),
                 read_sector_record_chunks_mode: ReadSectorRecordChunksMode::ConcurrentChunks,
                 cutover,
+                // PoC-2: offline, `H` unknown: every offset is treated as a history slot
+                history_slots: u16::MAX,
+                data_slot_witnesses: &NoDataSlotWitnesses,
             };
 
             let mut audit_results = plot_audit.audit::<PosTable>(options).unwrap();
@@ -513,6 +534,7 @@ where
                     solution_range: SolutionRange::MAX,
                     // Solution is guaranteed to be found
                     voting_solution_range: SolutionRange::MAX,
+                    proof_of_time: Default::default(),
                 },
                 sectors_metadata: &sectors_metadata,
                 kzg: &kzg,
@@ -520,6 +542,9 @@ where
                 sectors_being_modified: &HashSet::default(),
                 read_sector_record_chunks_mode: ReadSectorRecordChunksMode::ConcurrentChunks,
                 cutover,
+                // PoC-2: offline, `H` unknown: every offset is treated as a history slot
+                history_slots: u16::MAX,
+                data_slot_witnesses: &NoDataSlotWitnesses,
             };
 
             let mut audit_results = plot_audit.audit::<PosTable>(options).unwrap();

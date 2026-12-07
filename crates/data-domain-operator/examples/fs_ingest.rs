@@ -93,8 +93,9 @@ fn per_record(reps: usize) {
         t_bary.push(tb);
         let (ok, tp) = timed(|| {
             let y = curve::fr_decode(&opening.y).unwrap();
-            let proof = curve::g1_decode(&opening.proof).unwrap();
-            let c = curve::g1_decode(&com).unwrap();
+            // The identity is allowed, as in `publish::verify` (an all-zero record).
+            let proof = curve::g1_decode_or_identity(&opening.proof).unwrap();
+            let c = curve::g1_decode_or_identity(&com).unwrap();
             use kzg::Fr as _;
             y.equals(&fz) && check_opening(&verifier, &c, &z, &y, &proof)
         });

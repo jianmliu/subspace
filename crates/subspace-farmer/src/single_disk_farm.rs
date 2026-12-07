@@ -4,6 +4,7 @@
 //! a small piece cache. It fully manages farming and plotting process, including listening to node
 //! notifications, producing solutions and singing rewards.
 
+mod data_slots_refill;
 pub mod direct_io_file;
 pub mod farming;
 pub mod identity;
@@ -14,7 +15,9 @@ pub mod plot_cache;
 mod plotted_sectors;
 mod plotting;
 mod reward_signing;
+mod tickets;
 
+use crate::data_slots::DataSlots;
 use crate::disk_piece_cache::{DiskPieceCache, DiskPieceCacheError};
 use crate::farm::{
     Farm, FarmId, FarmingError, FarmingNotification, HandlerFn, PieceCacheId, PieceReader,
@@ -22,6 +25,7 @@ use crate::farm::{
 };
 use crate::node_client::NodeClient;
 use crate::plotter::Plotter;
+use crate::single_disk_farm::data_slots_refill::{DataSlotsRefillOptions, data_slots_refill};
 use crate::single_disk_farm::direct_io_file::{DISK_SECTOR_SIZE, DirectIoFile};
 use crate::single_disk_farm::farming::rayon_files::RayonFiles;
 use crate::single_disk_farm::farming::{
@@ -38,6 +42,8 @@ use crate::single_disk_farm::plotting::{
     PlottingOptions, PlottingSchedulerOptions, SectorPlottingOptions, plotting, plotting_scheduler,
 };
 use crate::single_disk_farm::reward_signing::reward_signing;
+use crate::single_disk_farm::tickets::{FarmTicketsOptions, farm_tickets};
+use crate::tickets::SentSolutions;
 use crate::utils::tokio_rayon_spawn_handler;
 use crate::{KNOWN_PEERS_CACHE_SIZE, farm};
 use async_lock::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
@@ -72,6 +78,7 @@ use subspace_core_primitives::sectors::SectorIndex;
 use subspace_core_primitives::segments::{HistorySize, SegmentIndex};
 use subspace_erasure_coding::ErasureCoding;
 use subspace_farmer_components::FarmerProtocolInfo;
+use subspace_farmer_components::data_slots::{DataSlotWitnessProvider, NoDataSlotWitnesses};
 use subspace_farmer_components::file_ext::FileExt;
 use subspace_farmer_components::reading::ReadSectorRecordChunksMode;
 use subspace_farmer_components::sector::{SectorMetadata, SectorMetadataChecksummed, sector_size};
@@ -319,6 +326,9 @@ impl Decode for PlotMetadataHeader {
     }
 }
 
+/// PoC-2: threads per farm for storage-ticket audits and proofs, apart from the farming pool
+const TICKETS_THREAD_POOL_SIZE: usize = 2;
+
 /// With no cutover (a fresh farm) every sector is post-cutover.
 fn is_post_cutover(cutover: Option<HistorySize>, history_size: HistorySize) -> bool {
     cutover.is_none_or(|cutover| history_size > cutover)
@@ -370,6 +380,9 @@ where
     pub registry: Option<&'a Mutex<&'a mut Registry>>,
     /// Whether to create a farm if it doesn't yet exist
     pub create: bool,
+    /// PoC-2: data slots of this farmer: `H`, witnesses and refills. `None` farms without data
+    /// slots (`H = M`), which is only correct on a chain without data slots.
+    pub data_slots: Option<Arc<DataSlots>>,
 }
 
 /// Errors happening when trying to create/open single disk farm
@@ -795,6 +808,8 @@ pub struct SingleDiskFarm {
     /// Metadata of all sectors plotted so far
     sectors_metadata: Arc<AsyncRwLock<Vec<SectorMetadataChecksummed>>>,
     pieces_in_sector: u16,
+    /// PoC-2: `H`
+    history_slots: u16,
     total_sectors_count: SectorIndex,
     span: Span,
     tasks: FuturesUnordered<BackgroundTask>,
@@ -897,6 +912,7 @@ impl SingleDiskFarm {
             read_sector_record_chunks_mode,
             registry,
             create,
+            data_slots,
         } = options;
 
         let single_disk_farm_init_fut = task::spawn_blocking({
@@ -960,9 +976,29 @@ impl SingleDiskFarm {
             )
         };
 
+        // PoC-2: load the live lists this farm keeps, and keep newly active versions' lists here
+        if let Some(data_slots) = &data_slots {
+            data_slots
+                .add_farm_directory(&directory)
+                .await
+                .map_err(|error| {
+                    SingleDiskFarmError::Io(io::Error::other(format!(
+                        "Failed to set up kept PoC-2 live lists: {error}"
+                    )))
+                })?;
+        }
+        // Farm directory for the refill pass, which prunes the live lists kept there
+        let refill_directory = directory.clone();
+
         let public_key = *single_disk_farm_info.public_key();
         let pieces_in_sector = single_disk_farm_info.pieces_in_sector();
         let sector_size = sector_size(pieces_in_sector);
+        // PoC-2: `H`; `M` (every offset a history slot) without data slots
+        let history_slots = data_slots
+            .as_ref()
+            .map(|data_slots| data_slots.history_slots())
+            .unwrap_or(farmer_app_info.protocol_info.max_pieces_in_sector);
+        let metadata_file = Arc::new(metadata_file);
 
         let metrics = registry.map(|registry| {
             Arc::new(SingleDiskFarmMetrics::new(
@@ -1023,6 +1059,7 @@ impl SingleDiskFarm {
             let sectors_being_modified = Arc::clone(&sectors_being_modified);
             let node_client = node_client.clone();
             let plot_file = Arc::clone(&plot_file);
+            let metadata_file = Arc::clone(&metadata_file);
             let error_sender = Arc::clone(&error_sender);
             let span = span.clone();
             let global_mutex = Arc::clone(&global_mutex);
@@ -1042,11 +1079,12 @@ impl SingleDiskFarm {
                         pieces_in_sector,
                         sector_size,
                         plot_file,
-                        metadata_file: Arc::new(metadata_file),
+                        metadata_file,
                         handlers: &handlers,
                         global_mutex: &global_mutex,
                         plotter,
                         metrics,
+                        history_slots,
                     },
                     max_plotting_sectors_per_farm,
                 };
@@ -1126,6 +1164,146 @@ impl SingleDiskFarm {
             }
         }));
 
+        // PoC-2: refill dead and empty data slots, when this farmer can fill them
+        if let Some(data_slots) = data_slots
+            .clone()
+            .filter(|data_slots| data_slots.can_fill())
+        {
+            let refill_options = DataSlotsRefillOptions {
+                directory: refill_directory,
+                public_key,
+                pieces_in_sector,
+                sector_size,
+                plot_file: Arc::clone(&plot_file),
+                metadata_file: Arc::clone(&metadata_file),
+                sectors_metadata: Arc::clone(&sectors_metadata),
+                sectors_being_modified: Arc::clone(&sectors_being_modified),
+                global_mutex: Arc::clone(&global_mutex),
+                data_slots,
+                kzg: kzg.clone(),
+                erasure_coding: erasure_coding.clone(),
+                cutover,
+            };
+            let refill_join_handle = task::spawn_blocking({
+                let mut start_receiver = start_sender.subscribe();
+                let mut stop_receiver = stop_sender.subscribe();
+                let span = span.clone();
+
+                move || {
+                    let _span_guard = span.enter();
+
+                    let refill_fut = async move {
+                        if start_receiver.recv().await.is_err() {
+                            // Dropped before starting
+                            return;
+                        }
+
+                        data_slots_refill::<PosTable>(refill_options).await
+                    };
+
+                    Handle::current().block_on(async {
+                        select! {
+                            _ = refill_fut.fuse() => {}
+                            _ = stop_receiver.recv().fuse() => {
+                                // Nothing, just exit
+                            }
+                        }
+                    });
+                }
+            });
+            let refill_join_handle = AsyncJoinOnDrop::new(refill_join_handle, false);
+
+            tasks.push(Box::pin(async move {
+                // Panic will already be printed by now
+                refill_join_handle.await.map_err(|_error| {
+                    BackgroundTaskError::BackgroundTaskPanicked {
+                        task: format!("data-slots-refill-{farm_index}"),
+                    }
+                })
+            }));
+        }
+
+        // PoC-2: consensus solutions this farm sent (blocks or votes), which its ticket path skips
+        // (same process in cluster mode too: farming and tickets both run in the farm)
+        let sent_solutions = Arc::new(Mutex::new(SentSolutions::default()));
+
+        // PoC-2: storage tickets, on a chain with data slots; apart from farming (own thread and
+        // thread pool, never fails the farm)
+        if let Some(data_slots) = data_slots
+            .clone()
+            .filter(|data_slots| data_slots.has_data_slots())
+        {
+            let tickets_thread_pool = ThreadPoolBuilder::new()
+                .thread_name(move |thread_index| {
+                    format!("tickets-{farm_index:02}.{thread_index:02}")
+                })
+                .num_threads(TICKETS_THREAD_POOL_SIZE)
+                .spawn_handler(tokio_rayon_spawn_handler())
+                .build()
+                .map_err(SingleDiskFarmError::FailedToCreateThreadPool)?;
+            let tickets_options = FarmTicketsOptions {
+                public_key,
+                reward_address,
+                identity: identity.clone(),
+                node_client: node_client.clone(),
+                plot_file: Arc::clone(&plot_file),
+                sectors_metadata: Arc::clone(&sectors_metadata),
+                sectors_being_modified: Arc::clone(&sectors_being_modified),
+                global_mutex: Arc::clone(&global_mutex),
+                kzg: kzg.clone(),
+                erasure_coding: erasure_coding.clone(),
+                data_slots,
+                cutover,
+                history_slots,
+                read_sector_record_chunks_mode,
+                thread_pool: tickets_thread_pool,
+                sent_solutions: Arc::clone(&sent_solutions),
+            };
+            let tickets_join_handle = task::spawn_blocking({
+                let mut start_receiver = start_sender.subscribe();
+                let mut stop_receiver = stop_sender.subscribe();
+                let span = span.clone();
+
+                move || {
+                    let _span_guard = span.enter();
+
+                    let tickets_fut = async move {
+                        if start_receiver.recv().await.is_err() {
+                            // Dropped before starting
+                            return;
+                        }
+
+                        farm_tickets::<PosTable, _>(tickets_options).await
+                    };
+
+                    Handle::current().block_on(async {
+                        select! {
+                            _ = tickets_fut.fuse() => {}
+                            _ = stop_receiver.recv().fuse() => {
+                                // Nothing, just exit
+                            }
+                        }
+                    });
+                }
+            });
+            let tickets_join_handle = AsyncJoinOnDrop::new(tickets_join_handle, false);
+
+            tasks.push(Box::pin(async move {
+                // Tickets are optional: if the ticket task fails (a panic outside a slot, which
+                // `farm_tickets` catches per slot), log it and keep farming
+                if let Err(error) = tickets_join_handle.await {
+                    error!(%error, "PoC-2: storage ticket task failed, no more tickets");
+                }
+                Ok(())
+            }));
+        }
+
+        let data_slot_witnesses: Arc<dyn DataSlotWitnessProvider + Send + Sync> = match &data_slots
+        {
+            Some(data_slots) => Arc::clone(data_slots) as _,
+            None => Arc::new(NoDataSlotWitnesses),
+        };
+
         let farming_join_handle = task::spawn_blocking({
             let erasure_coding = erasure_coding.clone();
             let handlers = Arc::clone(&handlers);
@@ -1136,6 +1314,7 @@ impl SingleDiskFarm {
             let node_client = node_client.clone();
             let span = span.clone();
             let global_mutex = Arc::clone(&global_mutex);
+            let sent_solutions = Arc::clone(&sent_solutions);
 
             move || {
                 let _span_guard = span.enter();
@@ -1164,6 +1343,9 @@ impl SingleDiskFarm {
                         global_mutex,
                         metrics,
                         cutover,
+                        history_slots,
+                        data_slot_witnesses,
+                        sent_solutions,
                     };
                     farming::<PosTable, _, _>(farming_options).await
                 };
@@ -1209,6 +1391,7 @@ impl SingleDiskFarm {
             read_sector_record_chunks_mode,
             cutover,
             global_mutex,
+            history_slots,
         );
 
         let reading_join_handle = task::spawn_blocking({
@@ -1260,6 +1443,7 @@ impl SingleDiskFarm {
             single_disk_farm_info,
             sectors_metadata,
             pieces_in_sector,
+            history_slots,
             total_sectors_count: target_sector_count,
             span,
             tasks,
@@ -1689,6 +1873,7 @@ impl SingleDiskFarm {
             public_key: *self.single_disk_farm_info.public_key(),
             pieces_in_sector: self.pieces_in_sector,
             farmer_protocol_info: self.farmer_protocol_info,
+            history_slots: self.history_slots,
             sectors_metadata: Arc::clone(&self.sectors_metadata),
         }
     }

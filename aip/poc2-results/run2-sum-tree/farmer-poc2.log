@@ -1,0 +1,11 @@
+2026-12-05T22:28:52.406142Z  INFO subspace_farmer::data_slots: PoC-2: data slots max_pieces_in_sector=1000 history_slots=500 active_live_set_version=None active_live_set_len=None data_segment_count=0 pieces_dir=Some("/private/tmp/claude-501/s/930307218185/scratchpad/poc2-run2/pieces")
+2026-12-05T22:32:46.551333Z  INFO subspace_farmer::data_slots: PoC-2: active live-set version changed previous=None current=Some(1) len=Some(1)
+2026-12-05T22:34:22.968611Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: refilled data slots sector_index=0 version=1 refilled=500 unavailable=0 dead=0 time=95.923525292s
+2026-12-05T22:36:03.970781Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: refilled data slots sector_index=1 version=1 refilled=500 unavailable=0 dead=0 time=100.198933125s
+2026-12-05T22:36:03.972497Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=1 sector_count=2 sectors_rewritten=2 slots_refilled=1000 slots_unavailable=0 time=197.420474583s
+2026-12-05T22:39:46.887056Z  INFO subspace_farmer::data_slots: PoC-2: active live-set version changed previous=Some(1) current=Some(2) len=Some(0)
+2026-12-05T22:41:04.938764Z  INFO subspace_farmer::data_slots: PoC-2: active live-set version changed previous=Some(2) current=Some(3) len=Some(1)
+2026-12-05T22:42:34.950826Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: refilled data slots sector_index=0 version=3 refilled=500 unavailable=0 dead=500 time=89.481389458s
+2026-12-05T22:44:09.763670Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: refilled data slots sector_index=1 version=3 refilled=500 unavailable=0 dead=500 time=93.930607167s
+2026-12-05T22:44:09.763792Z  INFO {farm_index=0}: subspace_farmer::single_disk_farm::data_slots_refill: PoC-2: data slot refill pass done version=3 sector_count=2 sectors_rewritten=2 slots_refilled=1000 slots_unavailable=0 time=184.824320834s
+2026-12-05T22:44:40.828210Z  INFO {farm_index=0}: subspace_farmer::data_slots: PoC-2: pruned kept live lists no data slot uses pruned=[1] dir=/private/tmp/claude-501/s/930307218185/scratchpad/poc2-run2/farm/poc2-live-sets

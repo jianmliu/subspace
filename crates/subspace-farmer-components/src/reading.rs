@@ -4,6 +4,7 @@
 //! [`plotting`](crate::plotting) module earlier. This is a relatively expensive operation and is
 //! only used for cold storage purposes or when there is a need to prove a solution to consensus.
 
+use crate::data_slots::record_metadata_pos_seed;
 use crate::sector::{
     RecordMetadata, SectorContentsMap, SectorContentsMapFromBytesError, SectorMetadataChecksummed,
     sector_record_chunks_size,
@@ -20,7 +21,6 @@ use std::{fmt, io};
 use subspace_core_primitives::ScalarBytes;
 use subspace_core_primitives::hashes::blake3_hash;
 use subspace_core_primitives::pieces::{Piece, PieceOffset, Record};
-use subspace_core_primitives::pos::PosSeed;
 use subspace_core_primitives::sectors::{SBucket, SectorId};
 use subspace_erasure_coding::ErasureCoding;
 use subspace_kzg::Scalar;
@@ -91,6 +91,12 @@ pub enum ReadingError {
     /// Checksum mismatch
     #[error("Checksum mismatch")]
     ChecksumMismatch,
+    /// PoC-2: the data slot is empty and holds no piece (AIP-6 Section 5.6)
+    #[error("Data slot at offset {piece_offset} is empty")]
+    EmptyDataSlot {
+        /// Piece offset
+        piece_offset: PieceOffset,
+    },
 }
 
 impl ReadingError {
@@ -105,6 +111,7 @@ impl ReadingError {
             ReadingError::FailedToDecodeSectorContentsMap(_) => false,
             ReadingError::Io(_) => true,
             ReadingError::ChecksumMismatch => false,
+            ReadingError::EmptyDataSlot { .. } => false,
         }
     }
 }
@@ -440,7 +447,8 @@ where
     S: ReadAtSync,
     A: ReadAtAsync,
 {
-    read_piece_with_pos_seed::<PosTable, S, A>(
+    // PoC-2: every offset is a history slot, as today
+    read_piece_with_history_slots::<PosTable, S, A>(
         piece_offset,
         sector_id,
         sector_metadata,
@@ -448,15 +456,17 @@ where
         erasure_coding,
         mode,
         table_generator,
-        None,
+        u16::MAX,
     )
     .await
 }
 
-/// PoC-1 (AIP-3 Section 6): [`read_piece`] with an explicit proof-of-space seed for data slots
-/// (`pos_seed_data`). With `None`, the seed is derived from the sector and piece offset as today.
+/// PoC-2 (AIP-3 Sections 5-6): [`read_piece`] for a sector with `history_slots` (`H`) history
+/// slots. The proof-of-space seed follows from the record: the per-offset seed below `H`, and the
+/// data-slot seed over the version and commitment in the record's metadata from `H` up. Empty data
+/// slots return [`ReadingError::EmptyDataSlot`].
 #[allow(clippy::too_many_arguments)]
-pub async fn read_piece_with_pos_seed<PosTable, S, A>(
+pub async fn read_piece_with_history_slots<PosTable, S, A>(
     piece_offset: PieceOffset,
     sector_id: &SectorId,
     sector_metadata: &SectorMetadataChecksummed,
@@ -464,7 +474,7 @@ pub async fn read_piece_with_pos_seed<PosTable, S, A>(
     erasure_coding: &ErasureCoding,
     mode: ReadSectorRecordChunksMode,
     table_generator: &mut PosTable::Generator,
-    pos_seed: Option<PosSeed>,
+    history_slots: u16,
 ) -> Result<Piece, ReadingError>
 where
     PosTable: Table,
@@ -488,13 +498,18 @@ where
         SectorContentsMap::from_bytes(&sector_contents_map_bytes, pieces_in_sector)?
     };
 
+    // PoC-2: metadata first, the seed depends on the slot's version and commitment
+    let record_metadata = read_record_metadata(piece_offset, pieces_in_sector, sector).await?;
+    let pos_seed =
+        record_metadata_pos_seed(sector_id, piece_offset, history_slots, &record_metadata)
+            .ok_or(ReadingError::EmptyDataSlot { piece_offset })?;
+
     let sector_record_chunks = read_sector_record_chunks(
         piece_offset,
         pieces_in_sector,
         &sector_metadata.s_bucket_offsets(),
         &sector_contents_map,
-        &table_generator
-            .generate(&pos_seed.unwrap_or_else(|| sector_id.derive_evaluation_seed(piece_offset))),
+        &table_generator.generate(&pos_seed),
         sector,
         mode,
     )
@@ -502,8 +517,6 @@ where
     // Restore source record scalars
     let record_chunks =
         recover_source_record_chunks(&sector_record_chunks, piece_offset, erasure_coding)?;
-
-    let record_metadata = read_record_metadata(piece_offset, pieces_in_sector, sector).await?;
 
     let mut piece = Piece::default();
 

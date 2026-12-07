@@ -1,0 +1,18 @@
+building one data segment (128 MiB of source bytes) ...
+  built in 32.3s
+live-set tree of 541000 segments ...
+data-slot solution (offset 500, piece position 125) ...
+  proof-of-space table generated in 0.32s
+history-slot solution (offset 0, piece position 230) ...
+  proof-of-space table generated in 0.30s
+
+M = 1000, H = 500, live list 541000 segments (proof depth 20), 1000 iterations
+verify_solution history slot, full piece check             median     2207.2 µs  mean     2703.4 µs  p99     9834.8 µs  min     1139.0 µs
+verify_solution data slot, full piece check                median     1143.2 µs  mean     1668.5 µs  p99     4981.5 µs  min     1127.0 µs
+verify_solution history slot, no piece check               median      566.7 µs  mean      567.7 µs  p99      581.6 µs  min      564.9 µs
+verify_solution data slot, no piece check                  median      566.9 µs  mean      568.2 µs  p99      584.4 µs  min      563.2 µs
+data-slot witness check alone (check_witness)              median        1.3 µs  mean        1.3 µs  p99        1.4 µs  min        1.3 µs
+live-set membership proof check alone                      median        1.3 µs  mean        1.3 µs  p99        1.3 µs  min        1.2 µs
+LiveSetTree::new (541000 segments)                         median    55480.8 µs  mean    55532.9 µs  p99    55664.7 µs  min    55453.3 µs
+live_set_root (541000 segments)                            median    55376.3 µs  mean    55420.7 µs  p99    55511.6 µs  min    55374.1 µs
+LiveSetTree::proof (built tree)                            median        0.0 µs  mean        0.0 µs  p99        0.1 µs  min        0.0 µs

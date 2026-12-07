@@ -4,7 +4,7 @@ use domain_runtime_primitives::BlockNumber as DomainBlockNumber;
 use domain_runtime_primitives::opaque::Header as DomainHeader;
 use frame_support::dispatch::DispatchInfo;
 use frame_support::pallet_prelude::{Decode, Encode, MaxEncodedLen, TypeInfo};
-use frame_support::traits::{ConstU16, ConstU64, VariantCount};
+use frame_support::traits::{ConstU16, ConstU32, ConstU64, VariantCount};
 use frame_support::weights::constants::ParityDbWeight;
 use frame_support::weights::{IdentityFee, Weight};
 use frame_support::{PalletId, derive_impl, parameter_types};
@@ -360,6 +360,18 @@ impl pallet_subspace::Config for Test {
     type WeightInfo = ();
     type BlockSlotCount = BlockSlotCount;
     type ExtensionWeightInfo = pallet_subspace::extensions::weights::SubstrateWeight<Self>;
+    // PoC-2 (AIP-3/AIP-6): data segments and storage tickets, unused by these tests
+    type LiveSetActivationDelay = ConstU32<10>;
+    type MaxBlobSegments = ConstU32<4>;
+    type BlobOpenTimeout = ConstU32<10>;
+    type HardExpiryGracePeriod = ConstU32<4>;
+    type HardExpiryRatePermille = ConstU32<100>;
+    type TicketParams = MockTicketParams;
+}
+
+parameter_types! {
+    pub MockTicketParams: pallet_subspace::tickets::TicketParams =
+        pallet_subspace::tickets::TicketParams::AIP6;
 }
 
 #[derive(Debug, Decode, Encode, TypeInfo, PartialEq, Eq, Clone, Copy)]

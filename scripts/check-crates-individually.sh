@@ -19,7 +19,8 @@ fi
 set -x
 
 # Pruning the target directory is only required if we're using a build cache or running locally
-for crate in $(find . -name Cargo.toml -o -path ./target -prune | xargs -n 1 dirname | grep -v '^[.]$' | sort); do
+# ./aip holds AIP analysis code (SP1 guest programs, standalone tools) outside the workspace
+for crate in $(find . -path ./target -prune -o -path ./aip -prune -o -name Cargo.toml -print | xargs -n 1 dirname | grep -v '^[.]$' | sort); do
   echo "Checking '$crate' will compile individually:"
   pushd "$crate"
   if ! cargo -Zgitoxide -Zgit clippy --locked --all-targets -- -D warnings; then

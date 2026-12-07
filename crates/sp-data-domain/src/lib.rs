@@ -225,7 +225,7 @@ mod tests {
         let setup = Setup::get();
         let mut scalars = vec![[0u8; 32]; RECORD_SCALARS];
         for (i, s) in scalars.iter_mut().enumerate() {
-            s[1..9].copy_from_slice(&(i as u64 * 0x9e37_79b9_7f4a_7c15).to_be_bytes());
+            s[1..9].copy_from_slice(&(i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15).to_be_bytes());
             s[30] = (i % 251) as u8;
         }
         let rec = Record::from_scalars(&setup, &scalars).unwrap();
