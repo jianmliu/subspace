@@ -1,0 +1,14 @@
+{
+  "check_and_hash_s": 159.342283085,
+  "digest": "68f695ad726ee78a409e327beacecff7084ac9c0226c4db4146e17b2dda76182",
+  "fetch_s": 4.38031139,
+  "genesis_hash": "c4fcb00529ba49dd451d96b6a931b5fac2ed17d76b2e991847828b3b2da0f63a",
+  "piece_retries": 0,
+  "pieces_from_archival_storage": 0,
+  "pieces_from_cache": 1024,
+  "s_c": 4,
+  "segments_archived_at_start": 4,
+  "source": "both",
+  "threads": 4,
+  "total_s": 164.203638369
+}

@@ -3,5 +3,6 @@
 #![feature(iter_collect_into)]
 
 pub mod archiver;
+pub mod hash_commitments;
 pub mod piece_reconstructor;
 pub mod reconstructor;

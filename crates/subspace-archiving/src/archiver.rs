@@ -329,6 +329,8 @@ pub struct Archiver {
     prev_segment_header_hash: Blake3Hash,
     /// Last archived block
     last_archived_block: LastArchivedBlock,
+    /// AIP-8: segments from this index on get a V1 header with a hash root
+    segment_roots_from: Option<SegmentIndex>,
 }
 
 impl Archiver {
@@ -344,7 +346,15 @@ impl Archiver {
             segment_index: SegmentIndex::ZERO,
             prev_segment_header_hash: Blake3Hash::default(),
             last_archived_block: INITIAL_LAST_ARCHIVED_BLOCK,
+            segment_roots_from: None,
         }
+    }
+
+    /// AIP-8: produce V1 segment headers, with the segment's hash root, for segments from
+    /// `segment_roots_from` on (`None`: V0 headers only). The node sets it before each block from
+    /// the runtime state of that block, so that every node produces the same headers.
+    pub fn set_segment_roots_from(&mut self, segment_roots_from: Option<SegmentIndex>) {
+        self.segment_roots_from = segment_roots_from;
     }
 
     /// Create a new instance of the archiver with initial state in case of restart.
@@ -922,11 +932,24 @@ impl Archiver {
             });
 
         // Now produce segment header
-        let segment_header = SegmentHeader::V0 {
-            segment_index: self.segment_index,
-            segment_commitment,
-            prev_segment_header_hash: self.prev_segment_header_hash,
-            last_archived_block: self.last_archived_block,
+        let segment_header = if self
+            .segment_roots_from
+            .is_some_and(|from| self.segment_index >= from)
+        {
+            SegmentHeader::V1 {
+                segment_index: self.segment_index,
+                segment_commitment,
+                segment_root: crate::hash_commitments::segment_root(&pieces, &self.erasure_coding),
+                prev_segment_header_hash: self.prev_segment_header_hash,
+                last_archived_block: self.last_archived_block,
+            }
+        } else {
+            SegmentHeader::V0 {
+                segment_index: self.segment_index,
+                segment_commitment,
+                prev_segment_header_hash: self.prev_segment_header_hash,
+                last_archived_block: self.last_archived_block,
+            }
         };
 
         // Update state

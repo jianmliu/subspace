@@ -15813,6 +15813,7 @@ name = "subspace-archiving"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "hex",
  "parity-scale-codec",
  "rand 0.10.4",
  "rayon",
@@ -16104,6 +16105,42 @@ dependencies = [
  "subspace-data-retrieval",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "subspace-history-roots"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-lock",
+ "clap",
+ "frame-system",
+ "futures",
+ "hex",
+ "jsonrpsee",
+ "pallet-subspace",
+ "pallet-sudo",
+ "parity-scale-codec",
+ "rand 0.10.4",
+ "rayon",
+ "sc-consensus-subspace",
+ "serde_json",
+ "sp-core",
+ "sp-keyring",
+ "sp-runtime",
+ "subspace-archiving",
+ "subspace-core-primitives",
+ "subspace-erasure-coding",
+ "subspace-kzg",
+ "subspace-networking",
+ "subspace-poc2-tools",
+ "subspace-rpc-primitives",
+ "subspace-runtime",
+ "subspace-verification",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

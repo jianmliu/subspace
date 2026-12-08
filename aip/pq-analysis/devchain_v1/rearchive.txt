@@ -1,0 +1,7 @@
+segment 0: block 0, activation None, V0, same as the chain's header
+segment 1: block 52, activation None, V0, same as the chain's header
+segment 2: block 99, activation None, V0, same as the chain's header
+segment 3: block 150, activation Some(SegmentIndex(2)), V1, same as the chain's header, root ded906347ac0e22a
+segment 4: block 198, activation Some(SegmentIndex(2)), V1, same as the chain's header, root e19371da2194a0ed
+segment 5: block 248, activation Some(SegmentIndex(2)), V1, same as the chain's header, root 34c2dffafb798ba6
+re-archived blocks 0..=248 in 217 s: 6 of 6 segment headers produced, all identical: true

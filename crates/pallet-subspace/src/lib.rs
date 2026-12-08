@@ -437,6 +437,12 @@ pub mod pallet {
     pub enum Event<T: Config> {
         /// Segment header was stored in blockchain history.
         SegmentHeaderStored { segment_header: SegmentHeader },
+        /// AIP-8: hash roots enabled for segments from `from` on.
+        SegmentRootsEnabled { from: SegmentIndex },
+        /// AIP-8: the first segment header with a hash root was stored.
+        SegmentRootsCutover { segment_index: SegmentIndex },
+        /// AIP-8: roots of the `count` segments before the cutover were recorded.
+        LegacySegmentRootsRecorded { count: u64, digest: Blake3Hash },
         /// Farmer vote.
         FarmerVote {
             public_key: PublicKey,
@@ -502,6 +508,16 @@ pub mod pallet {
     pub enum Error<T> {
         /// Solution range adjustment already enabled.
         SolutionRangeAdjustmentAlreadyEnabled,
+        /// AIP-8: hash roots are already being produced; the activation cannot change.
+        SegmentRootsAlreadyActive,
+        /// AIP-8: legacy roots before the cutover, which has not happened yet.
+        NoSegmentRootsCutover,
+        /// AIP-8: legacy roots already recorded.
+        LegacySegmentRootsAlreadyRecorded,
+        /// AIP-8: the number of legacy roots is not the cutover index.
+        WrongLegacySegmentRootsCount,
+        /// AIP-8: the legacy roots do not hash to the given digest.
+        WrongLegacySegmentRootsDigest,
         /// Iterations are not multiple of number of checkpoints times two
         NotMultipleOfCheckpoints,
         /// Proof of time slot iterations must increase as hardware improves
@@ -587,6 +603,24 @@ pub mod pallet {
     /// Hash of the latest archived segment header, for Bitcoin timestamps (AIP-2 Section 6).
     #[pallet::storage]
     pub(super) type LatestSegmentHeaderHash<T> = StorageValue<_, Blake3Hash>;
+
+    /// AIP-8: segments from this index on get V1 headers with a hash root (set by governance; the
+    /// node's archiver reads it at each archived block).
+    #[pallet::storage]
+    pub type SegmentRootsFrom<T> = StorageValue<_, SegmentIndex>;
+
+    /// AIP-8: the first segment whose header carried a hash root (`S_c`).
+    #[pallet::storage]
+    pub type SegmentRootsCutover<T> = StorageValue<_, SegmentIndex>;
+
+    /// AIP-8: hash root of each segment: from V1 headers from `S_c` on, and for earlier segments
+    /// from the recomputation recorded by [`Pallet::set_legacy_segment_roots`].
+    #[pallet::storage]
+    pub type SegmentRoot<T> = StorageMap<_, Twox64Concat, SegmentIndex, Blake3Hash>;
+
+    /// AIP-8: digest of the recorded legacy roots, once recorded.
+    #[pallet::storage]
+    pub type LegacySegmentRootsDigest<T> = StorageValue<_, Blake3Hash>;
 
     /// Mapping from segment index to corresponding segment commitment of contained records.
     #[pallet::storage]
@@ -1259,6 +1293,56 @@ pub mod pallet {
             T::SubspaceOrigin::ensure_origin(origin)?;
             Self::do_submit_ticket(*signed_ticket)
         }
+
+        /// AIP-8, Section 2 (a runtime upgrade on a live chain; a root call here): segments from
+        /// `from` on get V1 headers with a hash root. Can be changed until the cutover happens.
+        #[pallet::call_index(18)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(1, 1))]
+        pub fn set_segment_roots_from(origin: OriginFor<T>, from: SegmentIndex) -> DispatchResult {
+            ensure_root(origin)?;
+            ensure!(
+                !SegmentRootsCutover::<T>::exists(),
+                Error::<T>::SegmentRootsAlreadyActive
+            );
+            SegmentRootsFrom::<T>::put(from);
+            Self::deposit_event(Event::SegmentRootsEnabled { from });
+            Ok(())
+        }
+
+        /// AIP-8, Section 3, step 3 (a runtime upgrade with a migration on a live chain; a root
+        /// call here): record the recomputed roots of segments `0 … S_c − 1`. `digest` is what
+        /// the recomputing parties agreed on; the roots must hash to it.
+        #[pallet::call_index(19)]
+        #[pallet::weight(T::DbWeight::get().reads_writes(3, (roots.len() as u64).saturating_add(1)))]
+        pub fn set_legacy_segment_roots(
+            origin: OriginFor<T>,
+            roots: Vec<Blake3Hash>,
+            digest: Blake3Hash,
+        ) -> DispatchResult {
+            ensure_root(origin)?;
+            let cutover = SegmentRootsCutover::<T>::get().ok_or(Error::<T>::NoSegmentRootsCutover)?;
+            ensure!(
+                !LegacySegmentRootsDigest::<T>::exists(),
+                Error::<T>::LegacySegmentRootsAlreadyRecorded
+            );
+            ensure!(
+                roots.len() as u64 == u64::from(cutover),
+                Error::<T>::WrongLegacySegmentRootsCount
+            );
+            ensure!(
+                subspace_core_primitives::segments::legacy_segment_roots_digest(&roots) == digest,
+                Error::<T>::WrongLegacySegmentRootsDigest
+            );
+            for (index, root) in roots.iter().enumerate() {
+                SegmentRoot::<T>::insert(SegmentIndex::from(index as u64), root);
+            }
+            LegacySegmentRootsDigest::<T>::put(digest);
+            Self::deposit_event(Event::LegacySegmentRootsRecorded {
+                count: roots.len() as u64,
+                digest,
+            });
+            Ok(())
+        }
     }
 
     #[pallet::inherent]
@@ -1741,6 +1825,17 @@ impl<T: Config> Pallet<T> {
                 segment_header.segment_index(),
                 segment_header.segment_commitment(),
             );
+            // AIP-8: the node's archiver derived the root; blocks whose headers differ from it
+            // are rejected like those with a wrong segment commitment
+            if let Some(segment_root) = segment_header.segment_root() {
+                SegmentRoot::<T>::insert(segment_header.segment_index(), segment_root);
+                if !SegmentRootsCutover::<T>::exists() {
+                    SegmentRootsCutover::<T>::put(segment_header.segment_index());
+                    Self::deposit_event(Event::SegmentRootsCutover {
+                        segment_index: segment_header.segment_index(),
+                    });
+                }
+            }
             // Deposit global randomness data such that light client can validate blocks later.
             frame_system::Pallet::<T>::deposit_log(DigestItem::segment_commitment(
                 segment_header.segment_index(),

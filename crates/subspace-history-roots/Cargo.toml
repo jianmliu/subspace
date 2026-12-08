@@ -1,0 +1,50 @@
+[package]
+name = "subspace-history-roots"
+version = "0.1.0"
+authors = ["Jianming Liu"]
+edition.workspace = true
+license = "0BSD"
+description = "AIP-8: recompute hash (Merkle) roots of archived history from KZG-checked pieces"
+publish = false
+include = [
+    "/src",
+    "/Cargo.toml",
+]
+
+[[bin]]
+name = "history-roots"
+path = "src/bin/history_roots.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap = { workspace = true, features = ["derive"] }
+frame-system = { workspace = true, features = ["std"] }
+futures.workspace = true
+hex = { workspace = true, features = ["std"] }
+jsonrpsee = { workspace = true, features = ["ws-client"] }
+async-lock.workspace = true
+pallet-subspace = { workspace = true, features = ["std"] }
+pallet-sudo = { workspace = true, features = ["std"] }
+parity-scale-codec = { workspace = true, features = ["std"] }
+rayon.workspace = true
+sc-consensus-subspace.workspace = true
+sp-runtime = { workspace = true, features = ["std"] }
+serde_json.workspace = true
+sp-core = { workspace = true, features = ["std"] }
+sp-keyring.workspace = true
+subspace-archiving = { workspace = true, features = ["std", "parallel"] }
+subspace-core-primitives = { workspace = true, features = ["std"] }
+subspace-erasure-coding = { workspace = true, features = ["std"] }
+subspace-kzg = { workspace = true, features = ["std"] }
+subspace-networking.workspace = true
+subspace-poc2-tools = { path = "../subspace-poc2-tools" }
+subspace-rpc-primitives.workspace = true
+subspace-runtime.workspace = true
+subspace-verification = { workspace = true, features = ["std", "kzg"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
+
+[dev-dependencies]
+rand = { workspace = true, features = ["thread_rng"] }

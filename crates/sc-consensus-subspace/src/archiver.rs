@@ -799,6 +799,7 @@ where
 
             for (signed_block, block_object_mappings) in blocks_to_archive {
                 let block_number_to_archive = *signed_block.block.header().number();
+                let block_hash_to_archive = signed_block.block.hash();
                 let encoded_block = encode_block(signed_block);
 
                 debug!(
@@ -809,6 +810,7 @@ where
                         .iec(),
                 );
 
+                archiver.set_segment_roots_from(segment_roots_from(client, block_hash_to_archive));
                 let block_outcome = archiver.add_block(encoded_block, block_object_mappings, false);
                 send_object_mapping_notification(
                     &subspace_link.object_mapping_notification_sender,
@@ -1273,6 +1275,7 @@ where
             .iec(),
     );
 
+    archiver.set_segment_roots_from(segment_roots_from(client, block_hash_to_archive));
     let block_outcome = archiver.add_block(
         encoded_block,
         block_object_mappings,
@@ -1293,6 +1296,21 @@ where
     }
 
     Ok((block_hash_to_archive, block_number_to_archive))
+}
+
+/// AIP-8: the activation of hash roots in the state of the block being archived, so that every node
+/// produces the same segment headers. A runtime without the API (before the upgrade) means none.
+fn segment_roots_from<Block, Client>(client: &Client, block_hash: Block::Hash) -> Option<SegmentIndex>
+where
+    Block: BlockT,
+    Client: ProvideRuntimeApi<Block>,
+    Client::Api: SubspaceApi<Block, PublicKey>,
+{
+    client
+        .runtime_api()
+        .segment_roots_from(block_hash)
+        .ok()
+        .flatten()
 }
 
 fn send_object_mapping_notification<BlockNum>(

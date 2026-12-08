@@ -1728,6 +1728,10 @@ impl_runtime_apis! {
         )> {
             Subspace::data_segment(index)
         }
+
+        fn segment_roots_from() -> Option<subspace_core_primitives::segments::SegmentIndex> {
+            pallet_subspace::SegmentRootsFrom::<Runtime>::get()
+        }
     }
 
     impl sp_domains::DomainsApi<Block, DomainHeader> for Runtime {

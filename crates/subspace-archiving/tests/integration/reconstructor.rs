@@ -1094,3 +1094,47 @@ fn block_number_overflow() {
         assert_blocks(&contents.blocks, &[(BlockNumber::MAX - 1, &block_0)]);
     }
 }
+
+/// AIP-8: with hash roots enabled from segment 1, segment 0 has a V0 header and segment 1 a V1
+/// header whose root is the hash root of its pieces; the reconstructor reads the V1 header from
+/// segment 2 as it reads V0 headers.
+#[test]
+fn v1_segment_headers_from_activation() {
+    let kzg = Kzg::new();
+    let erasure_coding = new_erasure_coding();
+    let mut archiver = Archiver::new(kzg, erasure_coding.clone());
+    archiver.set_segment_roots_from(Some(SegmentIndex::ONE));
+    let mut segments = Vec::new();
+    for _ in 0..3 {
+        let mut block = vec![0u8; RecordedHistorySegment::SIZE];
+        rand::rng().fill(block.as_mut_slice());
+        segments.extend(
+            archiver
+                .add_block(block, BlockObjectMapping::default(), true)
+                .archived_segments,
+        );
+    }
+    assert!(segments.len() >= 3);
+    assert_eq!(segments[0].segment_header.segment_root(), None);
+    for segment in &segments[1..] {
+        let root = segment.segment_header.segment_root().expect("V1 from segment 1");
+        assert_eq!(
+            root,
+            subspace_archiving::hash_commitments::segment_root(&segment.pieces, &erasure_coding)
+        );
+    }
+    // Headers chain through the version change
+    assert_eq!(
+        segments[1].segment_header.prev_segment_header_hash(),
+        segments[0].segment_header.hash()
+    );
+    assert_eq!(
+        segments[2].segment_header.prev_segment_header_hash(),
+        segments[1].segment_header.hash()
+    );
+
+    let (_, contents) = Reconstructor::new(erasure_coding)
+        .add_segment(&pieces_to_option_of_pieces(&segments[2].pieces))
+        .unwrap();
+    assert_eq!(contents.segment_header, Some(segments[1].segment_header));
+}
