@@ -473,6 +473,69 @@ fn publish_challenges() {
     });
 }
 
+/// At most `MaxOpenPublishChallenges` (15 in the mock) are open at once (AIP-4 Section 5a): a
+/// further opening is refused without taking the deposit, and an answer or a resolution makes
+/// room again. The counter always equals the number of open challenges.
+#[test]
+fn publish_challenge_cap() {
+    new_test_ext(60, 1_000_000_000).execute_with(|| {
+        let o = setup_object(3, 3_000);
+        for op in replicas(o) {
+            assert_ok!(DataDomain::receipt(RuntimeOrigin::signed(owner(op)), o));
+        }
+        let (a, b, c) = (replicas(o)[0], replicas(o)[1], replicas(o)[2]);
+        let open = || {
+            let n = PublishChallenges::<Test>::iter().count() as u32;
+            assert_eq!(OpenPublishChallenges::<Test>::get(), n);
+            n
+        };
+        let cap =
+            <<Test as Config>::MaxOpenPublishChallenges as frame_support::traits::Get<u32>>::get();
+        for i in 0..cap {
+            let op = if i % 2 == 0 { a } else { b };
+            assert_ok!(DataDomain::publish_open(
+                RuntimeOrigin::signed(45),
+                o,
+                op,
+                0
+            ));
+        }
+        assert_eq!(open(), cap);
+        let reader = Balances::free_balance(45);
+        assert_noop!(
+            DataDomain::publish_open(RuntimeOrigin::signed(45), o, a, 0),
+            Error::<Test>::TooManyPublishChallenges
+        );
+        assert_eq!(Balances::free_balance(45), reader);
+        // An answer makes room for one more
+        let rec = record();
+        let (y, pi) = publish::answer(&Setup::get(), &rec);
+        assert_ok!(DataDomain::publish_answer(
+            RuntimeOrigin::signed(owner(a)),
+            0,
+            PublishAnswer {
+                data: rec.values.iter().map(|v| v.to_bytes()).collect(),
+                com: rec.commitment_bytes(),
+                path: vec![],
+                y: y.to_bytes(),
+                proof: kzg::G1::to_bytes(&pi),
+            }
+        ));
+        assert_eq!(open(), cap - 1);
+        assert_ok!(DataDomain::publish_open(RuntimeOrigin::signed(45), o, a, 0));
+        assert_eq!(open(), cap);
+        // Resolutions after the deadline make room for the rest
+        go_to(System::block_number() + 11);
+        for id in 1..cap as u64 {
+            assert_ok!(DataDomain::publish_resolve(RuntimeOrigin::signed(99), id));
+        }
+        assert_eq!(open(), 1);
+        // (a and b were slashed out by the resolutions; c was never challenged)
+        assert_ok!(DataDomain::publish_open(RuntimeOrigin::signed(45), o, c, 0));
+        assert_eq!(open(), 2);
+    });
+}
+
 /// An all-zero record commits to the identity and opens to the identity at every point: its
 /// publish answer is accepted (it used to be refused, so a replica holding such a record could
 /// not answer a publish challenge and was slashed).

@@ -1,0 +1,46 @@
+[package]
+name = "data-domain-benchmark"
+version = "0.1.0"
+authors = ["Jianming Liu"]
+edition.workspace = true
+license = "0BSD"
+description = "PoC-5 for AIP-4: `benchmark pallet` for pallet-data-domain in subspace-test-runtime's Wasm (the test runtime has no node binary of its own)"
+publish = false
+include = [
+    "/src",
+    "/Cargo.toml",
+]
+
+[[bin]]
+name = "data-domain-benchmark"
+path = "src/main.rs"
+required-features = ["runtime-benchmarks"]
+
+[dependencies]
+clap = { workspace = true, optional = true }
+frame-benchmarking-cli = { workspace = true, optional = true }
+sp-runtime = { workspace = true, features = ["std"], optional = true }
+subspace-service = { workspace = true, optional = true }
+subspace-test-runtime = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+
+[features]
+# Everything is behind this feature, so that the default build of the workspace does not build
+# the test runtime with its benchmarks
+runtime-benchmarks = [
+    "dep:clap",
+    # No `dep:` here: `scripts/find-unused-deps.sh` enables a `frame-benchmarking-cli` feature
+    # on every crate of the workspace
+    "frame-benchmarking-cli",
+    "dep:sp-runtime",
+    "dep:subspace-service",
+    "dep:subspace-test-runtime",
+    "dep:tempfile",
+    "frame-benchmarking-cli/runtime-benchmarks",
+    "sp-runtime/runtime-benchmarks",
+    "subspace-service/runtime-benchmarks",
+    "subspace-test-runtime/runtime-benchmarks",
+]
+
+[lints]
+workspace = true

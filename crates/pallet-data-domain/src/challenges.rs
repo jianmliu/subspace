@@ -791,10 +791,16 @@ impl<T: Config> Pallet<T> {
             Error::<T>::NotAssigned
         );
         ensure!(record_index < obj.n_records, Error::<T>::BadRecordIndex);
+        let open = OpenPublishChallenges::<T>::get();
+        ensure!(
+            open < T::MaxOpenPublishChallenges::get(),
+            Error::<T>::TooManyPublishChallenges
+        );
         let deposit = T::PublishDeposit::get();
         T::Currency::transfer(&who, &Self::account_id(), deposit, Preservation::Preserve)?;
         let id = NextPublishChallenge::<T>::get();
         NextPublishChallenge::<T>::put(id + 1);
+        OpenPublishChallenges::<T>::put(open + 1);
         let deadline = frame_system::Pallet::<T>::block_number() + T::PublishChallengeWindow::get();
         PublishChallenges::<T>::insert(
             id,
@@ -814,6 +820,11 @@ impl<T: Config> Pallet<T> {
             record_index,
         });
         Ok(())
+    }
+
+    fn remove_publish_challenge(id: u64) {
+        PublishChallenges::<T>::remove(id);
+        OpenPublishChallenges::<T>::mutate(|n| *n = n.saturating_sub(1));
     }
 
     /// The replica publishes the record; the reader's deposit pays it for the block space.
@@ -852,7 +863,7 @@ impl<T: Config> Pallet<T> {
             curve::g1_decode_or_identity(&answer.proof).ok_or(Error::<T>::BadPublishAnswer)?;
         publish::verify(&Verifier::new(), &answer.com, &answer.data, &y, &proof)
             .map_err(|_| Error::<T>::BadPublishAnswer)?;
-        PublishChallenges::<T>::remove(id);
+        Self::remove_publish_challenge(id);
         Self::pay(&who, pc.deposit)?;
         Self::deposit_event(Event::PublishChallengeAnswered { id });
         Ok(())
@@ -866,7 +877,7 @@ impl<T: Config> Pallet<T> {
             frame_system::Pallet::<T>::block_number() > pc.deadline,
             Error::<T>::NotYetResolvable
         );
-        PublishChallenges::<T>::remove(id);
+        Self::remove_publish_challenge(id);
         let mut share = Zero::zero();
         if let Some(mut obj) = Objects::<T>::get(pc.object) {
             share = Self::slash_replica(pc.object, &mut obj, pc.operator)?;

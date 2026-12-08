@@ -259,7 +259,15 @@ The cryptography of step 1 is in [`crates/sp-data-domain`](../../crates/sp-data-
 - **Block fill:** a publish answer is a 1,048,857-byte extrinsic, so a block holds three. Six answers due at once took two blocks; the operator now retries an answer that did not fit, where step 4 dropped it and the replica would have been slashed.
 - **Scale and 1 GiB:** `create` stays at 331–383 µs from 10 to 2,000 objects (100 operators); an object with three replicas is about 309 bytes of state. A 1 GiB object (1,058 records): `create` 51 KB and 1.26 ms of Wasm, `Live` 27.1 s after `create` (bound by the writer's preparation, 487 s on two threads, as step 4 found); migration 84 records/s.
 - **Deviations:** in-process client APIs instead of JSON-RPC and HTTP; blocks in submission order; weights from Wasm wall time, not FRAME benchmarks; 2,000 objects, not 10^4–10^6; short L1 parameters.
-- **Proposed AIP-4 changes** (in the README; adopted in AIP-4 Sections 5a and 9 and Costs, 2026-12-07; the cap on open publish challenges is not yet in the pallet): Wasm verification figures in Costs and weights set from them; a bounded number of publish answers per block, `T_pub` sized for them and a cap on open publish challenges; `d_pub` at least a publish answer's fee; about 310 bytes of state per object.
+- **Proposed AIP-4 changes** (in the README; adopted in AIP-4 Sections 5a and 9 and Costs, 2026-12-07; the cap on open publish challenges is in the pallet since the finishing step below): Wasm verification figures in Costs and weights set from them; a bounded number of publish answers per block, `T_pub` sized for them and a cap on open publish challenges; `d_pub` at least a publish answer's fee; about 310 bytes of state per object.
+
+**Finishing: the publish-challenge cap and benchmarked weights** ([`poc5_weights/`](./poc5_weights/)).
+- **Cap:** at most `MaxOpenPublishChallenges` = `3 · T_pub / 2` publish challenges are open at once (AIP-4 Section 5a); a further opening is refused before the deposit is taken.
+- **Benchmarks:** FRAME v2 benchmarks of all 21 calls, run in the Wasm of `subspace-test-runtime` by a small runner crate (`crates/data-domain-benchmark`), replace the placeholder weights. The production runtime is unchanged.
+- **Weights at the largest components** (Apple M4): a publish answer 31.8 ms, D1 7.0 ms, D2 0.86 ms + 8.2 ms per constraint, `create` with 4,096 records 6.6 ms; the placeholders were too low by 1.3 to 58 times.
+- **Per block:** every call fits in one block. Three publish answers per block remain set by block length; by weight a block holds 212 D1 or 41 D2 at `ℓ` = 4.
+- **The 12 L1 scenarios pass** with the new weights and fees.
+- **Not done:** reference hardware; AIP-4's parameter values; step 3's simplifications (audits not assigned by the beacon, skipped audits not penalized, slashed funds in the pallet account).
 
 ## 10. Work breakdown
 
@@ -305,4 +313,5 @@ Steps 1 and 2 touch no existing crate. Step 5 adds one pallet to `subspace-test-
 - **第 4 步结果**：运营者和客户端软件已实现（`data-domain-operator`、`data-domain-client`），用真实密码学和 1 MiB 记录在进程内对接链上 pallet，7 个端到端场景全部通过：摄入到 Live、删数据的运营者两个 era 审计失败被罚没并由备用运营者修复、公布挑战应答与超时罚没、读取时拒绝被篡改的记录、运营者退出与迁移、对恶意挑战者 D1/D2 成立、可变对象更新与释放退款。发现并修复一个 pallet 缺陷：被剔除的副本可能被重新选为自己的替补。实测：运营者应答一次检索挑战 313 ms（单核），客户端每核每秒 3.2 条记录。重要发现：摄入和带校验的读取受 CPU 限制而非带宽——每方每 GiB 重算承诺约 330 核秒，传输 1 GiB 只要 8.6 秒；可改为发送方附带 Fiat–Shamir 点的打开证明（校验约 10 ms），待评估是否写入 AIP-4。
 - **后续：按 Fiat–Shamir 打开证明校验记录**：写入者随每条记录发送它在公布挑战 Fiat–Shamir 点上的打开证明（80 字节），接收方校验只需 11.0 ms（重算承诺 306 ms）；运营者保存并随读取返回，读取校验快 28 倍，公布挑战可直接用它应答；写入者每条记录多一次 MSM，所以 1 GiB 到 Live 的时间只有在写入者核数更多或边上传边计算时才缩短，但三副本总摄入 CPU 减半、运营者每 Gbit/s 只需约 1.4 核（原约 38 核）。顺带修复全零记录（承诺为单位元）无法应答公布挑战、也无法对它发起检索挑战或争议的问题。已写入 AIP-4。
 - **第 5 步结果**：pallet 已接入 `subspace-test-runtime`，`DevChain` 在免农民的开发节点上用真实签名交易、交易池和 Wasm 出块，8.2 节 12 个场景全部通过。Wasm 下 D1 约 9 ms、D2 每个约束约 11 ms、公布挑战应答约 50 ms，是原生的 4–8 倍，现有占位权重低了 14–24 倍；一个公布应答约 1 MiB，每块只能放 3 个，运营者现在会在下一块重试（原先会被丢弃并导致罚没）；1 GiB 对象 `create` 后 27 秒 Live，瓶颈在写入者准备。建议的 AIP-4 改动见 `poc5_step5/README.md`，已写入 AIP-4（公布挑战数上限尚未在 pallet 中实现）。
+- **收尾：公布挑战上限与基准权重**（`poc5_weights/`）：pallet 现在限制同时打开的公布挑战不超过 `3 · T_pub / 2`（超出时在收押金之前拒绝）；21 个调用都有 FRAME v2 基准，在 test runtime 的 Wasm 中运行，替换了占位权重（原来低了 1.3–58 倍）。M4 上：公布应答 31.8 ms，D1 7.0 ms，D2 0.86 ms 加每个约束 8.2 ms；每个调用都放得进一个区块，每块 3 个公布应答仍由区块长度决定。12 个 L1 场景在新权重下全部通过。未做：参考硬件上的基准、AIP-4 的参数值、第 3 步的简化。
 - **工作量**：约 7–7.5 人周，在计划的 6–8 人周之内。

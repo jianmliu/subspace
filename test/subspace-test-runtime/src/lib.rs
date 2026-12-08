@@ -1108,7 +1108,23 @@ impl pallet_data_domain::Config for Runtime {
     type AuditVolume = ConstU64<{ 1 << 30 }>;
     type PublishChallengeWindow = ConstU32<10>;
     type PublishDeposit = ConstU128<{ AI3 / 20 }>;
+    // 3 · T_pub / 2 (AIP-4 Section 5a)
+    type MaxOpenPublishChallenges = ConstU32<15>;
     type ExitDelay = ConstU32<20>;
+    type WeightInfo = pallet_data_domain::weights::SubstrateWeight<Runtime>;
+    type BenchmarkHelper = DataDomainBenchmarkHelper;
+}
+
+/// The benchmarks of `pallet-data-domain` start from empty storage: its randomness source
+/// (`pallet-subspace`) needs a block randomness.
+pub struct DataDomainBenchmarkHelper;
+
+impl pallet_data_domain::BenchmarkHelper for DataDomainBenchmarkHelper {
+    fn prepare_randomness() {
+        pallet_subspace::BlockRandomness::<Runtime>::put(
+            subspace_core_primitives::Randomness::from([0x42; 32]),
+        );
+    }
 }
 
 construct_runtime!(
@@ -1472,6 +1488,12 @@ impl FraudProofStorageKeyProvider<NumberFor<Block>> for StorageKeyProvider {
             }
         }
     }
+}
+
+// PoC-5: the benchmarks of `pallet-data-domain` (`scripts/poc5-runtime-benchmark.sh`)
+#[cfg(feature = "runtime-benchmarks")]
+mod benches {
+    frame_benchmarking::define_benchmarks!([pallet_data_domain, DataDomain]);
 }
 
 impl_runtime_apis! {
@@ -2111,6 +2133,40 @@ impl_runtime_apis! {
             vec![]
         }
     }
+
+    #[cfg(feature = "runtime-benchmarks")]
+    impl frame_benchmarking::Benchmark<Block> for Runtime {
+        fn benchmark_metadata(extra: bool) -> (
+            Vec<frame_benchmarking::BenchmarkList>,
+            Vec<frame_support::traits::StorageInfo>,
+        ) {
+            use frame_benchmarking::BenchmarkList;
+            use frame_support::traits::StorageInfoTrait;
+
+            let mut list = Vec::<BenchmarkList>::new();
+            list_benchmarks!(list, extra);
+
+            let storage_info = AllPalletsWithSystem::storage_info();
+
+            (list, storage_info)
+        }
+
+        fn dispatch_benchmark(
+            config: frame_benchmarking::BenchmarkConfig
+        ) -> Result<Vec<frame_benchmarking::BenchmarkBatch>, alloc::string::String> {
+            use frame_benchmarking::BenchmarkBatch;
+            use frame_support::traits::WhitelistedStorageKeys;
+            use sp_core::storage::TrackedStorageKey;
+
+            let whitelist: Vec<TrackedStorageKey> = AllPalletsWithSystem::whitelisted_storage_keys();
+
+            let mut batches = Vec::<BenchmarkBatch>::new();
+            let params = (&config, &whitelist);
+            add_benchmarks!(params, batches);
+
+            Ok(batches)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2340,5 +2396,145 @@ mod tests {
             );
             assert_eq!(result, Err(InvalidTransaction::BadSigner.into()));
         });
+    }
+
+    /// PoC-5: the benchmarked weights of `pallet-data-domain` against the block limits.
+    mod poc5_weight_bounds {
+        use super::signed_extra;
+        use crate::{
+            AccountId, Runtime, RuntimeCall, Signature, SubspaceBlockLength, SubspaceBlockWeights,
+            UncheckedExtrinsic,
+        };
+        use frame_support::dispatch::{DispatchClass, GetDispatchInfo};
+        use frame_support::traits::Get;
+        use frame_support::weights::constants::WEIGHT_REF_TIME_PER_MILLIS;
+        use pallet_data_domain::WeightInfo as _;
+        use pallet_data_domain::challenges::PublishAnswer;
+        use parity_scale_codec::Encode;
+        use sp_runtime::MultiAddress;
+
+        type W = pallet_data_domain::weights::SubstrateWeight<Runtime>;
+        type MaxRecords = <Runtime as pallet_data_domain::Config>::MaxRecords;
+        type MaxWidth = <Runtime as pallet_data_domain::Config>::MaxWidth;
+
+        /// Scalars of a record.
+        const RECORD_SCALARS: usize = 1 << 15;
+
+        /// Every call at its worst-case components fits in a normal extrinsic.
+        #[test]
+        fn data_domain_weights_fit_in_a_block() {
+            let max = SubspaceBlockWeights::get()
+                .get(DispatchClass::Normal)
+                .max_extrinsic
+                .expect("a normal extrinsic limit");
+            let (n, w) = (MaxRecords::get(), MaxWidth::get());
+            let weights = [
+                ("register", W::register()),
+                ("bond_more", W::bond_more()),
+                ("bond_less", W::bond_less()),
+                ("request_exit", W::request_exit()),
+                ("withdraw", W::withdraw()),
+                ("create", W::create(n)),
+                ("receipt", W::receipt()),
+                ("update", W::update(n)),
+                ("release", W::release()),
+                ("claim", W::claim()),
+                ("cancel_expired", W::cancel_expired()),
+                ("challenge_commit", W::challenge_commit()),
+                ("challenge_publish", W::challenge_publish(w)),
+                ("challenge_answer", W::challenge_answer()),
+                ("challenge_dispute_value", W::challenge_dispute_value(w)),
+                ("challenge_dispute_key", W::challenge_dispute_key(w)),
+                ("challenge_resolve", W::challenge_resolve()),
+                ("migrate", W::migrate()),
+                ("publish_open", W::publish_open()),
+                ("publish_answer", W::publish_answer()),
+                ("publish_resolve", W::publish_resolve()),
+            ];
+            for (name, weight) in weights {
+                println!(
+                    "{name}: {:.3} ms, proof {} bytes",
+                    weight.ref_time() as f64 / WEIGHT_REF_TIME_PER_MILLIS as f64,
+                    weight.proof_size()
+                );
+                assert!(
+                    weight.all_lte(max),
+                    "{name} at its worst case ({weight:?}) exceeds a normal extrinsic ({max:?})"
+                );
+            }
+        }
+
+        fn signed_len(call: &RuntimeCall) -> usize {
+            UncheckedExtrinsic::new_signed(
+                call.clone(),
+                MultiAddress::Id(AccountId::new([1; 32])),
+                Signature::Sr25519(sp_core::sr25519::Signature::from_raw([0; 64])),
+                signed_extra(0),
+            )
+            .encoded_size()
+        }
+
+        /// How many of the largest calls fit in a block, by weight (with the base weight of an
+        /// extrinsic) and by length (signed extrinsics), in the normal class.
+        #[test]
+        fn data_domain_calls_per_block() {
+            let weights = SubspaceBlockWeights::get();
+            let normal = weights.get(DispatchClass::Normal);
+            let budget = normal.max_total.expect("a normal limit").ref_time();
+            let base = normal.base_extrinsic.ref_time();
+            let max_len = *SubspaceBlockLength::get().max.get(DispatchClass::Normal) as usize;
+            let depth = <MaxRecords as Get<u32>>::get().ilog2() as usize;
+            let w = <MaxWidth as Get<u32>>::get() as usize;
+            let calls = [
+                (
+                    "publish_answer",
+                    pallet_data_domain::Call::<Runtime>::publish_answer {
+                        id: 0,
+                        answer: PublishAnswer {
+                            data: vec![[0; 32]; RECORD_SCALARS],
+                            com: [0; 48],
+                            path: vec![[0; 32]; depth],
+                            y: [0; 32],
+                            proof: [0; 48],
+                        },
+                    },
+                ),
+                (
+                    "challenge_dispute_value (D1)",
+                    pallet_data_domain::Call::<Runtime>::challenge_dispute_value {
+                        id: [0; 32],
+                        j: 0,
+                        beta: [0; 32],
+                        proof: [0; 48],
+                    },
+                ),
+                (
+                    "challenge_dispute_key (D2, MaxWidth)",
+                    pallet_data_domain::Call::<Runtime>::challenge_dispute_key {
+                        id: [0; 32],
+                        proofs: vec![[0; 48]; w],
+                    },
+                ),
+            ];
+            println!(
+                "normal class: {:.0} ms, {} bytes; base extrinsic {:.3} ms",
+                budget as f64 / WEIGHT_REF_TIME_PER_MILLIS as f64,
+                max_len,
+                base as f64 / WEIGHT_REF_TIME_PER_MILLIS as f64
+            );
+            for (name, call) in calls {
+                let call = RuntimeCall::DataDomain(call);
+                let weight = call.get_dispatch_info().total_weight().ref_time();
+                let len = signed_len(&call);
+                let by_weight = budget / (weight + base);
+                let by_length = max_len / len;
+                println!(
+                    "{name}: {:.3} ms, {len} bytes: {by_weight} per block by weight, \
+                     {by_length} by length",
+                    weight as f64 / WEIGHT_REF_TIME_PER_MILLIS as f64
+                );
+                assert!(by_weight >= 1 && by_length >= 1);
+            }
+        }
     }
 }

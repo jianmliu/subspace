@@ -1,0 +1,949 @@
+Pallet: "pallet_data_domain", Extrinsic: "register", Lowest values: [], Highest values: [], Steps: 20, Repeat: 10
+Raw Storage Info
+========
+Storage: `DataDomain::OperatorOf` (r:1 w:1)
+Proof: `DataDomain::OperatorOf` (`max_values`: None, `max_size`: Some(52), added: 2527, mode: `MaxEncodedLen`)
+Storage: `DataDomain::NextOperatorId` (r:1 w:1)
+Proof: `DataDomain::NextOperatorId` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `System::Account` (r:2 w:2)
+Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+Storage: `DataDomain::FreeBondTree` (r:13 w:13)
+Proof: `DataDomain::FreeBondTree` (`max_values`: None, `max_size`: Some(28), added: 2503, mode: `MaxEncodedLen`)
+Storage: `DataDomain::TotalFreeBond` (r:1 w:1)
+Proof: `DataDomain::TotalFreeBond` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Operators` (r:0 w:1)
+Proof: `DataDomain::Operators` (`max_values`: None, `max_size`: Some(335), added: 2810, mode: `MaxEncodedLen`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=       65
+              µs
+
+Reads = 18
+Writes = 19
+Recorded proof Size = 52
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=       65
+              µs
+
+Reads = 18
+Writes = 19
+Recorded proof Size = 52
+
+Pallet: "pallet_data_domain", Extrinsic: "bond_more", Lowest values: [], Highest values: [], Steps: 20, Repeat: 10
+Raw Storage Info
+========
+Storage: `DataDomain::OperatorOf` (r:1 w:0)
+Proof: `DataDomain::OperatorOf` (`max_values`: None, `max_size`: Some(52), added: 2527, mode: `MaxEncodedLen`)
+Storage: `System::Account` (r:2 w:2)
+Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Operators` (r:1 w:1)
+Proof: `DataDomain::Operators` (`max_values`: None, `max_size`: Some(335), added: 2810, mode: `MaxEncodedLen`)
+Storage: `DataDomain::FreeBondTree` (r:13 w:13)
+Proof: `DataDomain::FreeBondTree` (`max_values`: None, `max_size`: Some(28), added: 2503, mode: `MaxEncodedLen`)
+Storage: `DataDomain::TotalFreeBond` (r:1 w:1)
+Proof: `DataDomain::TotalFreeBond` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=       74
+              µs
+
+Reads = 18
+Writes = 17
+Recorded proof Size = 1113
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=       74
+              µs
+
+Reads = 18
+Writes = 17
+Recorded proof Size = 1113
+
+Pallet: "pallet_data_domain", Extrinsic: "bond_less", Lowest values: [], Highest values: [], Steps: 20, Repeat: 10
+Raw Storage Info
+========
+Storage: `DataDomain::OperatorOf` (r:1 w:0)
+Proof: `DataDomain::OperatorOf` (`max_values`: None, `max_size`: Some(52), added: 2527, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Operators` (r:1 w:1)
+Proof: `DataDomain::Operators` (`max_values`: None, `max_size`: Some(335), added: 2810, mode: `MaxEncodedLen`)
+Storage: `DataDomain::FreeBondTree` (r:13 w:13)
+Proof: `DataDomain::FreeBondTree` (`max_values`: None, `max_size`: Some(28), added: 2503, mode: `MaxEncodedLen`)
+Storage: `DataDomain::TotalFreeBond` (r:1 w:1)
+Proof: `DataDomain::TotalFreeBond` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
+Storage: `System::Account` (r:2 w:2)
+Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=       76
+              µs
+
+Reads = 18
+Writes = 17
+Recorded proof Size = 1113
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=       76
+              µs
+
+Reads = 18
+Writes = 17
+Recorded proof Size = 1113
+
+Pallet: "pallet_data_domain", Extrinsic: "request_exit", Lowest values: [], Highest values: [], Steps: 20, Repeat: 10
+Raw Storage Info
+========
+Storage: `DataDomain::OperatorOf` (r:1 w:0)
+Proof: `DataDomain::OperatorOf` (`max_values`: None, `max_size`: Some(52), added: 2527, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Operators` (r:1 w:1)
+Proof: `DataDomain::Operators` (`max_values`: None, `max_size`: Some(335), added: 2810, mode: `MaxEncodedLen`)
+Storage: `DataDomain::FreeBondTree` (r:13 w:13)
+Proof: `DataDomain::FreeBondTree` (`max_values`: None, `max_size`: Some(28), added: 2503, mode: `MaxEncodedLen`)
+Storage: `DataDomain::TotalFreeBond` (r:1 w:1)
+Proof: `DataDomain::TotalFreeBond` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=       42
+              µs
+
+Reads = 16
+Writes = 15
+Recorded proof Size = 908
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=       42
+              µs
+
+Reads = 16
+Writes = 15
+Recorded proof Size = 908
+
+Pallet: "pallet_data_domain", Extrinsic: "withdraw", Lowest values: [], Highest values: [], Steps: 20, Repeat: 10
+Raw Storage Info
+========
+Storage: `DataDomain::OperatorOf` (r:1 w:1)
+Proof: `DataDomain::OperatorOf` (`max_values`: None, `max_size`: Some(52), added: 2527, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Operators` (r:1 w:1)
+Proof: `DataDomain::Operators` (`max_values`: None, `max_size`: Some(335), added: 2810, mode: `MaxEncodedLen`)
+Storage: `System::Account` (r:2 w:2)
+Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=       45
+              µs
+
+Reads = 4
+Writes = 4
+Recorded proof Size = 714
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=       45
+              µs
+
+Reads = 4
+Writes = 4
+Recorded proof Size = 714
+
+Pallet: "pallet_data_domain", Extrinsic: "create", Lowest values: [], Highest values: [], Steps: 20, Repeat: 10
+Raw Storage Info
+========
+Storage: `DataDomain::NextObjectId` (r:1 w:1)
+Proof: `DataDomain::NextObjectId` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
+Storage: `Subspace::BlockRandomness` (r:1 w:0)
+Proof: `Subspace::BlockRandomness` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `DataDomain::TotalFreeBond` (r:1 w:1)
+Proof: `DataDomain::TotalFreeBond` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
+Storage: `DataDomain::FreeBondTree` (r:157 w:16)
+Proof: `DataDomain::FreeBondTree` (`max_values`: None, `max_size`: Some(28), added: 2503, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Operators` (r:59 w:3)
+Proof: `DataDomain::Operators` (`max_values`: None, `max_size`: Some(335), added: 2810, mode: `MaxEncodedLen`)
+Storage: `System::Account` (r:2 w:2)
+Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+Storage: `DataDomain::OperatorObjects` (r:0 w:3)
+Proof: `DataDomain::OperatorObjects` (`max_values`: None, `max_size`: Some(28), added: 2503, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Handles` (r:0 w:1)
+Proof: `DataDomain::Handles` (`max_values`: None, `max_size`: Some(40), added: 2515, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Objects` (r:0 w:1)
+Proof: `DataDomain::Objects` (`max_values`: None, `max_size`: Some(565), added: 3040, mode: `MaxEncodedLen`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=     1446
+    + n    0.477
+              µs
+
+Reads = 221 + (0 * n)
+Writes = 28 + (0 * n)
+Recorded proof Size = 34214 + (0 * n)
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Data points distribution:
+    n   mean µs  sigma µs       %
+    1      1447     8.207    0.5%
+  216      1545     3.579    0.2%
+  432      1647     3.269    0.1%
+  647      1754     5.906    0.3%
+  863      1859     5.723    0.3%
+ 1078      1973     17.13    0.8%
+ 1294      2068     5.624    0.2%
+ 1509      2175     9.581    0.4%
+ 1725      2274     16.11    0.7%
+ 1940      2374     3.376    0.1%
+ 2156      2481     6.344    0.2%
+ 2371      2578     15.08    0.5%
+ 2587      2693     9.867    0.3%
+ 2802      2835     41.22    1.4%
+ 3018      2931     38.09    1.2%
+ 3233      2981     11.83    0.3%
+ 3449      3094     9.463    0.3%
+ 3664      3210     33.54    1.0%
+ 3880      3296     5.865    0.1%
+ 4096      3391     8.685    0.2%
+
+Quality and confidence:
+param     error
+n         0.001
+
+Model:
+Time ~=     1448
+    + n    0.479
+              µs
+
+Reads = 221 + (0 * n)
+Writes = 28 + (0 * n)
+Recorded proof Size = 34214 + (0 * n)
+
+Pallet: "pallet_data_domain", Extrinsic: "update", Lowest values: [], Highest values: [], Steps: 20, Repeat: 10
+Raw Storage Info
+========
+Storage: `DataDomain::Handles` (r:1 w:0)
+Proof: `DataDomain::Handles` (`max_values`: None, `max_size`: Some(40), added: 2515, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Objects` (r:1 w:1)
+Proof: `DataDomain::Objects` (`max_values`: None, `max_size`: Some(565), added: 3040, mode: `MaxEncodedLen`)
+Storage: `DataDomain::NextObjectId` (r:1 w:1)
+Proof: `DataDomain::NextObjectId` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
+Storage: `Subspace::BlockRandomness` (r:1 w:0)
+Proof: `Subspace::BlockRandomness` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `DataDomain::TotalFreeBond` (r:1 w:1)
+Proof: `DataDomain::TotalFreeBond` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
+Storage: `DataDomain::FreeBondTree` (r:162 w:19)
+Proof: `DataDomain::FreeBondTree` (`max_values`: None, `max_size`: Some(28), added: 2503, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Operators` (r:57 w:3)
+Proof: `DataDomain::Operators` (`max_values`: None, `max_size`: Some(335), added: 2810, mode: `MaxEncodedLen`)
+Storage: `System::Account` (r:2 w:2)
+Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+Storage: `DataDomain::OperatorObjects` (r:0 w:3)
+Proof: `DataDomain::OperatorObjects` (`max_values`: None, `max_size`: Some(28), added: 2503, mode: `MaxEncodedLen`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=     1478
+    + n    0.474
+              µs
+
+Reads = 226 + (0 * n)
+Writes = 30 + (0 * n)
+Recorded proof Size = 34788 + (0 * n)
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Data points distribution:
+    n   mean µs  sigma µs       %
+    1      1488     14.78    0.9%
+  216      1584     14.31    0.9%
+  432      1667     6.325    0.3%
+  647      1793     14.95    0.8%
+  863      1884     12.92    0.6%
+ 1078      1989     14.34    0.7%
+ 1294      2100     20.54    0.9%
+ 1509      2197     13.51    0.6%
+ 1725      2289     11.94    0.5%
+ 1940      2415     11.27    0.4%
+ 2156      2518      21.9    0.8%
+ 2371      2632     15.02    0.5%
+ 2587      2710     15.42    0.5%
+ 2802      2843     24.25    0.8%
+ 3018      2915      10.2    0.3%
+ 3233      3017     13.45    0.4%
+ 3449      3110     11.91    0.3%
+ 3664      3214     12.88    0.4%
+ 3880      3299     14.63    0.4%
+ 4096      3436     34.12    0.9%
+
+Quality and confidence:
+param     error
+n         0.001
+
+Model:
+Time ~=     1482
+    + n    0.475
+              µs
+
+Reads = 226 + (0 * n)
+Writes = 30 + (0 * n)
+Recorded proof Size = 34788 + (0 * n)
+
+Pallet: "pallet_data_domain", Extrinsic: "receipt", Lowest values: [], Highest values: [], Steps: 20, Repeat: 10
+Raw Storage Info
+========
+Storage: `DataDomain::OperatorOf` (r:1 w:0)
+Proof: `DataDomain::OperatorOf` (`max_values`: None, `max_size`: Some(52), added: 2527, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Objects` (r:1 w:1)
+Proof: `DataDomain::Objects` (`max_values`: None, `max_size`: Some(565), added: 3040, mode: `MaxEncodedLen`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=       14
+              µs
+
+Reads = 2
+Writes = 1
+Recorded proof Size = 1219
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=       14
+              µs
+
+Reads = 2
+Writes = 1
+Recorded proof Size = 1219
+
+Pallet: "pallet_data_domain", Extrinsic: "release", Lowest values: [], Highest values: [], Steps: 20, Repeat: 10
+Raw Storage Info
+========
+Storage: `DataDomain::Objects` (r:1 w:1)
+Proof: `DataDomain::Objects` (`max_values`: None, `max_size`: Some(565), added: 3040, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Operators` (r:8 w:8)
+Proof: `DataDomain::Operators` (`max_values`: None, `max_size`: Some(335), added: 2810, mode: `MaxEncodedLen`)
+Storage: `System::Account` (r:10 w:10)
+Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+Storage: `DataDomain::FreeBondTree` (r:17 w:17)
+Proof: `DataDomain::FreeBondTree` (`max_values`: None, `max_size`: Some(28), added: 2503, mode: `MaxEncodedLen`)
+Storage: `DataDomain::TotalFreeBond` (r:1 w:1)
+Proof: `DataDomain::TotalFreeBond` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Handles` (r:1 w:1)
+Proof: `DataDomain::Handles` (`max_values`: None, `max_size`: Some(40), added: 2515, mode: `MaxEncodedLen`)
+Storage: `DataDomain::OperatorObjects` (r:0 w:8)
+Proof: `DataDomain::OperatorObjects` (`max_values`: None, `max_size`: Some(28), added: 2503, mode: `MaxEncodedLen`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=      490
+              µs
+
+Reads = 38
+Writes = 46
+Recorded proof Size = 4792
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=      490
+              µs
+
+Reads = 38
+Writes = 46
+Recorded proof Size = 4792
+
+Pallet: "pallet_data_domain", Extrinsic: "claim", Lowest values: [], Highest values: [], Steps: 20, Repeat: 10
+Raw Storage Info
+========
+Storage: `DataDomain::Objects` (r:1 w:1)
+Proof: `DataDomain::Objects` (`max_values`: None, `max_size`: Some(565), added: 3040, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Operators` (r:8 w:0)
+Proof: `DataDomain::Operators` (`max_values`: None, `max_size`: Some(335), added: 2810, mode: `MaxEncodedLen`)
+Storage: `System::Account` (r:9 w:9)
+Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=      281
+              µs
+
+Reads = 18
+Writes = 10
+Recorded proof Size = 4127
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=      281
+              µs
+
+Reads = 18
+Writes = 10
+Recorded proof Size = 4127
+
+Pallet: "pallet_data_domain", Extrinsic: "cancel_expired", Lowest values: [], Highest values: [], Steps: 20, Repeat: 10
+Raw Storage Info
+========
+Storage: `DataDomain::Objects` (r:1 w:1)
+Proof: `DataDomain::Objects` (`max_values`: None, `max_size`: Some(565), added: 3040, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Operators` (r:8 w:8)
+Proof: `DataDomain::Operators` (`max_values`: None, `max_size`: Some(335), added: 2810, mode: `MaxEncodedLen`)
+Storage: `DataDomain::FreeBondTree` (r:17 w:17)
+Proof: `DataDomain::FreeBondTree` (`max_values`: None, `max_size`: Some(28), added: 2503, mode: `MaxEncodedLen`)
+Storage: `DataDomain::TotalFreeBond` (r:1 w:1)
+Proof: `DataDomain::TotalFreeBond` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
+Storage: `System::Account` (r:2 w:2)
+Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Handles` (r:1 w:1)
+Proof: `DataDomain::Handles` (`max_values`: None, `max_size`: Some(40), added: 2515, mode: `MaxEncodedLen`)
+Storage: `DataDomain::OperatorObjects` (r:0 w:8)
+Proof: `DataDomain::OperatorObjects` (`max_values`: None, `max_size`: Some(28), added: 2503, mode: `MaxEncodedLen`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=      228
+              µs
+
+Reads = 30
+Writes = 38
+Recorded proof Size = 4255
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=      228
+              µs
+
+Reads = 30
+Writes = 38
+Recorded proof Size = 4255
+
+Pallet: "pallet_data_domain", Extrinsic: "challenge_commit", Lowest values: [], Highest values: [], Steps: 20, Repeat: 10
+Raw Storage Info
+========
+Storage: `DataDomain::Objects` (r:1 w:0)
+Proof: `DataDomain::Objects` (`max_values`: None, `max_size`: Some(565), added: 3040, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Operators` (r:2 w:0)
+Proof: `DataDomain::Operators` (`max_values`: None, `max_size`: Some(335), added: 2810, mode: `MaxEncodedLen`)
+Storage: `DataDomain::OperatorOf` (r:1 w:0)
+Proof: `DataDomain::OperatorOf` (`max_values`: None, `max_size`: Some(52), added: 2527, mode: `MaxEncodedLen`)
+Storage: `DataDomain::AuditsDone` (r:1 w:1)
+Proof: `DataDomain::AuditsDone` (`max_values`: None, `max_size`: Some(20), added: 2495, mode: `MaxEncodedLen`)
+Storage: `DataDomain::OpenChallenge` (r:1 w:1)
+Proof: `DataDomain::OpenChallenge` (`max_values`: None, `max_size`: Some(52), added: 2527, mode: `MaxEncodedLen`)
+Storage: `DataDomain::UsedNonces` (r:1 w:1)
+Proof: `DataDomain::UsedNonces` (`max_values`: None, `max_size`: Some(40), added: 2515, mode: `MaxEncodedLen`)
+Storage: `System::Account` (r:2 w:2)
+Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Challenges` (r:0 w:1)
+Proof: `DataDomain::Challenges` (`max_values`: None, `max_size`: Some(840), added: 3315, mode: `MaxEncodedLen`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=       61
+              µs
+
+Reads = 9
+Writes = 6
+Recorded proof Size = 2151
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=       61
+              µs
+
+Reads = 9
+Writes = 6
+Recorded proof Size = 2151
+
+Pallet: "pallet_data_domain", Extrinsic: "challenge_publish", Lowest values: [], Highest values: [], Steps: 20, Repeat: 10
+Raw Storage Info
+========
+Storage: `DataDomain::Challenges` (r:1 w:1)
+Proof: `DataDomain::Challenges` (`max_values`: None, `max_size`: Some(840), added: 3315, mode: `MaxEncodedLen`)
+Storage: `System::BlockHash` (r:1 w:0)
+Proof: `System::BlockHash` (`max_values`: None, `max_size`: Some(44), added: 2519, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Objects` (r:1 w:0)
+Proof: `DataDomain::Objects` (`max_values`: None, `max_size`: Some(565), added: 3040, mode: `MaxEncodedLen`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=    243.5
+    + w    320.5
+              µs
+
+Reads = 3 + (0 * w)
+Writes = 1 + (0 * w)
+Recorded proof Size = 1022 + (0 * w)
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Data points distribution:
+    w   mean µs  sigma µs       %
+    1     564.1     0.797    0.1%
+    2     884.6     2.283    0.2%
+    3      1207     6.127    0.5%
+    4      1543     16.49    1.0%
+
+Quality and confidence:
+param     error
+w         0.227
+
+Model:
+Time ~=    239.5
+    + w    323.1
+              µs
+
+Reads = 3 + (0 * w)
+Writes = 1 + (0 * w)
+Recorded proof Size = 1022 + (0 * w)
+
+Pallet: "pallet_data_domain", Extrinsic: "challenge_answer", Lowest values: [], Highest values: [], Steps: 20, Repeat: 10
+Raw Storage Info
+========
+Storage: `DataDomain::Challenges` (r:1 w:1)
+Proof: `DataDomain::Challenges` (`max_values`: None, `max_size`: Some(840), added: 3315, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Operators` (r:10 w:9)
+Proof: `DataDomain::Operators` (`max_values`: None, `max_size`: Some(335), added: 2810, mode: `MaxEncodedLen`)
+Storage: `System::Account` (r:11 w:11)
+Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Objects` (r:2 w:2)
+Proof: `DataDomain::Objects` (`max_values`: None, `max_size`: Some(565), added: 3040, mode: `MaxEncodedLen`)
+Storage: `DataDomain::FreeBondTree` (r:16 w:16)
+Proof: `DataDomain::FreeBondTree` (`max_values`: None, `max_size`: Some(28), added: 2503, mode: `MaxEncodedLen`)
+Storage: `DataDomain::TotalFreeBond` (r:1 w:1)
+Proof: `DataDomain::TotalFreeBond` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Handles` (r:1 w:1)
+Proof: `DataDomain::Handles` (`max_values`: None, `max_size`: Some(40), added: 2515, mode: `MaxEncodedLen`)
+Storage: `DataDomain::OpenChallenge` (r:0 w:2)
+Proof: `DataDomain::OpenChallenge` (`max_values`: None, `max_size`: Some(52), added: 2527, mode: `MaxEncodedLen`)
+Storage: `DataDomain::OperatorObjects` (r:0 w:9)
+Proof: `DataDomain::OperatorObjects` (`max_values`: None, `max_size`: Some(28), added: 2503, mode: `MaxEncodedLen`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=      577
+              µs
+
+Reads = 42
+Writes = 52
+Recorded proof Size = 7062
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=      577
+              µs
+
+Reads = 42
+Writes = 52
+Recorded proof Size = 7062
+
+Pallet: "pallet_data_domain", Extrinsic: "challenge_dispute_value", Lowest values: [], Highest values: [], Steps: 20, Repeat: 10
+Raw Storage Info
+========
+Storage: `DataDomain::Challenges` (r:1 w:1)
+Proof: `DataDomain::Challenges` (`max_values`: None, `max_size`: Some(840), added: 3315, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Operators` (r:1 w:0)
+Proof: `DataDomain::Operators` (`max_values`: None, `max_size`: Some(335), added: 2810, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Objects` (r:1 w:0)
+Proof: `DataDomain::Objects` (`max_values`: None, `max_size`: Some(565), added: 3040, mode: `MaxEncodedLen`)
+Storage: `System::Account` (r:2 w:2)
+Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+Storage: `DataDomain::SlashedTotal` (r:1 w:1)
+Proof: `DataDomain::SlashedTotal` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
+Storage: `DataDomain::OpenChallenge` (r:0 w:1)
+Proof: `DataDomain::OpenChallenge` (`max_values`: None, `max_size`: Some(52), added: 2527, mode: `MaxEncodedLen`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=     5355
+    + w      319
+              µs
+
+Reads = 6 + (0 * w)
+Writes = 5 + (0 * w)
+Recorded proof Size = 2270 + (128 * w)
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Data points distribution:
+    w   mean µs  sigma µs       %
+    1      5692     50.58    0.8%
+    2      6023     54.74    0.9%
+    3      6336      58.3    0.9%
+    4      6669      68.3    1.0%
+
+Quality and confidence:
+param     error
+w          2.46
+
+Model:
+Time ~=     5371
+    + w    323.1
+              µs
+
+Reads = 6 + (0 * w)
+Writes = 5 + (0 * w)
+Recorded proof Size = 2270 + (128 * w)
+
+Pallet: "pallet_data_domain", Extrinsic: "challenge_dispute_key", Lowest values: [], Highest values: [], Steps: 20, Repeat: 10
+Raw Storage Info
+========
+Storage: `DataDomain::Challenges` (r:1 w:1)
+Proof: `DataDomain::Challenges` (`max_values`: None, `max_size`: Some(840), added: 3315, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Operators` (r:10 w:9)
+Proof: `DataDomain::Operators` (`max_values`: None, `max_size`: Some(335), added: 2810, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Objects` (r:2 w:2)
+Proof: `DataDomain::Objects` (`max_values`: None, `max_size`: Some(565), added: 3040, mode: `MaxEncodedLen`)
+Storage: `System::Account` (r:11 w:11)
+Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+Storage: `DataDomain::FreeBondTree` (r:16 w:16)
+Proof: `DataDomain::FreeBondTree` (`max_values`: None, `max_size`: Some(28), added: 2503, mode: `MaxEncodedLen`)
+Storage: `DataDomain::TotalFreeBond` (r:1 w:1)
+Proof: `DataDomain::TotalFreeBond` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Handles` (r:1 w:1)
+Proof: `DataDomain::Handles` (`max_values`: None, `max_size`: Some(40), added: 2515, mode: `MaxEncodedLen`)
+Storage: `DataDomain::OpenChallenge` (r:0 w:2)
+Proof: `DataDomain::OpenChallenge` (`max_values`: None, `max_size`: Some(52), added: 2527, mode: `MaxEncodedLen`)
+Storage: `DataDomain::OperatorObjects` (r:0 w:9)
+Proof: `DataDomain::OperatorObjects` (`max_values`: None, `max_size`: Some(28), added: 2503, mode: `MaxEncodedLen`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=      892
+    + w     8123
+              µs
+
+Reads = 42 + (0 * w)
+Writes = 52 + (0 * w)
+Recorded proof Size = 7062 + (128 * w)
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Data points distribution:
+    w   mean µs  sigma µs       %
+    1      9021     29.69    0.3%
+    2     17150     64.72    0.3%
+    3     25330     126.8    0.5%
+    4     33480     137.2    0.4%
+
+Quality and confidence:
+param     error
+w         5.377
+
+Model:
+Time ~=    858.5
+    + w     8156
+              µs
+
+Reads = 42 + (0 * w)
+Writes = 52 + (0 * w)
+Recorded proof Size = 7062 + (128 * w)
+
+Pallet: "pallet_data_domain", Extrinsic: "challenge_resolve", Lowest values: [], Highest values: [], Steps: 20, Repeat: 10
+Raw Storage Info
+========
+Storage: `DataDomain::Challenges` (r:1 w:1)
+Proof: `DataDomain::Challenges` (`max_values`: None, `max_size`: Some(840), added: 3315, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Objects` (r:1 w:1)
+Proof: `DataDomain::Objects` (`max_values`: None, `max_size`: Some(565), added: 3040, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Operators` (r:66 w:2)
+Proof: `DataDomain::Operators` (`max_values`: None, `max_size`: Some(335), added: 2810, mode: `MaxEncodedLen`)
+Storage: `DataDomain::SlashedTotal` (r:1 w:1)
+Proof: `DataDomain::SlashedTotal` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
+Storage: `System::Account` (r:10 w:10)
+Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+Storage: `Subspace::BlockRandomness` (r:1 w:0)
+Proof: `Subspace::BlockRandomness` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `DataDomain::TotalFreeBond` (r:1 w:1)
+Proof: `DataDomain::TotalFreeBond` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
+Storage: `DataDomain::FreeBondTree` (r:157 w:9)
+Proof: `DataDomain::FreeBondTree` (`max_values`: None, `max_size`: Some(28), added: 2503, mode: `MaxEncodedLen`)
+Storage: `DataDomain::OpenChallenge` (r:0 w:1)
+Proof: `DataDomain::OpenChallenge` (`max_values`: None, `max_size`: Some(52), added: 2527, mode: `MaxEncodedLen`)
+Storage: `DataDomain::OperatorObjects` (r:0 w:2)
+Proof: `DataDomain::OperatorObjects` (`max_values`: None, `max_size`: Some(28), added: 2503, mode: `MaxEncodedLen`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=     1741
+              µs
+
+Reads = 238
+Writes = 28
+Recorded proof Size = 40414
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=     1741
+              µs
+
+Reads = 238
+Writes = 28
+Recorded proof Size = 40414
+
+Pallet: "pallet_data_domain", Extrinsic: "migrate", Lowest values: [], Highest values: [], Steps: 20, Repeat: 10
+Raw Storage Info
+========
+Storage: `DataDomain::Operators` (r:65 w:1)
+Proof: `DataDomain::Operators` (`max_values`: None, `max_size`: Some(335), added: 2810, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Objects` (r:1 w:1)
+Proof: `DataDomain::Objects` (`max_values`: None, `max_size`: Some(565), added: 3040, mode: `MaxEncodedLen`)
+Storage: `Subspace::BlockRandomness` (r:1 w:0)
+Proof: `Subspace::BlockRandomness` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `DataDomain::TotalFreeBond` (r:1 w:1)
+Proof: `DataDomain::TotalFreeBond` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
+Storage: `DataDomain::FreeBondTree` (r:161 w:10)
+Proof: `DataDomain::FreeBondTree` (`max_values`: None, `max_size`: Some(28), added: 2503, mode: `MaxEncodedLen`)
+Storage: `DataDomain::OperatorObjects` (r:0 w:1)
+Proof: `DataDomain::OperatorObjects` (`max_values`: None, `max_size`: Some(28), added: 2503, mode: `MaxEncodedLen`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=     1395
+              µs
+
+Reads = 229
+Writes = 14
+Recorded proof Size = 35838
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=     1395
+              µs
+
+Reads = 229
+Writes = 14
+Recorded proof Size = 35838
+
+Pallet: "pallet_data_domain", Extrinsic: "publish_open", Lowest values: [], Highest values: [], Steps: 20, Repeat: 10
+Raw Storage Info
+========
+Storage: `DataDomain::Objects` (r:1 w:0)
+Proof: `DataDomain::Objects` (`max_values`: None, `max_size`: Some(565), added: 3040, mode: `MaxEncodedLen`)
+Storage: `DataDomain::OpenPublishChallenges` (r:1 w:1)
+Proof: `DataDomain::OpenPublishChallenges` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `System::Account` (r:2 w:2)
+Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+Storage: `DataDomain::NextPublishChallenge` (r:1 w:1)
+Proof: `DataDomain::NextPublishChallenge` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
+Storage: `DataDomain::PublishChallenges` (r:0 w:1)
+Proof: `DataDomain::PublishChallenges` (`max_values`: None, `max_size`: Some(84), added: 2559, mode: `MaxEncodedLen`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=       45
+              µs
+
+Reads = 5
+Writes = 5
+Recorded proof Size = 1059
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=       45
+              µs
+
+Reads = 5
+Writes = 5
+Recorded proof Size = 1059
+
+Pallet: "pallet_data_domain", Extrinsic: "publish_answer", Lowest values: [], Highest values: [], Steps: 20, Repeat: 10
+Raw Storage Info
+========
+Storage: `DataDomain::PublishChallenges` (r:1 w:1)
+Proof: `DataDomain::PublishChallenges` (`max_values`: None, `max_size`: Some(84), added: 2559, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Operators` (r:1 w:0)
+Proof: `DataDomain::Operators` (`max_values`: None, `max_size`: Some(335), added: 2810, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Objects` (r:1 w:0)
+Proof: `DataDomain::Objects` (`max_values`: None, `max_size`: Some(565), added: 3040, mode: `MaxEncodedLen`)
+Storage: `DataDomain::OpenPublishChallenges` (r:1 w:1)
+Proof: `DataDomain::OpenPublishChallenges` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `System::Account` (r:2 w:2)
+Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=    31530
+              µs
+
+Reads = 6
+Writes = 4
+Recorded proof Size = 1717
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=    31530
+              µs
+
+Reads = 6
+Writes = 4
+Recorded proof Size = 1717
+
+Pallet: "pallet_data_domain", Extrinsic: "publish_resolve", Lowest values: [], Highest values: [], Steps: 20, Repeat: 10
+Raw Storage Info
+========
+Storage: `DataDomain::PublishChallenges` (r:1 w:1)
+Proof: `DataDomain::PublishChallenges` (`max_values`: None, `max_size`: Some(84), added: 2559, mode: `MaxEncodedLen`)
+Storage: `DataDomain::OpenPublishChallenges` (r:1 w:1)
+Proof: `DataDomain::OpenPublishChallenges` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Objects` (r:1 w:1)
+Proof: `DataDomain::Objects` (`max_values`: None, `max_size`: Some(565), added: 3040, mode: `MaxEncodedLen`)
+Storage: `DataDomain::Operators` (r:66 w:2)
+Proof: `DataDomain::Operators` (`max_values`: None, `max_size`: Some(335), added: 2810, mode: `MaxEncodedLen`)
+Storage: `DataDomain::SlashedTotal` (r:1 w:1)
+Proof: `DataDomain::SlashedTotal` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
+Storage: `System::Account` (r:10 w:10)
+Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+Storage: `Subspace::BlockRandomness` (r:1 w:0)
+Proof: `Subspace::BlockRandomness` (`max_values`: Some(1), `max_size`: None, mode: `Measured`)
+Storage: `DataDomain::TotalFreeBond` (r:1 w:1)
+Proof: `DataDomain::TotalFreeBond` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
+Storage: `DataDomain::FreeBondTree` (r:157 w:9)
+Proof: `DataDomain::FreeBondTree` (`max_values`: None, `max_size`: Some(28), added: 2503, mode: `MaxEncodedLen`)
+Storage: `DataDomain::OpenChallenge` (r:0 w:1)
+Proof: `DataDomain::OpenChallenge` (`max_values`: None, `max_size`: Some(52), added: 2527, mode: `MaxEncodedLen`)
+Storage: `DataDomain::OperatorObjects` (r:0 w:2)
+Proof: `DataDomain::OperatorObjects` (`max_values`: None, `max_size`: Some(28), added: 2503, mode: `MaxEncodedLen`)
+
+Median Slopes Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=     1747
+              µs
+
+Reads = 239
+Writes = 29
+Recorded proof Size = 40078
+
+Min Squares Analysis
+========
+-- Extrinsic Time --
+
+Model:
+Time ~=     1747
+              µs
+
+Reads = 239
+Writes = 29
+Recorded proof Size = 40078
+
