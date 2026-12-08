@@ -389,6 +389,16 @@ where
                 return None;
             }
             let number: u64 = (*parent_header.number()).saturated_into();
+            // Stand-in for a proposer that leaves out marks of data it does not have: the
+            // transaction pool would put the same mark in every block on this parent, each of them
+            // pending as well
+            if das.has_pending_child(parent_hash) {
+                debug!(
+                    ?parent_hash,
+                    "AIP-7: not authoring next to a pending block on the same parent"
+                );
+                return None;
+            }
             if das.is_held_for(number + 1) {
                 debug!(%number, "AIP-7: not authoring while archiving is held");
                 return None;

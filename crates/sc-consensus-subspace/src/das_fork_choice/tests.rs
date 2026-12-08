@@ -558,3 +558,27 @@ fn parameters_for_a_deep_chain_are_the_defaults() {
         (defaults.t_retry, defaults.margin_blocks, defaults.hold)
     );
 }
+
+#[test]
+fn pending_child_until_accepted_or_forgotten() {
+    let mut tree = Tree::new();
+    let common = tree.extend(0, 10);
+    let a = tree.extend(last(&common), 1)[0];
+    let b = tree.extend(last(&common), 1)[0];
+    let mut available = Available::default();
+    let mut rules = DasForkChoice::new(DasForkChoiceParams::default());
+    assert!(!rules.has_pending_child(&last(&common)));
+
+    assert!(!rules.note_contested(a, last(&common), 11, vec![7], &available));
+    assert!(!rules.note_contested(b, last(&common), 11, vec![7], &available));
+    assert!(rules.has_pending_child(&last(&common)));
+    assert!(!rules.has_pending_child(&a));
+
+    // A block whose import failed is forgotten; the other one is still pending until accepted
+    rules.forget(&b);
+    assert!(!rules.is_unaccepted(&b));
+    assert!(rules.has_pending_child(&last(&common)));
+    available.0.insert(7);
+    assert_eq!(rules.refresh(&available), vec![a]);
+    assert!(!rules.has_pending_child(&last(&common)));
+}

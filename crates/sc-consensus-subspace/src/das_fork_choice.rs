@@ -236,6 +236,19 @@ impl<H: Copy + Eq + Hash + Debug> DasForkChoice<H> {
         self.invalid.insert(hash);
     }
 
+    /// Whether a contested block on `parent` is not accepted.
+    pub fn has_pending_child(&self, parent: &H) -> bool {
+        self.contested
+            .values()
+            .any(|c| !c.accepted && c.parent == *parent)
+    }
+
+    /// Forgets a block that was noted but not imported.
+    pub fn forget(&mut self, hash: &H) {
+        self.contested.remove(hash);
+        self.invalid.remove(hash);
+    }
+
     /// Data segments of blocks that are contested and not accepted, for the sampler.
     pub fn wanted_segments(&self) -> impl Iterator<Item = u64> + '_ {
         self.contested

@@ -881,11 +881,16 @@ where
 
         let start = Instant::now();
 
-        let result = self
-            .inner
-            .import_block(block)
-            .await
-            .map_err(Error::InnerBlockImportError)?;
+        let parent_hash = *block.header.parent_hash();
+        let result = self.inner.import_block(block).await;
+        if let Some(das) = self.subspace_link.das_fork_choice() {
+            match &result {
+                Ok(ImportResult::Imported(_)) => das.note_imported(block_hash, parent_hash),
+                Ok(ImportResult::AlreadyInChain) => {}
+                Ok(_) | Err(_) => das.forget(block_hash),
+            }
+        }
+        let result = result.map_err(Error::InnerBlockImportError)?;
 
         let actual_execution_time_ms = start.elapsed().as_millis();
 

@@ -133,11 +133,6 @@ impl<Block: BlockT> DasForkChoiceLink<Block> {
     where
         Client: HeaderBackend<Block> + AuxStore,
     {
-        {
-            let mut leaves = self.leaves.lock();
-            leaves.remove(&parent);
-            leaves.insert(hash);
-        }
         let tree = ClientTree::<Block, _>::new(client);
         let mut rules = self.rules.lock();
         if let Some(segments) = contested_segments {
@@ -149,6 +144,25 @@ impl<Block: BlockT> DasForkChoiceLink<Block> {
             );
         }
         !rules.is_unaccepted(&hash) && rules.is_acceptable(&tree, parent)
+    }
+
+    /// Records a block noted with [`Self::note_block`] as imported: it is now a leaf.
+    ///
+    /// Leaves are taken only once the block is in the client, whose headers the rules read.
+    pub fn note_imported(&self, hash: Block::Hash, parent: Block::Hash) {
+        let mut leaves = self.leaves.lock();
+        leaves.remove(&parent);
+        leaves.insert(hash);
+    }
+
+    /// Whether a contested block on `parent` is not accepted.
+    pub fn has_pending_child(&self, parent: Block::Hash) -> bool {
+        self.rules.lock().has_pending_child(&parent)
+    }
+
+    /// Forgets a block noted with [`Self::note_block`] whose import failed.
+    pub fn forget(&self, hash: Block::Hash) {
+        self.rules.lock().forget(&hash);
     }
 
     /// Whether the block counts in fork choice and may be built on.
