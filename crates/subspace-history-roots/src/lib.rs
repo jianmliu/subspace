@@ -15,13 +15,11 @@ use rayon::prelude::*;
 use std::fs;
 use std::path::Path;
 use subspace_archiving::hash_commitments::{record_root, root, segment_tree};
-use subspace_core_primitives::hashes::{Blake3Hash, blake3_hash_list};
+use subspace_core_primitives::hashes::Blake3Hash;
 use subspace_core_primitives::pieces::Piece;
 use subspace_core_primitives::segments::{ArchivedHistorySegment, SegmentCommitment, SegmentIndex};
 use subspace_erasure_coding::ErasureCoding;
 use subspace_kzg::Kzg;
-
-const LEGACY: &[u8] = b"pq-dual/legacy";
 
 /// Roots of one segment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,12 +101,7 @@ pub fn segment_root_of(record_roots: &[Blake3Hash]) -> Blake3Hash {
 /// The digest the recomputing parties compare (AIP-8, Section 3):
 /// `BLAKE3("pq-dual/legacy" ‖ S_c ‖ root_0 ‖ … ‖ root_{S_c − 1})`, `S_c` as 8 bytes little-endian.
 pub fn legacy_digest(segment_roots: &[Blake3Hash]) -> Blake3Hash {
-    let count = (segment_roots.len() as u64).to_le_bytes();
-    let mut parts: Vec<&[u8]> = Vec::with_capacity(segment_roots.len() + 2);
-    parts.push(LEGACY);
-    parts.push(&count);
-    parts.extend(segment_roots.iter().map(AsRef::<[u8]>::as_ref));
-    blake3_hash_list(&parts)
+    subspace_core_primitives::segments::legacy_segment_roots_digest(segment_roots)
 }
 
 /// Output directory of a recomputation:

@@ -16101,6 +16101,8 @@ dependencies = [
  "futures",
  "hex",
  "jsonrpsee",
+ "pallet-subspace",
+ "pallet-sudo",
  "rand 0.10.4",
  "rayon",
  "serde_json",

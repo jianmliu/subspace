@@ -58,6 +58,10 @@ enum Command {
         /// S_c: recompute segments below this index (default: every archived segment)
         #[arg(long)]
         up_to: Option<u64>,
+        /// Start at this segment instead of 0 (to check segments after the cutover against
+        /// their V1 headers); no digest is written then
+        #[arg(long, default_value_t = 0)]
+        from: u64,
         /// Output directory
         #[arg(long)]
         out: PathBuf,
@@ -77,6 +81,33 @@ enum Command {
         /// first and plots for the rest
         #[arg(long, value_enum, default_value_t = Source::Both)]
         source: Source,
+    },
+    /// Development chains only: enable hash roots from segment `--from` (sudo; a runtime upgrade
+    /// on a live chain)
+    Activate {
+        #[arg(long, default_value = "ws://127.0.0.1:9944")]
+        node_rpc_url: String,
+        /// First segment index to get a V1 header
+        #[arg(long)]
+        from: u64,
+    },
+    /// Development chains only: record the legacy roots of a recomputation (sudo; a runtime
+    /// upgrade with a migration on a live chain)
+    RecordLegacy {
+        #[arg(long, default_value = "ws://127.0.0.1:9944")]
+        node_rpc_url: String,
+        /// Output directory of `recompute` covering segments 0 … S_c − 1
+        #[arg(long)]
+        dir: PathBuf,
+    },
+    /// Show the chain's AIP-8 state and every segment's header version and recorded root;
+    /// with `--compare`, check the recorded roots against a recomputation
+    ChainRoots {
+        #[arg(long, default_value = "ws://127.0.0.1:9944")]
+        node_rpc_url: String,
+        /// Output directories of `recompute` to compare with (any segment range)
+        #[arg(long)]
+        compare: Vec<PathBuf>,
     },
     /// Re-check an output directory offline
     Check {
@@ -111,6 +142,7 @@ async fn main() -> anyhow::Result<()> {
         Command::Recompute {
             node_rpc_url,
             up_to,
+            from,
             out,
             bootstrap_nodes,
             allow_private_ips,
@@ -120,6 +152,7 @@ async fn main() -> anyhow::Result<()> {
         } => {
             recompute(
                 &node_rpc_url,
+                from,
                 up_to,
                 out,
                 bootstrap_nodes,
@@ -130,6 +163,12 @@ async fn main() -> anyhow::Result<()> {
             )
             .await
         }
+        Command::Activate { node_rpc_url, from } => activate(&node_rpc_url, from).await,
+        Command::RecordLegacy { node_rpc_url, dir } => record_legacy(&node_rpc_url, &dir).await,
+        Command::ChainRoots {
+            node_rpc_url,
+            compare,
+        } => chain_roots(&node_rpc_url, &compare).await,
         Command::Check { dir } => {
             let (count, digest) = check_output(&dir)?;
             println!("S_c {count}\ndigest {}", hex::encode(digest));
@@ -196,6 +235,7 @@ struct Sources {
 #[allow(clippy::too_many_arguments)]
 async fn recompute(
     node_rpc_url: &str,
+    from: u64,
     up_to: Option<u64>,
     out: PathBuf,
     mut bootstrap_nodes: Vec<Multiaddr>,
@@ -218,7 +258,12 @@ async fn recompute(
     if s_c > archived {
         bail!("--up-to {s_c} but only {archived} segments are archived");
     }
-    let commitments = segment_commitments(&client, s_c).await?;
+    if from >= s_c {
+        bail!("--from {from} is not below S_c {s_c}");
+    }
+    let commitments = segment_commitments(&client, s_c)
+        .await?
+        .split_off(from as usize);
     info!(s_c, archived, "segment commitments read from the node");
 
     // DSN client, as the gateway configures it.
@@ -276,7 +321,7 @@ async fn recompute(
     let mut roots: Vec<Blake3Hash> = Vec::with_capacity(s_c as usize);
     let (mut fetch_time, mut check_time) = (Duration::ZERO, Duration::ZERO);
 
-    for (index, commitment) in (0..s_c).map(SegmentIndex::from).zip(commitments) {
+    for (index, commitment) in (from..s_c).map(SegmentIndex::from).zip(commitments) {
         let t = Instant::now();
         let pieces = fetch_segment(&provider, index, attempts, source, &mut sources).await?;
         fetch_time += t.elapsed();
@@ -295,10 +340,16 @@ async fn recompute(
         );
         roots.push(segment.segment_root);
     }
-    let digest = output.write_digest(&roots)?;
+    // The digest covers segments 0 … S_c − 1 only
+    let digest = if from == 0 {
+        Some(hex::encode(output.write_digest(&roots)?))
+    } else {
+        None
+    };
     let summary = serde_json::json!({
+        "from": from,
         "s_c": s_c,
-        "digest": hex::encode(digest),
+        "digest": digest,
         "genesis_hash": hex::encode(app_info.genesis_hash),
         "segments_archived_at_start": archived,
         "pieces_from_cache": sources.cache,
@@ -314,7 +365,7 @@ async fn recompute(
         out.join("summary.json"),
         serde_json::to_string_pretty(&summary)?,
     )?;
-    println!("S_c {s_c}\ndigest {}", hex::encode(digest));
+    println!("segments {from}..{s_c}, digest {digest:?}");
     println!("{summary}");
     Ok(())
 }
@@ -421,4 +472,139 @@ async fn fill(url: &str, mib: usize, remark_kib: usize, batch: usize) -> anyhow:
 
 fn frame_system_remark(remark: Vec<u8>) -> frame_system::Call<subspace_runtime::Runtime> {
     frame_system::Call::remark { remark }
+}
+
+async fn sudo_call(url: &str, call: subspace_runtime::RuntimeCall) -> anyhow::Result<()> {
+    let node = subspace_poc2_tools::chain::Node::connect(url).await?;
+    let alice = sp_keyring::Sr25519Keyring::Alice.pair();
+    let included = node
+        .submit(&alice, subspace_poc2_tools::chain::sudo(call))
+        .await?;
+    for event in &included.events {
+        if let subspace_runtime::RuntimeEvent::Sudo(pallet_sudo::Event::Sudid { sudo_result }) =
+            event
+            && let Err(error) = sudo_result
+        {
+            bail!(
+                "sudo call failed in block {}: {}",
+                included.block_number,
+                subspace_poc2_tools::chain::describe_dispatch_error(error)
+            );
+        }
+    }
+    info!(block = included.block_number, events = ?included.events, "included");
+    Ok(())
+}
+
+async fn activate(url: &str, from: u64) -> anyhow::Result<()> {
+    sudo_call(
+        url,
+        subspace_runtime::RuntimeCall::Subspace(
+            pallet_subspace::Call::<subspace_runtime::Runtime>::set_segment_roots_from {
+                from: SegmentIndex::from(from),
+            },
+        ),
+    )
+    .await
+}
+
+fn read_roots(dir: &std::path::Path) -> anyhow::Result<Vec<(u64, Blake3Hash)>> {
+    let csv = std::fs::read_to_string(dir.join("segment_roots.csv"))
+        .with_context(|| format!("{}/segment_roots.csv", dir.display()))?;
+    csv.lines()
+        .skip(1)
+        .map(|line| {
+            let mut fields = line.split(',');
+            let index: u64 = fields.next().context("index")?.parse()?;
+            let bytes = hex::decode(fields.next().context("root")?)?;
+            let root = Blake3Hash::try_from(bytes.as_slice())
+                .map_err(|_| anyhow!("root of segment {index} is not 32 bytes"))?;
+            Ok((index, root))
+        })
+        .collect()
+}
+
+async fn record_legacy(url: &str, dir: &std::path::Path) -> anyhow::Result<()> {
+    let (count, digest) = check_output(dir)?;
+    let roots: Vec<Blake3Hash> = read_roots(dir)?.into_iter().map(|(_, r)| r).collect();
+    info!(count, digest = %hex::encode(digest), "recording legacy roots");
+    sudo_call(
+        url,
+        subspace_runtime::RuntimeCall::Subspace(
+            pallet_subspace::Call::<subspace_runtime::Runtime>::set_legacy_segment_roots {
+                roots,
+                digest,
+            },
+        ),
+    )
+    .await
+}
+
+async fn chain_roots(url: &str, compare: &[PathBuf]) -> anyhow::Result<()> {
+    use subspace_poc2_tools::chain::{twox64_map_key, value_key};
+    let node = subspace_poc2_tools::chain::Node::connect(url).await?;
+    let client = rpc(url).await?;
+    let from: Option<SegmentIndex> = node
+        .storage(&value_key("Subspace", "SegmentRootsFrom"), None)
+        .await?;
+    let cutover: Option<SegmentIndex> = node
+        .storage(&value_key("Subspace", "SegmentRootsCutover"), None)
+        .await?;
+    let digest: Option<Blake3Hash> = node
+        .storage(&value_key("Subspace", "LegacySegmentRootsDigest"), None)
+        .await?;
+    println!(
+        "SegmentRootsFrom {from:?}\nSegmentRootsCutover {cutover:?}\nLegacySegmentRootsDigest {}",
+        digest.map(hex::encode).unwrap_or_else(|| "none".into())
+    );
+    let mut recomputed: HashMap<u64, Blake3Hash> = HashMap::new();
+    for dir in compare {
+        recomputed.extend(read_roots(dir)?);
+    }
+    let Some(last) = last_segment_index(&client).await? else {
+        bail!("no segment archived yet");
+    };
+    let count = u64::from(last) + 1;
+    let indexes: Vec<SegmentIndex> = (0..count).map(SegmentIndex::from).collect();
+    let headers: Vec<Option<SegmentHeader>> = client
+        .request("subspace_segmentHeaders", rpc_params![indexes])
+        .await
+        .context("subspace_segmentHeaders")?;
+    println!("segment,header,header_root,recorded_root,recomputed_root,agree");
+    let mut disagreements = 0;
+    for (index, header) in (0..count).zip(headers) {
+        let header = header.ok_or_else(|| anyhow!("no header for segment {index}"))?;
+        let recorded: Option<Blake3Hash> = node
+            .storage(
+                &twox64_map_key("Subspace", "SegmentRoot", &SegmentIndex::from(index)),
+                None,
+            )
+            .await?;
+        let recomputed_root = recomputed.get(&index).copied();
+        // Every root that is present must be the same one
+        let present: Vec<Blake3Hash> = [header.segment_root(), recorded, recomputed_root]
+            .into_iter()
+            .flatten()
+            .collect();
+        let agree = present.windows(2).all(|w| w[0] == w[1]);
+        if !agree {
+            disagreements += 1;
+        }
+        let show = |r: Option<Blake3Hash>| r.map(|r| hex::encode(&r[..8])).unwrap_or_default();
+        println!(
+            "{index},{},{},{},{},{agree}",
+            if header.segment_root().is_some() {
+                "V1"
+            } else {
+                "V0"
+            },
+            show(header.segment_root()),
+            show(recorded),
+            show(recomputed_root),
+        );
+    }
+    if disagreements > 0 {
+        bail!("{disagreements} segments disagree");
+    }
+    Ok(())
 }
