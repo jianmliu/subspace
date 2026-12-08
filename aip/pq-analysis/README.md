@@ -38,7 +38,7 @@ Two things follow. First, consensus does not rest on signatures for its past: fi
   - Piece (or a farmer's record metadata): the record root and its 8-level path to the segment root (288 bytes). A farmer can recompute the record root from the record it holds, so strictly only the 256-byte path must be kept; it can also be rebuilt from the segment's 256 record roots (8 KiB per segment).
 - **Post-quantum storage proof.** The audited chunk, its 16-level path to the record root, the record root, and its 8-level path to the segment root: 832 bytes. Verification is 26 BLAKE3 calls.
 
-A Merkle root does not prove that the chunks form a valid erasure code; it does not need to here, because the archiver that computes it is deterministic and every node runs it. (For writer-computed data segments it does matter; see section 4.)
+A Merkle root does not prove that the chunks form a valid erasure code; it does not need to here, because the archiver that computes it is deterministic and every node runs it. (For writer-computed data segments it does matter; see section 5.)
 
 ### Measurements
 
@@ -74,28 +74,66 @@ Segments archived before the change have no hash root. Their roots can be comput
 | Step | What | Cost (estimates, per slot of 1 block + about 9 votes) |
 |---|---|---|
 | PoAS switch | Solutions carry the Merkle proof instead of the KZG openings; plotting and auditing unchanged | +6.6 KB per slot (measured sizes) |
-| Signatures | Blocks and votes signed with a hash-based scheme (SLH-DSA-128s: 7,856-byte signatures; XMSS: about 2.5 KB, stateful, which suits farmers who sign few messages) or a lattice scheme (ML-DSA-44: 2,420 bytes). Account keys migrate by a signed key-rotation while sr25519 is still sound | SLH-DSA about 79 KB, ML-DSA or XMSS about 24 KB per slot: about 1.1 GB or 0.35 GB a day |
+| Signatures | Specified in [AIP-9](../aip-9-pq-backup-keys-draft.md): accounts and farmers register a backup key's hash now; after a break they sign with it. Candidate schemes:<br>• SHRINCS, hash-based (SHA-256 only): up to 5,777-byte signatures stateless, 548 bytes stateful, 48-byte keys (sizes from the Bitcoin design, section 4);<br>• SLH-DSA-SHA2-128s: 7,856 bytes;<br>• XMSS: about 2.5 KB, stateful;<br>• ML-DSA-44 (lattice): 2,420 bytes | SHRINCS stateful about 5.5 KB per slot (about 79 MB a day), stateless up to about 58 KB (about 0.8 GB); SLH-DSA about 79 KB (about 1.1 GB); ML-DSA or XMSS about 24 KB (about 0.35 GB) |
+| Tripwires | A bounty on a key or commitment nobody holds, whose claim proves a break: KZG in AIP-8 (Section 4), sr25519 in AIP-9 (Section 2). Not a defense; a verifiable trigger fixed in advance | one verification per claim |
 | Equivocation | Until signatures move, punishment for equivocation should not rest on two sr25519 signatures alone once forgery is plausible | – |
 | Data availability (AIP-6, AIP-7) | Replace KZG cell proofs with a hash-based scheme: FRI-based sampling (FRIDA, Hall-Andersen, Simkin and Wagner, 2024) or ZODA (Evans and Angeris, 2025). Larger samples; AIP-7's bandwidth figures must be redone | not estimated |
 | AIP-2 beacon | A post-quantum beacon, or rely on Bitcoin anchoring and AIP-2's timestamps, which already bound a beacon whose signers are compromised | – |
 | AIP-4, AIP-5 | No post-quantum witness encryption of comparable cost is known. Keep the existing rule: WE ciphertexts must not protect data that has to stay secret for long | – |
 
-## 4. Data segments (AIP-3, AIP-6)
+## 4. Reference: the Bitcoin cryptography-upgrade design
+
+[Delving Bitcoin, "Design for a Bitcoin cryptography upgrade"](https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338), posted 2026-12-07 by AntoineP for a group that includes Pieter Wuille. It was read on 2026-12-08: the post and replies 2–18. The cryptanalysis claim it mentions was not verified here.
+
+**The design.**
+- A new segwit output type commits to a Merkle tree of scripts with two leaf versions:
+  - a post-quantum leaf, signed with SHRINCS or a hybrid SHRINCS + P-521;
+  - an elliptic-curve leaf, signed with P-521, deliberately not secp256k1.
+- The expected use is zero or more elliptic-curve leaves and at least one SHRINCS leaf as an emergency backup.
+- A **Tripwire**, a P-521 point nobody holds, sets the expectation that elliptic-curve leaves will be disabled by a later soft fork. Wallets must therefore always include a SHRINCS path.
+- The post takes no stance on freezing coins with exposed keys.
+- Reasons given:
+  - SHRINCS rests only on SHA-256;
+  - parameters picked "on a compressed timeline" might later be found insecure, so ML-DSA is not chosen now;
+  - leaf-level disabling is easier to reason about than opcode-level disabling.
+
+**The main objections in the replies.**
+- Leaving out secp256k1 removes an assumption the network already relies on; security should be strictly additive.
+- The Tripwire and the hybrid are over-engineered.
+- A consensus change should require a proof of the break.
+- SHRINCS has had little independent cryptanalysis, and its parameters are outside FIPS 205.
+- Resting everything on SHA-256 widens the blast radius of a SHA-256 break.
+
+**What we take from it.**
+1. **Tripwires** for KZG (AIP-8, Section 4) and sr25519 (AIP-9, Section 2). Binding the claim to the claimant's account keeps it from being copied out of the transaction pool. A trip is itself the proof of a break that one reply asked for.
+2. **Deploy the safe path now, and state now how the unsafe one ends.** AIP-8 states that KZG-based PoAS ends after a trip or by governance. AIP-9 states that sr25519 ends for accounts with a backup.
+3. **The scheme is named, not fixed:** AIP-9's `scheme_id`, with SHRINCS first and SLH-DSA as the standardized fallback.
+4. **Hash diversity** is an open question (AIP-8, open question 5).
+
+**Where Autonomys differs.**
+- Every Autonomys public key is already exposed: addresses are public keys, and farmers' keys are in every solution. So backups must be registered ahead of need and protected by a change delay (AIP-9). Bitcoin's new output type protects only coins moved into it.
+- Autonomys can rescue farmers without replotting, because plots depend on the public key's hash, not on the secret key.
+- Hybrid signatures are not required. Before a break the backup key is not used at all, so a faulty post-quantum signer never protects funds alone.
+- History needs its own fix (AIP-8). Bitcoin's history is protected by proof of work and hashes alone.
+
+## 5. Data segments (AIP-3, AIP-6)
 
 Data-segment commitments are computed by the writer, not by every node's archiver, and nodes check them through the commitment manifest (AIP-6, Section 5.1a). A dual root for a data segment would come with the writer's manifest: the 256 record roots (8 KiB) next to the 6 KiB manifest. Custodians (AIP-7) and farmers hold whole rows, so each can check its rows' roots, and a wrong root is shown by one row and its KZG opening, a fraud proof of the kind AIP-6 already has. Not built.
 
-## 5. Open questions
+## 6. Open questions
 
 1. The proof-of-space tables under quantum search: is recomputing a k = 20 table on demand cheaper than storing it?
 2. ~~Where pieces carry the 288 bytes.~~ Decided in AIP-8: not in pieces; archiving nodes keep and serve each segment's 256 record roots (8 KiB), and farmers derive their paths from them.
 3. The checkpoint for existing history: AIP-8 proposes at least 3 independent parties; who they are is open.
-4. When to switch PoAS and signatures: this analysis does not estimate when a quantum computer able to break 256-bit elliptic curves will exist.
+4. When to switch PoAS and signatures: this analysis does not estimate when a quantum computer able to break 256-bit elliptic curves will exist. The tripwires of AIP-8 and AIP-9 and governance are the triggers instead.
+5. SHRINCS: independent cryptanalysis, its relation to FIPS 205, and its cost in the runtime (not measured).
 
 ## 中文摘要
 
 - 量子计算机的 Shor 算法能解任何有限交换群上的离散对数，所以 Autonomys 和这套 AIP 用到的椭圆曲线密码都会被破解：农民和账户的 sr25519 密钥、PoAS 校验的 BLS12-381 KZG 承诺、AIP-2 的 drand、AIP-4/5 的见证加密、AIP-7 的样本证明。BN254 也一样，而且经典安全本来就只有约 100 位。哈希和 AES 不受影响（Grover 至多减半安全位数），所以时间证明、区块和段头的哈希链、PoS 表都能继续用。
 - 最该现在就做、以后做不了的一件事：**给历史同时加一层哈希承诺**。KZG 的陷门一旦能算出来，任何人都能把过去的段承诺打开成任意内容，PoAS 就不再证明农民存了历史；现在加上 BLAKE3 Merkle 根，以后 PoAS 可以直接改用 Merkle 证明，不用重新归档或重新绘图。
-- 格式：每条记录对其 `2^16` 个纠删码 chunk（按 s-bucket 顺序）建 16 层 Merkle 树得到记录根；每段对 256 个记录根建 8 层树得到段根，写进段头（32 字节）；每个 piece 带记录根和 8 层路径（288 字节）。抗量子的存储证明为 832 字节：chunk、16 层路径、记录根、8 层路径。
+- 格式：每条记录对其 `2^16` 个纠删码 chunk（按 s-bucket 顺序）建 16 层 Merkle 树得到记录根；每段对 256 个记录根建 8 层树得到段根，写进段头（32 字节）；记录根列表（每段 8 KiB）由归档节点保存，不放进 piece（AIP-8）。抗量子的存储证明为 832 字节：chunk、16 层路径、记录根、8 层路径。
 - 实测（4 线程）：每段归档多 2.6 秒（+16%，单线程 +21%）；piece 增大 0.027%；解里的存储证明从 176 字节变成 832 字节，但校验从 1.7 ms 降到 3.3 µs；农民出块时生成证明从约 0.8 秒降到约 0.5 秒。
-- 已有历史须趁 KZG 仍安全时补上哈希根（已选定由归档节点独立重算、写进运行时升级，见 AIP-8；主网约 1,500 段，重算约 35 核时）：由归档节点独立重算后写进运行时升级（每 TiB 历史约 23 核时的哈希计算，加约 175 核时逐个校验 piece 的 KZG，合计约 200 核时），或者乐观提交加欺诈证明。
-- 之后的步骤（未实现）：PoAS 改用 Merkle 证明（每个 slot 多约 6.6 KB）；签名换成 SLH-DSA、XMSS 或 ML-DSA（每天多 0.35–1.1 GB）；AIP-6/7 的数据可用性换成基于哈希的方案（FRIDA、ZODA）；见证加密没有抗量子的替代，继续只用于不需要长期保密的数据。
+- 已有历史须趁 KZG 仍安全时补上哈希根：已选定由归档节点独立重算、写进运行时升级（AIP-8）。每 TiB 历史约 200 核时；主网约 1,500 段，约 35 核时。
+- 参考比特币的密码升级设计（Delving Bitcoin，2026-12-07）：借鉴了绊线（KZG 见 AIP-8，sr25519 见 AIP-9）、"现在部署安全路径并事先写明旧路径如何结束"、签名方案不定死（首选只依赖 SHA-256 的 SHRINCS）。不同之处：我们的公钥都已暴露，所以要事先登记备份密钥并延迟生效；农民换签名密钥不需要重绘；混合签名不是必需的。
+- 之后的步骤（未实现）：PoAS 改用 Merkle 证明（每个 slot 多约 6.6 KB）；签名按 AIP-9 改用备份密钥（SHRINCS 有状态约每天 79 MB，无状态约 0.8 GB；SLH-DSA 约 1.1 GB）；AIP-6/7 的数据可用性换成基于哈希的方案（FRIDA、ZODA）；见证加密没有抗量子的替代，继续只用于不需要长期保密的数据。

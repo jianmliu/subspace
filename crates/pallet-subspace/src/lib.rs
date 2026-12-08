@@ -1320,7 +1320,8 @@ pub mod pallet {
             digest: Blake3Hash,
         ) -> DispatchResult {
             ensure_root(origin)?;
-            let cutover = SegmentRootsCutover::<T>::get().ok_or(Error::<T>::NoSegmentRootsCutover)?;
+            let cutover =
+                SegmentRootsCutover::<T>::get().ok_or(Error::<T>::NoSegmentRootsCutover)?;
             ensure!(
                 !LegacySegmentRootsDigest::<T>::exists(),
                 Error::<T>::LegacySegmentRootsAlreadyRecorded
