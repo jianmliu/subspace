@@ -289,7 +289,7 @@ impl<Block: BlockT> DasForkChoiceLink<Block> {
 }
 
 /// Re-selects the best block while data arrives (re-admission) or blocks are found invalid:
-/// every [`RESELECTION_INTERVAL`], re-checks availability and moves the head to the best
+/// every second, re-checks availability and moves the head to the best
 /// acceptable block when it differs from the client's best.
 pub async fn run_reselection<Block, Backend, Client>(
     client: Arc<Client>,
