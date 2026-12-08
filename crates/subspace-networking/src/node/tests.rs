@@ -146,3 +146,64 @@ async fn closest_peers_with_addresses() {
     );
     drop(node_1);
 }
+
+/// A peer whose connection closed (idle) is dialled again at once, in both directions. A dial
+/// reuses the listening port, so the new connection has the same address 4-tuple as the previous
+/// one, which is still in `TIME_WAIT` on the side that closed first: macOS and Windows fail such
+/// a connect with `AddrInUse`, and the transport must dial again from a new port (Linux fails it
+/// with `AddrNotAvailable`, which `libp2p-tcp` already retries).
+#[tokio::test]
+async fn redial_after_idle_close() {
+    init_logger();
+
+    async fn start() -> (crate::Node, libp2p::Multiaddr) {
+        let config = Config {
+            listen_on: vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()],
+            allow_non_global_addresses_in_dht: true,
+            request_response_protocols: vec![GenericRequestHandler::<ExampleRequest>::create(
+                |_, _| async { Some(ExampleResponse) },
+            )],
+            ..Config::default()
+        };
+        let (node, mut node_runner) = construct(config).unwrap();
+        let (address_sender, address_receiver) = oneshot::channel();
+        let listener = node.on_new_listener(Arc::new({
+            let address_sender = Mutex::new(Some(address_sender));
+            move |address| {
+                if let Some(address_sender) = address_sender.lock().take() {
+                    address_sender.send(address.clone()).unwrap();
+                }
+            }
+        }));
+        tokio::spawn(async move {
+            node_runner.run().await;
+        });
+        let address = address_receiver.await.unwrap();
+        drop(listener);
+        (node, address)
+    }
+
+    let (node_1, address_1) = start().await;
+    let (node_2, address_2) = start().await;
+    for round in 0..4 {
+        let (from, to, address) = if round % 2 == 0 {
+            (&node_2, &node_1, &address_1)
+        } else {
+            (&node_1, &node_2, &address_2)
+        };
+        from.send_generic_request(to.id(), vec![address.clone()], ExampleRequest)
+            .await
+            .unwrap_or_else(|error| panic!("request {round}: {error}"));
+        // Wait for the idle connection to close (3 s idle timeout) at both ends.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !node_1.connected_peers().await.unwrap().is_empty()
+            || !node_2.connected_peers().await.unwrap().is_empty()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the idle connection did not close"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+}

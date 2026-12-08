@@ -14,7 +14,6 @@ use subspace_das::{DasSetup, DataIndex, RowIndex};
 use support::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "multi-node network run with 2 s request timeouts: fails under machine load (CI runners); run with `cargo test -p sc-das --release -- --ignored` on an idle machine"]
 async fn handover() {
     // Every sampled row of a segment, and every custody row a node pulls while sampling, shares
     // one deadline, `sample_window` after sampling starts; only `parallel_rows` rows are sampled
