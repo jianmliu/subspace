@@ -1,6 +1,6 @@
 # Proposal: revise AIP-6 and AIP-7 to hash-based commitments
 
-**Status:** proposal, 2026-12-08, **not yet applied to the AIPs**. It needs the author's confirmation, and decisions D1–D5 (section 1). **Basis:**
+**Status:** proposal, 2026-12-08. **Applied** the same day with the recommended decisions D1–D5 (D1 hash commitments in both stages, D2 `t = 2`, D3 a whole-record fraud proof, D4 `y_digest` on chain, D5 zeroed KZG fields) to AIP-6, AIP-7, AIP-3 §6, AIP-10 §2 and AIP-8's open question 3. AIP-4's revision is still separate. **Basis:**
 - [`README.md`](./README.md) (survey, ZODA and hybrid measurements, STARK research);
 - [`hybrid_security.md`](./hybrid_security.md) (security argument, not externally reviewed).
 

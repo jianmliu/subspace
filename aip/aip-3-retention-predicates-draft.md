@@ -104,9 +104,9 @@ Sources:
 ### 3. Writing
 
 - Blob-ingestion extrinsics carry:
-  - the blob's length and one segment commitment per data segment, computed by the writer over the 256 record commitments with `extend_commitments`, as the archiver does for history segments;
+  - the blob's length and, per data segment, its `segment_root` (AIP-8's BLAKE3 Merkle root over the segment's 256 record roots) and a 32-byte digest of two random combinations used to check its encoding (AIP-6, Section 2);
   - its predicate, `object` identifier and refund account.
-- Record commitments do not enter blocks. Each piece holds its own, verified against the segment commitment, as for history pieces. AIP-6 specifies how nodes check that a writer's segment commitment is a consistent erasure code.
+- Record roots do not enter blocks. Each piece is checked by recomputing its record root and its path to the segment root, as for history pieces after AIP-10; a data piece's KZG fields are zeroed. AIP-6 specifies how nodes check that a writer's segment root commits to a consistent erasure code.
 - A data segment starts as `Pending`. It becomes `Live` once data availability is confirmed. A `Pending` segment is not selectable for plotting.
 - The submission extrinsics, publication, and the availability mechanism (stage 1 Data Domain attestation, stage 2 sampling, `Plotted`, `Recoverable`, demotion) are specified in AIP-6.
 
@@ -163,11 +163,13 @@ At 100 times today's space the live set holds about 55 million segments, and up 
 - **Version- and commitment-bound `PosSeed`.** For history slots, `derive_evaluation_seed(sector_id, piece_offset)` is unchanged. For data slots, the proof-of-space seed binds the live-set version and record commitment:
 
   ```text
-  pos_seed_data = blake3("autonomys-data-slot-v1" ‖ sector_id ‖ piece_offset ‖ v ‖ record_commitment)
+  pos_seed_data = blake3("autonomys-data-slot-v2" ‖ sector_id ‖ piece_offset ‖ v ‖ record_root)
   ```
 
-  Because Subspace masks chunks by XOR (`chunk ⊕ H(pos_proof)`), leaving `pos_seed` independent of `v` and `record_commitment` would let a farmer plot pure PoSpace masks once onto disks, hold a single unencoded copy of the live data set on fast storage, XOR on the fly at audit time without ever replotting, collect replotting rewards without encoding, and fake `Plotted` replicas.
-- **Single-record locality.** Each data slot's `pos_seed_data` still depends only on that slot's `(S, o, v, record_commitment)`, so a farmer re-encodes just the records it refills (`WgpuDevice` on GPU already takes a per-record `PosSeed` without shader changes).
+  The record root (AIP-8) replaced the KZG record commitment in the revision of 2026-12-08 ([`pq-analysis/hash_da`](./pq-analysis/hash_da/aip-6-7-revision-proposal.md)); the `-v2` domain separates the two. The root is as specific to the record as the commitment was, so the argument below is unchanged.
+
+  Because Subspace masks chunks by XOR (`chunk ⊕ H(pos_proof)`), leaving `pos_seed` independent of `v` and `record_root` would let a farmer plot pure PoSpace masks once onto disks, hold a single unencoded copy of the live data set on fast storage, XOR on the fly at audit time without ever replotting, collect replotting rewards without encoding, and fake `Plotted` replicas.
+- **Single-record locality.** Each data slot's `pos_seed_data` still depends only on that slot's `(S, o, v, record_root)`, so a farmer re-encodes just the records it refills (`WgpuDevice` on GPU already takes a per-record `PosSeed` without shader changes).
 - **Crash-safe sector rewrite.** After re-encoding the refilled records, the farmer writes the updated s-bucket layout to a spare staging sector slot (copy-on-write, about 1 GiB sequential write) before atomically swapping metadata. The rewrite costs the same whatever the number of records refilled, so farmers should batch refills per sector.
 - **Measured in PoC-1** (`subspace-farmer-components::replacement`, 4 vCPU):
   - 0.31 s per refilled record, the same as plotting with one table generator (0.307 s; 0.264 s with several);
@@ -184,7 +186,7 @@ At 100 times today's space the live set holds about 55 million segments, and up 
   - checks that version `v` is active, i.e. its root is known and it is not newer than the current active version;
   - recomputes `(data_index, position)` from `(sector, offset, v)` using version `v`'s live list;
   - checks that `data_index` is `Live` (including its `Plotted` and `Recoverable` milestones) or `SoftExpired` at the block's height;
-  - verifies the proof of space against `pos_seed_data` (which uses `v` and `solution.record_commitment`, adding zero extra inputs to `verify_solution`);
+  - verifies the proof of space against `pos_seed_data` (which uses `v` and the record root carried in the solution's Merkle proof (AIP-10), adding zero extra inputs to `verify_solution`);
   - then verifies the record against that segment's commitment, as today.
 - History slots verify exactly as today.
 - **Where the checks run.**
@@ -244,7 +246,7 @@ A write into the data class pays two parts.
 
 - **Capacity.** Live data is bounded by `(1 − φ)` × network space / replication target. The storage fee rises as free capacity shrinks, as it does today.
 - **Expiration storm.** Avoided by the separate counters and disjoint `PieceIndex` namespaces (Specification 1 and 5).
-- **Mask reuse and lazy XOR.** Excluded by binding `(v, record_commitment)` into `pos_seed_data` (Specification 6): a farmer cannot precompute PoSpace masks once and XOR them at audit time against a single unencoded copy of the live data set.
+- **Mask reuse and lazy XOR.** Excluded by binding `(v, record_root)` into `pos_seed_data` (Specification 6): a farmer cannot precompute PoSpace masks once and XOR them at audit time against a single unencoded copy of the live data set.
 - **Space drops.** Bounded by the rate limit `x`, plus the grace period `G`. The firing of a predicate is chain state and can be reverted by a reorganization; hard expiry waits until it cannot be, while billing stops at soft expiry so rate-limiter queues never overcharge writers.
 - **Known expiry schedules.** `AtHeight` predicates are public, and an attacker knows when its own `OnRelease` objects will fire.
   - It can choose sector identities, without plotting, whose data slots avoid soon-expiring segments.
@@ -327,7 +329,7 @@ A write into the data class pays two parts.
 - **关键规则**：
   - 数据段不计入 `history_size`，否则一次大写入会让全部扇区同时过期。
   - 每个扇区前 `⌊φ · max_pieces_in_sector⌋`（建议 φ = 0.5）的槽位取自区块历史，其余是数据槽位，映射到当时版本的活数据集合。
-  - 数据槽位的 PoSpace 种子绑定 `(sector_id, piece_offset, v, record_commitment)`，防止攻击者在机械盘存一次性纯掩码、单块 SSD 存明文实时异或来逃避重绘并伪造 `Plotted`；GPU 端无需修改着色器即可支持。
+  - 数据槽位的 PoSpace 种子绑定 `(sector_id, piece_offset, v, record_root)`，防止攻击者在机械盘存一次性纯掩码、单块 SSD 存明文实时异或来逃避重绘并伪造 `Plotted`；GPU 端无需修改着色器即可支持。
   - 数据槽只要所指的段还计分（Live，包括 Plotted 和 Recoverable 阶段，以及 SoftExpired）就一直有效，**不强制刷新**；段硬过期、被降级或槽为空时才失效，由 farmer 自行决定是否重填。原来“落后 L 个版本就失效”的规则被 PoC-1 实测否定：它等于每个数据槽每 L+1 个版本重编码一次，成本约为全网近期实际绘图量的 230 倍。
   - 重填只重编码这些记录（实测每条 0.31 秒，与相同条件下的绘图相同：单个表生成器 0.307 秒），但每次都要重写整个扇区（约 1 GiB），应按扇区批量进行。写入和删除共用这一个操作。
   - 运行时永久保留每个 era 的活数据集合根（每年约 83 KB）；位图已裁剪的较旧版本的数据槽 solution 携带活集合证明（今天约 560 字节，100 倍时约 800 字节）。

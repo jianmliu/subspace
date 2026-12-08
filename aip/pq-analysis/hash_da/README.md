@@ -1,6 +1,6 @@
 # Hash-based data availability for data segments: survey and a ZODA measurement
 
-**Status:** research, 2026-12-08. **Question:** AIP-3/6 data segments and AIP-7 sampling are not deployed yet. Should they use hash-based commitments from the start instead of KZG, which a quantum computer breaks? **Code:** `crates/pq-das-bench` (`das-zoda-bench`). **Measurements:** [`zoda_measurements.md`](./zoda_measurements.md).
+**Status:** research, 2026-12-08; its conclusion is applied to AIP-6, AIP-7, AIP-3 §6 and AIP-10 §2. **Question:** AIP-3/6 data segments and AIP-7 sampling are not deployed yet. Should they use hash-based commitments from the start instead of KZG, which a quantum computer breaks? **Code:** `crates/pq-das-bench` (`das-zoda-bench`). **Measurements:** [`zoda_measurements.md`](./zoda_measurements.md).
 
 ## Summary
 
@@ -246,7 +246,7 @@ Desk research of 2026-12-08, done by a research agent and not reproduced here. T
    - work out how fraud proofs propagate within AIP-7's pending window;
    - reduce fraud-proof size;
    - bind `y` to the segment header.
-5. ~~Decide whether AIP-6/7 move to hashes.~~ Proposed in [`aip-6-7-revision-proposal.md`](./aip-6-7-revision-proposal.md), awaiting decisions D1–D5.
+5. ~~Decide whether AIP-6/7 move to hashes.~~ Proposed in [`aip-6-7-revision-proposal.md`](./aip-6-7-revision-proposal.md) and **applied** on 2026-12-08 with the recommended D1–D5.
 
 ## 中文摘要（补充：STARK）
 
