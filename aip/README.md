@@ -17,6 +17,7 @@ Start with the [series overview](./aip-series-overview.md): the main line (AIP-2
 | 7 | [Data availability sampling for data segments](./aip-7-data-availability-sampling-draft.md) | 6 | [`custody`](./aip-7-analysis/custody/) |
 | 8 | [Hash commitments to archived history, ahead of quantum attacks](./aip-8-pq-history-commitments-draft.md) | — | [`pq-analysis`](./pq-analysis/) |
 | 9 | [Post-quantum backup keys for accounts and farmers, registered ahead of need](./aip-9-pq-backup-keys-draft.md) | — (pairs with 8) | [`pq-analysis`](./pq-analysis/) |
+| 10 | [Merkle proofs of archival storage, switched ahead of quantum attacks](./aip-10-merkle-poas-draft.md) | 8 | [`pq-analysis`](./pq-analysis/) |
 
 Cross-cutting analysis: [post-quantum analysis, and dual (KZG and hash) commitments to history](./pq-analysis/README.md).
 

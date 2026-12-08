@@ -10741,6 +10741,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "pq-das-bench"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "kzg",
+ "rand 0.10.4",
+ "rayon",
+ "rust-kzg-blst",
+ "subspace-archiving",
+ "subspace-core-primitives",
+ "subspace-erasure-coding",
+ "subspace-kzg",
+]
+
+[[package]]
 name = "precompile-utils"
 version = "0.1.0"
 source = "git+https://github.com/autonomys/frontier?rev=599bdfa9da79fad8716e61ea14ab54f901981e50#599bdfa9da79fad8716e61ea14ab54f901981e50"
