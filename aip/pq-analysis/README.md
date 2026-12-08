@@ -1,6 +1,6 @@
 # Post-quantum analysis, and dual commitments to history as the first step
 
-**Status:** analysis and status of the post-quantum work, 2026-12-08. **Implementation is paused** after the steps listed in section 0; the rest is specified in [AIP-8](../aip-8-pq-history-commitments-draft.md) and [AIP-9](../aip-9-pq-backup-keys-draft.md).
+**Status:** analysis and status of the post-quantum work, 2026-12-08. **Implementation is paused** after the steps listed in section 0; the rest is specified in [AIP-8](../aip-8-pq-history-commitments-draft.md), [AIP-9](../aip-9-pq-backup-keys-draft.md) and [AIP-10](../aip-10-merkle-poas-draft.md).
 
 ## 0. Where things stand
 
@@ -13,7 +13,8 @@
 | KZG tripwire and the expected end of KZG-based PoAS | specified, **not built** | AIP-8, Section 4 |
 | Record-root lists kept and served by nodes | specified, **not built** | AIP-8, Section 2 |
 | Post-quantum backup keys, sr25519 tripwire, emergency mode | specified, **not built** | AIP-9 |
-| Merkle-based PoAS, post-quantum signatures in consensus, hash-based data availability | not specified (later AIPs) | section 3 |
+| Merkle-based PoAS, switched ahead of a threat | specified, **not built** (the proof itself is built) | [AIP-10](../aip-10-merkle-poas-draft.md) |
+| Post-quantum signatures in consensus beyond AIP-9, hash-based data availability | not specified (later AIPs) | section 3 |
 
 **Decisions still open:**
 - who recomputes the legacy roots, and how many parties;
@@ -177,7 +178,7 @@ Data-segment commitments are computed by the writer, not by every node's archive
 
 - **现状（2026-12-08，实现暂停）**：
   - **已实现并测试**：历史哈希承诺（记录根、段根、Merkle 证明）、段头 V1 和由运行时状态激活、pallet 的段根与旧段根写入，以及重算工具 `history-roots`。在开发链上测过中途激活、旧段根写入，从创世块重新归档也复现了每个段头。main 上 CI 全部通过。
-  - **已写成规则、未实现**：AIP-8 的两条补充规则、KZG 绊线、节点提供记录根列表、AIP-9 全部内容。
+  - **已写成规则、未实现**：AIP-8 的两条补充规则、KZG 绊线、节点提供记录根列表、AIP-9 全部内容、AIP-10（提前把 PoAS 换成 Merkle 证明）。
   - **尚未写成规则**：Merkle 版 PoAS、共识中的抗量子签名、基于哈希的数据可用性，留待以后的 AIP。
   - **待决定**：重算方、激活时机、绊线赏金和 `T_trip`、未登记备份账户的处理、段根用 BLAKE3 还是 SHA-256。
 - **历史**：2021 年 9 月到 2022 年 9 月，Subspace 的归档器用 Merkle 树承诺历史（`398aa2909` 引入，`9d5231c52` 换成 KZG，PR #829）：用 BLAKE2b-256 对每段 256 条记录建树，根作为 `records_root` 写进当时的段头（`RootBlock`）并存上链；每个 4 KiB 的 piece 带 8 层、256 字节的路径。AIP-8 的段树与它形状相同，只多了记录内的 chunk 树（记录现在是 1 MiB），哈希换成 BLAKE3。主网从创世起就用 KZG，所以全部主网段都要按 AIP-8 补根。

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Covers** | AIP-1 to AIP-9 (draft numbers), and the scheme `aigg:staking:we-slash-btc:v1` |
+| **Covers** | AIP-1 to AIP-10 (draft numbers), and the scheme `aigg:staking:we-slash-btc:v1` |
 | **Author** | Jianming Liu |
 | **Status** | Draft |
 | **Updated** | 2026-12-08 |
@@ -61,8 +61,9 @@ The general scheme behind AIP-5, `aigg:staking:we-slash-btc:v1`, also defines a 
 |---|---|---|---|
 | 8 | Hash commitments to archived history, ahead of quantum attacks | — | history committed today stays verifiable after elliptic curves break; KZG-based PoAS can later switch to Merkle proofs without re-archiving or re-plotting |
 | 9 | Post-quantum backup keys for accounts and farmers, registered ahead of need | — (pairs with 8) | gives every account and farmer a way to keep control after sr25519 breaks, which can only be set up while it is still sound |
+| 10 | Merkle proofs of archival storage, switched ahead of quantum attacks | 8 | PoAS for history no longer rests on elliptic curves; Merkle proofs are larger (832 bytes) but verify about 500 times faster; plots unchanged |
 
-Both are cheap now and impossible to do well after a break. The analysis, including what breaks and the reference to the Bitcoin cryptography-upgrade design, is in [`pq-analysis`](./pq-analysis/README.md).
+AIP-8 and AIP-9 are cheap now and impossible to do well after a break; AIP-10 builds on AIP-8 and removes elliptic curves from PoAS before anyone can break them. The analysis, including what breaks and the reference to the Bitcoin cryptography-upgrade design, is in [`pq-analysis`](./pq-analysis/README.md).
 
 ### 4.4 Outside the series
 
@@ -147,5 +148,5 @@ The research proposal (*AI3 WE storage chain*) starts from WE and asks what Auto
   - PoC-7（AIP-8/9 抗量子）：AIP-8 第 1–3 节已实现并在开发链上测试，其余已写成规则，实现暂停；
   - PoC-6（AIP-5 的比特币侧）：共识层已验证（libbitcoinconsensus，WE 用模拟），交易池规则还需在比特币节点上验证；
   - PoC-1 和 PoC-2 拿到数据后，AIP 再发到论坛讨论。
-- **抗量子（AIP-8、AIP-9）**：横跨整个系列。AIP-8 给归档历史加哈希承诺，AIP-9 让账户和农民事先登记抗量子备份密钥；两者现在做都很便宜，攻破之后就无法可信地补做。分析见 `pq-analysis`。
+- **抗量子（AIP-8、AIP-9、AIP-10）**：横跨整个系列。AIP-8 给归档历史加哈希承诺，AIP-9 让账户和农民事先登记抗量子备份密钥，AIP-10 不等威胁出现就把 PoAS 换成 Merkle 证明；两者现在做都很便宜，攻破之后就无法可信地补做。分析见 `pq-analysis`。
 - **与研究提案的关系**：研究提案从 WE 出发，问 Autonomys 需要什么；AIP 系列是它的落地结果，保留能独立成立的部分，把依赖 WE 的部分隔离在 AIP-5。研究提案的出发点不代表本系列押注 WE。
