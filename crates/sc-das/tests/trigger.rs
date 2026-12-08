@@ -56,6 +56,16 @@ async fn automatic_reconstruction() {
         assert_eq!(report.pushed, rows.len(), "{report:?}");
     }
     settle(&net).await;
+    // Rows short of custodians after the push are pulled by their custodians while they sample
+    // (shown if the test fails).
+    for (d, rows) in &pushed {
+        let short: Vec<(u8, usize)> = rows
+            .iter()
+            .map(|&r| (r, holders(&net, *d, r)))
+            .filter(|&(_, h)| h < 4)
+            .collect();
+        println!("{d:?}: rows with fewer than 4 holders after the push: {short:?}");
+    }
     // The writer leaves.
     net.writer.store.clear();
     net.writer.set_silent(true);
@@ -87,8 +97,12 @@ async fn automatic_reconstruction() {
         assert!(!first(unrecoverable), "127 rows: a node was convinced");
         assert!(
             first(honest),
-            "honest segment: false alarm at {}: {:?}",
+            "honest segment: false alarm at {}: custody rows missing now (holders) {:?}; {:?}",
             n.id(),
+            n.missing_custody_rows(honest)
+                .into_iter()
+                .map(|r| (r.0, holders(&net, honest, r.0)))
+                .collect::<Vec<_>>(),
             n.segment_status(honest)
         );
     }

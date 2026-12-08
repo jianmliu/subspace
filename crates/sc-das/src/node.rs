@@ -973,8 +973,8 @@ impl DasNode {
     /// once at each of its sources, and the rows it did not get wait for the next pass (back-off
     /// between passes, the custodians looked up again before the second). A row that no source
     /// serves (as a row the writer withheld) thus holds one of the `parallel` slots for one
-    /// pass, not until `deadline`. No pass starts after `deadline`, and lookups and fetches in
-    /// progress at `deadline` are cut off.
+    /// pass, not until `deadline`. No pass, lookup or fetch starts after `deadline`, and lookups
+    /// in progress are cut off at it; a fetch in progress finishes (it has its own timeout).
     pub async fn pull_rows(
         self: &Arc<Self>,
         data_index: DataIndex,
@@ -1059,18 +1059,25 @@ impl DasNode {
             )
             .await;
         }
-        let outcome = tokio::time::timeout(
-            deadline.saturating_duration_since(Instant::now()),
-            self.pull_row_from_sources(key, round, start),
-        )
-        .await
-        .unwrap_or(PullOutcome::Failed);
+        let outcome = self
+            .pull_row_from_sources(key, round, deadline, start)
+            .await;
         self.in_flight.lock().remove(&key);
         outcome
     }
 
-    async fn pull_row_from_sources(&self, key: RowKey, round: u32, start: Instant) -> PullOutcome {
+    /// Lookups end at `deadline`, and no fetch starts after it; a fetch in progress is not cut
+    /// off (it has its own timeout): under CPU load most of a fetch is the row check, and cutting
+    /// it off would throw that work away (a pass could then end with no row at all).
+    async fn pull_row_from_sources(
+        &self,
+        key: RowKey,
+        round: u32,
+        deadline: Instant,
+        start: Instant,
+    ) -> PullOutcome {
         let me = self.id();
+        let left = || deadline.saturating_duration_since(Instant::now());
         if round == 1 {
             // Look the custodians up again once (lookups can miss custodians).
             self.custody.forget(&self.custody.key(key.0, key.1));
@@ -1078,16 +1085,19 @@ impl DasNode {
                 self.custody.forget(&previous);
             }
         }
-        let previous: Vec<PeerId> = self
-            .custody
-            .previous_custodians(key.0, key.1)
-            .await
-            .map(|p| p.iter().copied().filter(|&p| p != me).collect())
-            .unwrap_or_default();
-        let current = self
-            .custody
-            .custodians(self.custody.key(key.0, key.1))
-            .await;
+        let previous: Vec<PeerId> =
+            tokio::time::timeout(left(), self.custody.previous_custodians(key.0, key.1))
+                .await
+                .ok()
+                .flatten()
+                .map(|p| p.iter().copied().filter(|&p| p != me).collect())
+                .unwrap_or_default();
+        let current = tokio::time::timeout(
+            left(),
+            self.custody.custodians(self.custody.key(key.0, key.1)),
+        )
+        .await
+        .unwrap_or_default();
         let mut candidates: Vec<(PeerId, bool)> = previous.iter().map(|&p| (p, true)).collect();
         for &p in current.iter().chain(self.reconstructors_for(key.0).iter()) {
             if p != me && !candidates.iter().any(|(c, _)| *c == p) {
@@ -1095,6 +1105,9 @@ impl DasNode {
             }
         }
         for (peer, from_previous) in candidates {
+            if Instant::now() >= deadline {
+                break;
+            }
             if self.fetch_row(peer, key).await == FetchOutcome::Stored {
                 self.metrics.custody_pulled.fetch_add(1, Ordering::Relaxed);
                 if from_previous {

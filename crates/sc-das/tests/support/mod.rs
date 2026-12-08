@@ -135,7 +135,12 @@ pub async fn start_with(config: DasConfig) -> Net {
 pub async fn assign(net: &Net, params: EraParams) {
     net.feed.set_era(params);
     net.writer.custody.set_params(params);
-    net.reconstructor.custody.assign(params).await;
+    // The reconstructor is a Kademlia client: no lookup finds it, so nobody pushes rows to it by
+    // placement. Assigning it custody from its own routing table (which counts itself) made it
+    // "custody" rows it then had to pull within `T_s` before finding a segment available: about
+    // 40 rows, too many for a debug build on a CI runner (a false alarm in `trigger.rs`). As in
+    // the step 4 and 5 harnesses, it only takes the era's parameters.
+    net.reconstructor.custody.set_params(params);
     join_all(net.nodes.iter().map(|n| n.custody.assign(params))).await;
 }
 
