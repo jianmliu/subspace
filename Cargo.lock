@@ -10748,6 +10748,8 @@ dependencies = [
  "kzg",
  "rand 0.10.4",
  "rayon",
+ "rust-kzg-blst",
+ "subspace-archiving",
  "subspace-core-primitives",
  "subspace-erasure-coding",
  "subspace-kzg",

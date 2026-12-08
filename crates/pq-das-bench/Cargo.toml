@@ -11,11 +11,17 @@ publish = false
 name = "das-zoda-bench"
 path = "src/main.rs"
 
+[[bin]]
+name = "das-hybrid-bench"
+path = "src/bin/das_hybrid_bench.rs"
+
 [dependencies]
 blake3.workspace = true
 kzg.workspace = true
 rand = { workspace = true, features = ["thread_rng"] }
 rayon.workspace = true
+rust-kzg-blst.workspace = true
+subspace-archiving = { workspace = true, features = ["std", "parallel"] }
 subspace-core-primitives = { workspace = true, features = ["std"] }
 subspace-erasure-coding = { workspace = true, features = ["std"] }
 subspace-kzg = { workspace = true, features = ["std", "parallel"] }
