@@ -364,14 +364,26 @@ impl CustodyManager {
     }
 
     /// The custodians of a topic, closest first (may include this node), by a lookup cached for
-    /// the era.
+    /// the era. A cached set that lost a peer to [`CustodyManager::evict`] is looked up again
+    /// here (the sampler instead takes the mark first and looks it up in the background); if
+    /// that lookup finds no peer, the cached set is returned and stays marked.
     pub async fn custodians(&self, key: CustodyKey) -> Arc<Vec<PeerId>> {
-        if let Some(found) = self.lookups.lock().get(&key) {
+        let stale = self.take_stale(&key);
+        let cached = self.lookups.lock().get(&key).cloned();
+        if let Some(found) = &cached
+            && !stale
+        {
             return Arc::clone(found);
         }
         let (found, cache) = self.lookup(key).await;
         if cache {
             self.lookups.lock().insert(key, Arc::clone(&found));
+            if stale {
+                self.metrics.stale_relookups.fetch_add(1, Ordering::Relaxed);
+            }
+        } else if let Some(cached) = cached {
+            self.stale.lock().insert(key);
+            return cached;
         }
         found
     }
