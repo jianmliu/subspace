@@ -46,8 +46,6 @@ For AIP-2, "drand and Bitcoin" means more than their honesty:
 | 6 | Blob ingestion and data availability for data segments | 3 (stage 1 also 4) | data enters without passing through blocks; withheld data is detected and demoted |
 | 7 | Data availability sampling for data segments | 6 | availability without stake, at a fixed cost per segment per node, with custody spread over all nodes |
 | 4 | Data Domain: stake-secured off-chain storage with CRUD | — | fast, cheap storage for large data before it needs PoAS; AIP-6's stage-1 availability |
-| 8 | Hash commitments to archived history, ahead of quantum attacks | — | a quantum computer can open KZG commitments to any value, and a commitment added after that cannot be checked against the data; a BLAKE3 Merkle root next to every segment's KZG commitment, added while KZG is sound, keeps history's commitments checkable and lets a later AIP move PoAS to hash proofs without re-archiving or re-plotting |
-| 9 | Post-quantum backup keys for accounts and farmers, registered ahead of need | — (pairs with 8) | sr25519 public keys are on chain, and after a break a signature can no longer tell a rotation from a theft; a post-quantum backup key's hash, registered now under an sr25519 signature, takes over the account or farmer identity when a tripwire on sr25519 (or governance) starts emergency mode, and farmers keep their plots |
 
 ### 4.2 The bet on WE
 
@@ -57,7 +55,16 @@ For AIP-2, "drand and Bitcoin" means more than their honesty:
 
 The general scheme behind AIP-5, `aigg:staking:we-slash-btc:v1`, also defines a Bitcoin-only slashing path. With that path and the default burn, AIP-5 depends on Bitcoin and the WE scheme alone, and a capped early MVP can run on AIP-4 without AIP-3. It ships with or after AIP-4, but not before AIP-2, while cross-field verifiable WE is developed jointly with external cryptography teams.
 
-### 4.3 Outside the series
+### 4.3 Post-quantum (across the series)
+
+| AIP | Title | Requires | Useful on its own because |
+|---|---|---|---|
+| 8 | Hash commitments to archived history, ahead of quantum attacks | — | history committed today stays verifiable after elliptic curves break; KZG-based PoAS can later switch to Merkle proofs without re-archiving or re-plotting |
+| 9 | Post-quantum backup keys for accounts and farmers, registered ahead of need | — (pairs with 8) | gives every account and farmer a way to keep control after sr25519 breaks, which can only be set up while it is still sound |
+
+Both are cheap now and impossible to do well after a break. The analysis, including what breaks and the reference to the Bitcoin cryptography-upgrade design, is in [`pq-analysis`](./pq-analysis/README.md).
+
+### 4.4 Outside the series
 
 - **AIP-1, stake-weighted vote rewards.** It addresses the distribution of voting rewards, a separate incentive question. It is a revision reply to an existing forum proposal, and it neither depends on nor supports the main line.
 - **A WE Bitcoin bridge.** An independent application (Section 2).
@@ -105,8 +112,7 @@ Proofs of concept (PoCs) validate the designs and replace estimates in the AIPs 
 | PoC-3, beacon challenges | 2 | **shadow mode done** on real drand, Bitcoin and mainnet data; **fork designed** ([`poc-3-fork-design.md`](./aip-2-analysis/poc-3-fork-design.md), 11–13.5 person-weeks); steps 1–2 built (`sp-beacon`, `sp-bitcoin-anchor`, the drand client and gossip `sc-beacon`, the Bitcoin follower `sc-bitcoin-follower`); the runtime side of Bitcoin timestamps built (`pallet-bitcoin-timestamps`: header relay, timestamps and rewards, tested on real mainnet headers, benchmarked). Not done: step 3, blocks on wall-clock slots, and the relayer |
 | PoC-4, sampling | 7 | **steps 1–4 and 6 built** ([`poc-4-design.md`](./aip-7-analysis/poc-4-design.md)): FK20 proofs, sampling, reconstruction and its automatic trigger, the reconstructor registry with signed admission, on test networks of 16–128 nodes; fork choice simulated in four rounds, which changed AIP-7's rules. In progress: fork choice in the node (step 5). Not done: eligibility from the chain, networks above 64 nodes on several machines, a stronger adaptive adversary |
 | PoC-5, minimal Data Domain | 4 | **done** ([`poc-5-design.md`](./aip-4-analysis/poc-5-design.md)): cryptography, the pallet with retrieval and publish challenges, operator and client software, the twelve L1 scenarios on the test runtime, and FRAME benchmarks of all 21 calls ([`poc5_weights`](./aip-4-analysis/poc5_weights/)). Not done: benchmarks on reference hardware, two simplifications of the challenges (audit assignment by the beacon, penalties for skipped audits) |
-| AIP-8 reference implementation | 8 | **built and tested on a development chain** ([`pq-analysis`](./pq-analysis/)): the hash trees, `SegmentHeader::V1` and mid-chain activation (V1 roots equal roots recomputed from KZG-checked pieces; re-archiving from genesis reproduces every header), and the recomputation tool `history-roots` (two independent runs agree; about 40 s per segment on 4 cores). Not done: keeping and serving record-root lists, and their request protocol; the two activation rules found on the development chain (retry when reading the activation fails; compare a derived header with one already stored); the KZG tripwire |
-| AIP-9 | 9 | **designed** ([`aip-9-pq-backup-keys-draft.md`](./aip-9-pq-backup-keys-draft.md)); nothing built. Signature sizes in emergency mode are taken from the Bitcoin design, not measured |
+| PoC-7, post-quantum | 8, 9 | **AIP-8 Sections 1–3 built and tested on a development chain**, then **paused** ([`pq-analysis`](./pq-analysis/README.md)): the hash trees, `SegmentHeader::V1` and mid-chain activation (V1 roots equal roots recomputed from KZG-checked pieces; re-archiving from genesis reproduces every header), and the recomputation tool `history-roots` (two independent runs agree; about 40 s per segment on 4 cores). Specified, not built: keeping and serving record-root lists and their request protocol, the two activation rules found on the development chain, the KZG tripwire. AIP-9 designed, nothing built; signature sizes in emergency mode are taken from the Bitcoin design, not measured |
 | PoC-6, Bitcoin side of AIP-5 | 5 | **consensus layer done** ([`btc_stake_poc`](./aip-5-analysis/btc_stake_poc/): stake output, slashing transaction, CPFP child and timelock path checked with libbitcoinconsensus, witness encryption mocked); mempool policy on a Bitcoin node still open |
 
 The AIPs go to the forum once PoC-1 and PoC-2 have produced data; both now have.
@@ -132,7 +138,8 @@ The research proposal (*AI3 WE storage chain*) starts from WE and asks what Auto
   - 还依赖 drand 持续出值：停摆期间链停止出块，恢复后按顺序补出过去的 slot；信标参数按 slot 编排进计划表，紧急更换走客户端发布，不设自动回退；
   - 还依赖跟随**有效的**比特币链：出块节点和全节点通过完整验证的比特币节点跟随比特币，这是客户端规则（共识无法观察），可显式关闭；有争议的比特币共识分裂会被发现，在影响锚点之前停止出块，由治理记录比特币检查点选边；轻客户端可以只跟区块头，自担风险。
 - **组成**：
-  - 主线：AIP-2（去掉 PoT）、AIP-3（保留谓词）、AIP-6（blob 写入，一期）、AIP-7（抽样，二期）、AIP-4（Data Domain）、AIP-8（归档历史的哈希承诺，防量子攻击）、AIP-9（账户和农民的抗量子备份密钥，提前登记）；
+  - 主线：AIP-2（去掉 PoT）、AIP-3（保留谓词）、AIP-6（blob 写入，一期）、AIP-7（抽样，二期）、AIP-4（Data Domain）；
+  - 抗量子（横跨整个系列）：AIP-8（归档历史的哈希承诺）、AIP-9（账户和农民的抗量子备份密钥，提前登记）；
   - 押注项：AIP-5（WE 罚没的 BTC 质押）；
   - 体系外：AIP-1（投票奖励，单独的激励问题）、WE 比特币桥（独立应用）。
 - **依赖**：没有循环；AIP-2 和 AIP-3 不依赖其他 AIP。AIP-5 直接依赖 AIP-3（密文存入 AIP-3 数据段），图中只画了经过 AIP-6 的那条边。AIP-5 的受限 MVP 不需要 AIP-3，但要在 AIP-2 之后上线。AIP-8 和 AIP-9 不依赖其他 AIP，也没有 AIP 依赖它们（AIP-8 管历史、AIP-9 管密钥，应对同一个量子威胁）；数据段（AIP-3、AIP-6）的哈希根是 AIP-8 的待定问题之一。
@@ -142,8 +149,8 @@ The research proposal (*AI3 WE storage chain*) starts from WE and asks what Auto
   - 已完成：PoC-1（AIP-3/6 核心，库级）、AIP-6 估计量检验、PoC-2（开发链上的数据段完整生命周期，运行时工作有 wasm 基准，最坏 665 ms / 2 s）和 PoC-5（最小版 Data Domain：密码学、pallet、运营者和客户端、测试运行时上 12 个 L1 场景、21 个调用的 FRAME 基准；未做参考硬件上的基准和挑战的两处简化）；
   - PoC-3（AIP-2）：影子模式已完成；正式分支已完成设计（`aip-2-analysis/poc-3-fork-design.md`，约 11–13.5 人周）；第 1–2 步已实现（`sp-beacon`、`sp-bitcoin-anchor`、`sc-beacon`、`sc-bitcoin-follower`），运行时一侧的 `pallet-bitcoin-timestamps` 已实现（主网真实区块头测试、已做基准）；未做：第 3 步（按墙钟 slot 出块）和中继器；
   - PoC-4（AIP-7 抽样）：第 1–4 步和第 6 步已实现（16–128 节点测试网），分叉选择做了四轮模拟并据此修改了 AIP-7；节点内的分叉选择（第 5 步）进行中；未做：从链上取合格密钥、多机 64 节点以上、更强的自适应攻击者；
-  - AIP-8 参考实现：哈希树、V1 段头和中途激活、重算工具 `history-roots` 已实现并在开发链上测试（V1 段根与从 KZG 校验过的 piece 独立重算的结果一致，从创世块重新归档得到相同段头，两次独立重算一致，每段约 40 秒）；未做：记录根列表的保存、提供及其请求协议，开发链上发现的两条激活规则（读取激活值失败时重试；推出的段头与已存的比对），KZG 绊线；
-  - AIP-9：已设计（`aip-9-pq-backup-keys-draft.md`），尚未实现；紧急模式下的签名大小取自比特币设计，未实测；
+  - PoC-7（AIP-8/9 抗量子）：AIP-8 第 1–3 节（哈希树、V1 段头和中途激活、重算工具 `history-roots`）已实现并在开发链上测试（V1 段根与从 KZG 校验过的 piece 独立重算的结果一致，从创世块重新归档得到相同段头，两次独立重算一致，每段约 40 秒），之后实现暂停；已写成规则但未实现：记录根列表的保存、提供及其请求协议，开发链上发现的两条激活规则，KZG 绊线；AIP-9 已设计，尚未实现，紧急模式下的签名大小取自比特币设计，未实测；
   - PoC-6（AIP-5 的比特币侧）：共识层已验证（libbitcoinconsensus，WE 用模拟），交易池规则还需在比特币节点上验证；
   - PoC-1 和 PoC-2 拿到数据后，AIP 再发到论坛讨论；现在两者都已有数据。
+- **抗量子（AIP-8、AIP-9）**：横跨整个系列。AIP-8 给归档历史加哈希承诺，AIP-9 让账户和农民事先登记抗量子备份密钥；两者现在做都很便宜，攻破之后就无法可信地补做。分析见 `pq-analysis`。
 - **与研究提案的关系**：研究提案从 WE 出发，问 Autonomys 需要什么；AIP 系列是它的落地结果，保留能独立成立的部分，把依赖 WE 的部分隔离在 AIP-5。研究提案的出发点不代表本系列押注 WE。

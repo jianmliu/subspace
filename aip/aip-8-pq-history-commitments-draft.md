@@ -5,7 +5,7 @@
 | **AIP** | 8 (draft number) |
 | **Title** | Hash commitments to archived history, ahead of quantum attacks |
 | **Author** | Jianming Liu |
-| **Status** | Draft |
+| **Status** | Draft. Sections 1–3 built and tested on a development chain; Section 2's two rules, Section 4 (tripwire) and record-root lists not built; implementation paused 2026-12-08 ([status](./pq-analysis/README.md#0-where-things-stand)) |
 | **Category** | Consensus, archiving |
 | **Requires** | — |
 | **Created** | 2026-12-07 |

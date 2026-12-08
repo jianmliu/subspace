@@ -1,13 +1,35 @@
 # Post-quantum analysis, and dual commitments to history as the first step
 
-**Status:** analysis, 2026-12-07. **Code:** `crates/subspace-archiving/src/hash_commitments.rs`, `crates/subspace-archiving/examples/pq_dual_commitment.rs`. **Measurements:** [`dual_commitment_measurements.md`](./dual_commitment_measurements.md).
+**Status:** analysis and status of the post-quantum work, 2026-12-08. **Implementation is paused** after the steps listed in section 0; the rest is specified in [AIP-8](../aip-8-pq-history-commitments-draft.md) and [AIP-9](../aip-9-pq-backup-keys-draft.md).
+
+## 0. Where things stand
+
+| Item | State | Where |
+|---|---|---|
+| Hash commitments to history: record and segment roots, Merkle proofs | **built**, measured | `crates/subspace-archiving/src/hash_commitments.rs`; [`dual_commitment_measurements.md`](./dual_commitment_measurements.md) |
+| `SegmentHeader::V1`; activation from runtime state; the pallet's roots, cutover and legacy-root calls | **built**, tested on a development chain (mid-chain activation, legacy roots recorded, re-archiving reproduced every header) | `subspace-core-primitives`, `subspace-archiving`, `sc-consensus-subspace`, `pallet-subspace`; [`devchain_v1/`](./devchain_v1/) |
+| Recomputation tool `history-roots` (recompute, check, activate, record-legacy, chain-roots, rearchive) | **built**, run on two development chains | `crates/subspace-history-roots`; [`devchain_recompute/`](./devchain_recompute/), [`devchain_v1/`](./devchain_v1/) |
+| AIP-8 rules: reading the activation; comparing headers obtained before archiving | specified, **not built** | AIP-8, Section 2 |
+| KZG tripwire and the expected end of KZG-based PoAS | specified, **not built** | AIP-8, Section 4 |
+| Record-root lists kept and served by nodes | specified, **not built** | AIP-8, Section 2 |
+| Post-quantum backup keys, sr25519 tripwire, emergency mode | specified, **not built** | AIP-9 |
+| Merkle-based PoAS, post-quantum signatures in consensus, hash-based data availability | not specified (later AIPs) | section 3 |
+
+**Decisions still open:**
+- who recomputes the legacy roots, and how many parties;
+- when to activate;
+- the tripwire bounties and `T_trip`;
+- accounts without a backup in emergency mode;
+- BLAKE3, SHA-256 or both for the roots.
+
+**All CI checks pass** on main at `85d7c7c53` (the `SegmentHeader::V1` code included).
 
 ## Summary
 
 - A quantum computer running Shor's algorithm solves the discrete logarithm in any finite abelian group. Every elliptic-curve scheme Autonomys and the AIP series use is therefore breakable: the Schnorrkel (sr25519) keys of farmers and accounts, the KZG commitments on BLS12-381 that the proof of archival storage (PoAS) checks, and the pairing-based schemes of AIP-2 (drand), AIP-4, AIP-5 and AIP-7. BN254 is no exception and is already weaker classically (about 100 bits after the tower number field sieve, against about 117–120 for BLS12-381).
 - Hash functions and AES survive, with Grover halving their security bits at most. Proof of time (sequential AES), the BLAKE3 hash chains of blocks and segment headers, and the Chia-style proof-of-space tables stay.
 - The most valuable fix is the cheapest one now and impossible later: **commit to history with a hash as well as with KZG.** Once the KZG setup's secret can be computed, anyone can open any past segment commitment to anything, and the PoAS stops proving that a farmer stores history. A BLAKE3 Merkle root added today keeps every record verifiable after that, so the PoAS can switch to Merkle proofs without re-archiving or re-plotting.
-- Measured (4 threads): computing the hash roots adds **2.6 s per segment (16% of archiving; 21% on one thread)**; each piece needs **288 bytes** more (+0.027%); a segment header **32 bytes**. A storage proof in a solution grows from 176 to **832 bytes**, but verifies in **3.3 µs instead of 1.7 ms**, and a farmer proves a winning chunk in about 0.5 s instead of about 0.8 s.
+- Measured (4 threads): computing the hash roots adds **2.6 s per segment (16% of archiving; 21% on one thread)**, and a segment header **32 bytes**. Pieces are unchanged: archiving nodes keep each segment's 256 record roots (8 KiB), and a farmer derives its proof path from them (AIP-8). A storage proof in a solution grows from 176 to **832 bytes**, but verifies in **3.3 µs instead of 1.7 ms**, and a farmer proves a winning chunk in about 0.5 s instead of about 0.8 s.
 
 ## 1. What breaks
 
@@ -35,7 +57,7 @@ Two things follow. First, consensus does not rest on signatures for its past: fi
 - **Domain separation.** Leaves are `H("pq-dual/chunk" ‖ chunk)` and `H("pq-dual/record" ‖ record_root)`, inner nodes `H("pq-dual/node" ‖ left ‖ right)`.
 - **Where they go.**
   - Segment header: `segment_root` (32 bytes), next to `segment_commitment`. Every node's archiver derives segment headers, so the root is checked by consensus exactly as the KZG commitment is.
-  - Piece (or a farmer's record metadata): the record root and its 8-level path to the segment root (288 bytes). A farmer can recompute the record root from the record it holds, so strictly only the 256-byte path must be kept; it can also be rebuilt from the segment's 256 record roots (8 KiB per segment).
+  - Record roots: kept by archiving nodes, 8 KiB per segment (AIP-8 decision). A farmer recomputes its record's root from the record it holds and its 8-level path (256 bytes) from the segment's list; pieces and sectors are unchanged. Carrying the root and path in every piece (288 bytes) was the alternative measured below.
 - **Post-quantum storage proof.** The audited chunk, its 16-level path to the record root, the record root, and its 8-level path to the segment root: 832 bytes. Verification is 26 BLAKE3 calls.
 
 A Merkle root does not prove that the chunks form a valid erasure code; it does not need to here, because the archiver that computes it is deterministic and every node runs it. (For writer-computed data segments it does matter; see section 5.)
@@ -48,7 +70,7 @@ A Merkle root does not prove that the chunks form a valid erasure code; it does 
 |---|---|---|
 | Archiving one segment | 15.4–15.8 s (47.6 s on one thread) | + 2.55–2.56 s (+16%) for record roots, segment root and paths (+9.9 s, +21%, on one thread) |
 | One record tree, one thread | – | 38–42 ms (row extension to `2^16` chunks and `2^17` BLAKE3 calls) |
-| Per-piece data | 96 B (record commitment and witness) | + 288 B (+0.027% of a piece) |
+| Per-piece data | 96 B (record commitment and witness) | + 288 B (+0.027% of a piece) if carried in pieces; AIP-8 keeps them out of pieces |
 | Segment header | 48 B | + 32 B |
 | Farmer proving a winning chunk (record recovered from half its chunks) | 763–828 ms (recover polynomial, create witness) | 504–544 ms (recover chunks, rebuild record tree, take path) |
 | Storage proof in a solution | 176 B | 832 B |
@@ -57,11 +79,34 @@ A Merkle root does not prove that the chunks form a valid erasure code; it does 
 
 The extra archiving work is the row extension: the archiver erasure-codes across records, while the extension of each record to its `2^16` s-buckets is done today only by farmers when plotting. At one segment per 124 MiB of history (128 raw records), 2.6 s on 4 threads is small. A solution's 656 extra bytes, at one block and about 9 votes per slot, are about 6.6 KB per slot, about 95 MB a day.
 
+### Before KZG: Subspace committed history with a Merkle tree
+
+From September 2021 to September 2022 the archiver committed each segment with a Merkle tree:
+- **Introduced** in commit `398aa2909` (2021-09-08), "Add merkle tree construction, witness generation, pieces creation and production of archived segments".
+- **Removed** in commit `9d5231c52` (2022-09-21), "Replace Merkle Tree commitment scheme with KZG during archiving" (merged as PR #829 of `subspace/subspace`).
+
+The last version before the switch (`9d5231c52^`) worked as follows:
+- `merkle_light` with BLAKE2b-256 over the 256 records of a segment (128 source, 128 parity: `MERKLE_NUM_LEAVES = 256`).
+- The root went into the `RootBlock` (the segment header of that time) as `records_root`, and was stored on chain by segment index (`RecordsRoot`).
+- Each 4 KiB piece held its record followed by its 8-level path, the witness: `WITNESS_SIZE` = 8 × 32 = 256 bytes.
+- A solution carried the whole encoded piece. The verifier decoded it and checked the record's path against `records_root` (`check_piece`).
+
+AIP-8's segment tree is the same shape: 256 leaves, depth 8, 32-byte hashes. AIP-8 adds two things:
+- a record tree, because a record is now 1 MiB and a farmer proves one 32-byte chunk of it rather than a whole piece;
+- BLAKE3 in place of BLAKE2b.
+
+The commit gives no reason for the switch. The later design suggests why KZG was chosen:
+- constant 48-byte openings for a chunk of a 1 MiB record;
+- commitments to the parity records derived from the source commitments (`extend_commitments`);
+- proofs that do not grow with the record.
+
+Neither scheme had quantum resistance as a goal at the time. Mainnet was archived with KZG from its genesis, so none of its segments has a Merkle root, and all of them fall in AIP-8's legacy range.
+
 ### Existing history
 
 Segments archived before the change have no hash root. Their roots can be computed by anyone holding their pieces, but only while KZG is still sound can the pieces be checked against the committed history. Two ways to commit them, both to be done well before a quantum attack is practical (the first was chosen; specified in [AIP-8](../aip-8-pq-history-commitments-draft.md)). Mainnet history is about 1,500 segments (solutions carry `history_size` up to 1,477 at block 10.7 million), so recomputing it takes about 35 core-hours and reading about 375 GiB of pieces:
 
-1. **Checkpoint in a runtime upgrade.** Archival operators recompute every old segment's root from pieces checked with `is_piece_valid`, compare results independently, and a runtime upgrade records a Merkle root over all old segment roots (and publishes the list). Cost per TiB of history (8,456 segments of 256 pieces), from the single-thread measurements: about 23 core-hours for the hash roots and about 175 core-hours for checking every piece with `is_piece_valid`, about 200 core-hours in all, plus reading 2.06 TiB of pieces. Anyone with the history can re-verify the checkpoint offline. Simple, but it is a trusted step until re-verified.
+1. **Recomputation recorded by a runtime upgrade** (chosen). Archival operators recompute every old segment's root from pieces checked with `is_piece_valid`, compare a digest over all roots, and a runtime upgrade records every root in `SegmentRoot` together with the digest (AIP-8, Section 3). Cost per TiB of history (8,456 segments of 256 pieces), from the single-thread measurements: about 23 core-hours for the hash roots and about 175 core-hours for checking every piece with `is_piece_valid`, about 200 core-hours in all, plus reading 2.06 TiB of pieces. Anyone with the history can re-verify the checkpoint offline. Simple, but it is a trusted step until re-verified.
 2. **Optimistic, with fraud proofs.** Old roots are submitted in batches and become final after a challenge window. A challenge is one piece with its valid KZG witness whose recomputed record root differs from the submitted one. This needs a runtime that verifies a KZG piece check and a record tree (cost in Wasm not measured), and it only works while KZG is sound.
 
 ### What dual commitments do not do
@@ -129,6 +174,13 @@ Data-segment commitments are computed by the writer, not by every node's archive
 5. SHRINCS: independent cryptanalysis, its relation to FIPS 205, and its cost in the runtime (not measured).
 
 ## 中文摘要
+
+- **现状（2026-12-08，实现暂停）**：
+  - **已实现并测试**：历史哈希承诺（记录根、段根、Merkle 证明）、段头 V1 和由运行时状态激活、pallet 的段根与旧段根写入，以及重算工具 `history-roots`。在开发链上测过中途激活、旧段根写入，从创世块重新归档也复现了每个段头。main 上 CI 全部通过。
+  - **已写成规则、未实现**：AIP-8 的两条补充规则、KZG 绊线、节点提供记录根列表、AIP-9 全部内容。
+  - **尚未写成规则**：Merkle 版 PoAS、共识中的抗量子签名、基于哈希的数据可用性，留待以后的 AIP。
+  - **待决定**：重算方、激活时机、绊线赏金和 `T_trip`、未登记备份账户的处理、段根用 BLAKE3 还是 SHA-256。
+- **历史**：2021 年 9 月到 2022 年 9 月，Subspace 的归档器用 Merkle 树承诺历史（`398aa2909` 引入，`9d5231c52` 换成 KZG，PR #829）：用 BLAKE2b-256 对每段 256 条记录建树，根作为 `records_root` 写进当时的段头（`RootBlock`）并存上链；每个 4 KiB 的 piece 带 8 层、256 字节的路径。AIP-8 的段树与它形状相同，只多了记录内的 chunk 树（记录现在是 1 MiB），哈希换成 BLAKE3。主网从创世起就用 KZG，所以全部主网段都要按 AIP-8 补根。
 
 - 量子计算机的 Shor 算法能解任何有限交换群上的离散对数，所以 Autonomys 和这套 AIP 用到的椭圆曲线密码都会被破解：农民和账户的 sr25519 密钥、PoAS 校验的 BLS12-381 KZG 承诺、AIP-2 的 drand、AIP-4/5 的见证加密、AIP-7 的样本证明。BN254 也一样，而且经典安全本来就只有约 100 位。哈希和 AES 不受影响（Grover 至多减半安全位数），所以时间证明、区块和段头的哈希链、PoS 表都能继续用。
 - 最该现在就做、以后做不了的一件事：**给历史同时加一层哈希承诺**。KZG 的陷门一旦能算出来，任何人都能把过去的段承诺打开成任意内容，PoAS 就不再证明农民存了历史；现在加上 BLAKE3 Merkle 根，以后 PoAS 可以直接改用 Merkle 证明，不用重新归档或重新绘图。
