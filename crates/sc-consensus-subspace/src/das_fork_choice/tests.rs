@@ -489,3 +489,72 @@ fn depth_counts_from_the_importing_block() {
     let limit = rules.archive_limit(&tree, secs(0), last(&chain), &tree.leaves(), GENESIS, 151);
     assert_eq!(limit, 51);
 }
+
+/// A single node on a chain with archiving depth `k` that authors one block a second when its
+/// archiving point lets it, after a one-block contested sibling at 39 was accepted. The archiver
+/// asks for the limit when a block is imported and again every second. Returns the best block's
+/// number and the archived block's number after `seconds`.
+fn single_node_after_accepted_sibling(params: DasForkChoiceParams, seconds: u64) -> (u64, u64) {
+    let k = params.confirmation_depth_k;
+    let mut tree = Tree::new();
+    let main = tree.extend(0, 38);
+    let fork_point = last(&main);
+    let sibling = tree.extend(fork_point, 1)[0];
+    let available = Available([0].into_iter().collect());
+    let mut rules = DasForkChoice::new(params);
+    assert!(rules.note_contested(sibling, fork_point, 39, vec![0], &available));
+
+    let mut best = fork_point;
+    let mut archived = (main[(37 - k) as usize], 38 - k);
+    let archive = |rules: &mut DasForkChoice<u64>,
+                   tree: &Tree,
+                   now,
+                   best,
+                   archived: (u64, u64),
+                   tip_number| {
+        let limit =
+            rules.archive_limit(tree, secs(now), best, &tree.leaves(), archived, tip_number);
+        if limit > archived.1 {
+            (ancestor_at(tree, best, limit).unwrap(), limit)
+        } else {
+            archived
+        }
+    };
+    for now in 0..seconds {
+        let next = tree.number(&best).unwrap() + 1;
+        if next <= archived.1 + 1 + k {
+            archived = archive(&mut rules, &tree, now, best, archived, next);
+            best = tree.extend(best, 1)[0];
+        }
+        let tip_number = tree.number(&best).unwrap();
+        archived = archive(&mut rules, &tree, now, best, archived, tip_number);
+    }
+    (tree.number(&best).unwrap(), archived.1)
+}
+
+#[test]
+fn held_node_keeps_authoring_on_a_chain_with_small_k() {
+    // The dev chain of the end-to-end run: with `m` = 6 against `K` = 5 the node stopped at 44,
+    // one block before its chain could clear the margin over the sibling
+    let stuck = DasForkChoiceParams {
+        confirmation_depth_k: 5,
+        ..Default::default()
+    };
+    assert_eq!(single_node_after_accepted_sibling(stuck, 300), (44, 38));
+
+    let params = DasForkChoiceParams::for_depth(5);
+    assert_eq!((params.margin_blocks, params.t_retry), (4, 4));
+    let (best, archived) = single_node_after_accepted_sibling(params, 300);
+    assert!(best > 200, "best {best}");
+    assert_eq!(archived, best - 5);
+}
+
+#[test]
+fn parameters_for_a_deep_chain_are_the_defaults() {
+    let params = DasForkChoiceParams::for_depth(100);
+    let defaults = DasForkChoiceParams::default();
+    assert_eq!(
+        (params.t_retry, params.margin_blocks, params.hold),
+        (defaults.t_retry, defaults.margin_blocks, defaults.hold)
+    );
+}

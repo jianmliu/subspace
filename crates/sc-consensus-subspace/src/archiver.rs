@@ -1043,10 +1043,31 @@ where
             );
         }
 
-        while let Some(block_importing_notification) =
-            block_importing_notification_stream.next().await
-        {
-            let importing_block_number = block_importing_notification.block_number;
+        loop {
+            // AIP-7: a node that holds its archiving point stops authoring, so blocks may stop
+            // coming while the hold `H`, a time, runs out; the archiving limit is then checked
+            // again every second as if the best block were being imported
+            let block_importing_notification = if das_fork_choice.is_some() {
+                match tokio::time::timeout(
+                    ARCHIVING_RECHECK_INTERVAL,
+                    block_importing_notification_stream.next(),
+                )
+                .await
+                {
+                    Ok(Some(notification)) => Some(notification),
+                    Ok(None) => break,
+                    Err(_elapsed) => None,
+                }
+            } else {
+                match block_importing_notification_stream.next().await {
+                    Some(notification) => Some(notification),
+                    None => break,
+                }
+            };
+            let importing_block_number = match &block_importing_notification {
+                Some(notification) => notification.block_number,
+                None => client.info().best_number,
+            };
             let block_number_to_archive =
                 match importing_block_number.checked_sub(&confirmation_depth_k) {
                     Some(block_number_to_archive) => block_number_to_archive,
@@ -1215,7 +1236,8 @@ where
                     .filter(|block_number| *block_number > client.info().finalized_number);
 
                 if let Some(block_number_to_finalize) = maybe_block_number_to_finalize {
-                    {
+                    // A recheck of the archiving limit has no block being imported to wait for
+                    if let Some(block_importing_notification) = block_importing_notification {
                         let mut import_notification = client.every_import_notification_stream();
 
                         // Drop notification to drop acknowledgement and allow block import to
@@ -1250,6 +1272,9 @@ where
         Ok(())
     })
 }
+
+/// How often the archiver checks the AIP-7 archiving limit again when no block is imported.
+const ARCHIVING_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Tries to archive `block_number` and returns new (or old if not changed) best archived block
 #[allow(clippy::too_many_arguments)]

@@ -586,10 +586,9 @@ where
         );
         let link = Arc::new(
             sc_consensus_subspace::das_fork_choice::DasForkChoiceLink::new(
-                sc_consensus_subspace::das_fork_choice::DasForkChoiceParams {
+                sc_consensus_subspace::das_fork_choice::DasForkChoiceParams::for_depth(
                     confirmation_depth_k,
-                    ..Default::default()
-                },
+                ),
                 Arc::new(das_fork_choice::DelayedAvailability::new(
                     das_config.availability_delay,
                 )),

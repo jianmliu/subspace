@@ -70,6 +70,25 @@ impl Default for DasForkChoiceParams {
     }
 }
 
+impl DasForkChoiceParams {
+    /// The default parameters for a chain whose archiving depth is `confirmation_depth_k`.
+    ///
+    /// A node that holds its archiving point authors at most `K` blocks past it (the block after
+    /// those must carry segment headers the node has not made), so the conditions that release a
+    /// hold by chain growth, the margin `m` and `T_retry`, are kept below `K`. Otherwise a chain
+    /// with a small `K`, such as a dev chain, could hold its archiving point forever.
+    pub fn for_depth(confirmation_depth_k: u64) -> Self {
+        let defaults = Self::default();
+        let below_k = confirmation_depth_k.saturating_sub(1).max(1);
+        Self {
+            confirmation_depth_k,
+            t_retry: defaults.t_retry.min(below_k),
+            margin_blocks: defaults.margin_blocks.min(below_k),
+            hold: defaults.hold,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Contested<H> {
     number: u64,
