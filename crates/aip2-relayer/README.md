@@ -41,6 +41,7 @@ replace the cookie. Other options of `run`:
 
 - `--pallet-index` (15);
 - the pallet's `--confirmation-depth` (6) and `--max-reorg-depth` (144);
+- `--max-timestamps-per-block` (16), the pallet's `MaxTimestampsPerBitcoinBlock`: at most this many commitments wait unconfirmed, and one left out of a full block is posted again;
 - `--era-depth` (100) and `--first-era`;
 - fees: `--min-fee-rate`, `--max-fee-rate` and `--bump-after-blocks`.
 

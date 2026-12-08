@@ -66,6 +66,11 @@ pub fn timestamp_key(era: u32) -> Vec<u8> {
     twox64_concat_key("Timestamps", &era)
 }
 
+/// `TimestampsAtHeight[height]`: eras recorded in the Bitcoin block at `height`.
+pub fn timestamps_at_height_key(height: u32) -> Vec<u8> {
+    twox64_concat_key("TimestampsAtHeight", &height)
+}
+
 /// An unsigned extrinsic of the pallet at `pallet_index`, encoded as the node takes it.
 fn unsigned_extrinsic(pallet_index: u8, call_index: u8, args: impl Encode) -> Vec<u8> {
     let mut body = vec![BARE_EXTRINSIC, pallet_index, call_index];

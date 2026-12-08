@@ -6,7 +6,7 @@
 
 mod common;
 
-use aip2_relayer::bitcoin::from_display_hex;
+use aip2_relayer::bitcoin::{Bitcoin, from_display_hex};
 use aip2_relayer::encode;
 use aip2_relayer::relayer::Report;
 use common::{DevNode, Regtest, TestRuntime, bare};
@@ -110,6 +110,10 @@ fn encoding_matches_the_runtime() {
     assert_eq!(
         encode::timestamp_key(4),
         p::Timestamps::<TestRuntime>::hashed_key_for(4)
+    );
+    assert_eq!(
+        encode::timestamps_at_height_key(5),
+        p::TimestampsAtHeight::<TestRuntime>::hashed_key_for(5)
     );
 }
 
@@ -256,5 +260,78 @@ fn proves_again_after_a_bitcoin_reorganization() {
         assert_eq!(regtest.wallet_activity(), (1, 0));
         dev.produce(1).await;
         assert_eq!(dev.free_balance(&dave), before + REWARD);
+    });
+}
+
+/// With one header per submission, a Bitcoin reorganization that replaces three blocks with four
+/// is relayed over several steps: the new branch's first headers are stored without becoming
+/// canonical (less work than the old tip), and each step continues after them.
+#[test]
+fn relays_a_reorganization_in_small_batches() {
+    run(|| async {
+        let regtest = Arc::new(Regtest::new());
+        let mut dev = DevNode::start(&regtest).await;
+        regtest.mine(3);
+        let relayer = dev
+            .relayer_with(regtest.clone(), Sr25519Keyring::Eve, None, |c| {
+                c.headers_per_call = 1
+            })
+            .await;
+        let synced = async |relayer: &aip2_relayer::Relayer<Arc<Regtest>>| {
+            relayer.pallet_best().await.unwrap().0 == relayer.bitcoin().tip().await.unwrap().0
+        };
+        for round in 0.. {
+            assert!(round < 20, "not synced");
+            if synced(&relayer).await {
+                break;
+            }
+            relayer.sync_headers().await.unwrap();
+            dev.produce(1).await;
+        }
+        let tip = regtest.height();
+        regtest.reorganize(tip - 2, 4, 0);
+        for round in 0.. {
+            assert!(round < 20, "the reorganization was not relayed");
+            if synced(&relayer).await {
+                break;
+            }
+            relayer.sync_headers().await.unwrap();
+            dev.produce(1).await;
+        }
+        assert_eq!(relayer.pallet_best().await.unwrap().1, tip + 1);
+    });
+}
+
+/// 17 eras are waiting when the relayer starts, one more than the pallet records in a Bitcoin
+/// block. The relayer keeps at most 16 commitments unconfirmed, so every one is recorded without
+/// posting any twice.
+#[test]
+fn catches_up_on_more_eras_than_a_block_records() {
+    run(|| async {
+        const ERAS: u32 = 17;
+        let regtest = Arc::new(Regtest::new());
+        let mut dev = DevNode::start(&regtest).await;
+        dev.produce(u64::from(ERAS) * 20 + 2).await;
+        let mut relayer = dev
+            .relayer(regtest.clone(), Sr25519Keyring::Ferdie, None)
+            .await;
+        let done = rounds(&mut dev, &mut relayer, &regtest, 60, async |r| {
+            for era in 0..ERAS {
+                if r.timestamp(era).await.unwrap().is_none() {
+                    return false;
+                }
+            }
+            true
+        })
+        .await;
+        assert_eq!(done.reports[0].posted.len(), 16);
+        assert!(done.reports.iter().all(|r| r.reposted.is_empty()));
+        assert_eq!(regtest.wallet_activity(), (ERAS, 0));
+        let mut per_block = std::collections::BTreeMap::<u32, u32>::new();
+        for era in 0..ERAS {
+            let record = relayer.timestamp(era).await.unwrap().unwrap();
+            *per_block.entry(record.bitcoin_height).or_default() += 1;
+        }
+        assert_eq!(per_block.values().copied().max(), Some(16), "{per_block:?}");
     });
 }

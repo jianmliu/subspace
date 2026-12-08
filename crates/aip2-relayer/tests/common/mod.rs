@@ -468,10 +468,23 @@ impl DevNode {
         reward_to: Sr25519Keyring,
         state_path: Option<std::path::PathBuf>,
     ) -> Relayer<B> {
-        let config = Config {
+        self.relayer_with(bitcoin, reward_to, state_path, |_| {})
+            .await
+    }
+
+    /// The same, with `tweak` applied to the configuration.
+    pub async fn relayer_with<B: Bitcoin>(
+        &self,
+        bitcoin: B,
+        reward_to: Sr25519Keyring,
+        state_path: Option<std::path::PathBuf>,
+        tweak: impl FnOnce(&mut Config),
+    ) -> Relayer<B> {
+        let mut config = Config {
             pallet_index: 15,
             confirmation_depth: 6,
             max_reorg_depth: 144,
+            max_timestamps_per_block: 16,
             headers_per_call: 500,
             era_depth: 2,
             first_era: 0,
@@ -479,6 +492,7 @@ impl DevNode {
             fee: FeePolicy::default(),
             state_path,
         };
+        tweak(&mut config);
         let node = Node::connect(&self.url).await.expect("node RPC");
         Relayer::new(config, node, bitcoin).expect("relayer")
     }

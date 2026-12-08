@@ -66,6 +66,9 @@ enum Command {
         /// The pallet's MaxReorgDepth
         #[arg(long, default_value_t = 144)]
         max_reorg_depth: u32,
+        /// The pallet's MaxTimestampsPerBitcoinBlock: the most commitments unconfirmed at once
+        #[arg(long, default_value_t = 16)]
+        max_timestamps_per_block: u32,
         /// Headers per submission
         #[arg(long, default_value_t = 500)]
         headers_per_call: u32,
@@ -145,6 +148,7 @@ async fn main() -> anyhow::Result<()> {
             pallet_index,
             confirmation_depth,
             max_reorg_depth,
+            max_timestamps_per_block,
             headers_per_call,
             era_depth,
             first_era,
@@ -158,6 +162,7 @@ async fn main() -> anyhow::Result<()> {
                 pallet_index,
                 confirmation_depth,
                 max_reorg_depth,
+                max_timestamps_per_block,
                 headers_per_call,
                 era_depth,
                 first_era,

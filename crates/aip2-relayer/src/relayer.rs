@@ -62,6 +62,10 @@ pub struct Config {
     pub first_era: u32,
     /// Reward account (raw 32 bytes), named in the commitment transaction
     pub reward_account: [u8; 32],
+    /// The pallet's `MaxTimestampsPerBitcoinBlock`. At most this many commitments are
+    /// unconfirmed at once, so that one Bitcoin block cannot get more of them than the pallet
+    /// records; a confirmed commitment whose block is full anyway is posted again.
+    pub max_timestamps_per_block: u32,
     /// Fees
     pub fee: FeePolicy,
     /// Where to keep [`State`]; `None` keeps it in memory only
@@ -101,6 +105,9 @@ pub struct Report {
     pub bumped: Vec<u32>,
     /// Eras whose proof was submitted
     pub proved: Vec<u32>,
+    /// Eras posted again: their confirmed commitment's Bitcoin block already had the most
+    /// timestamps the pallet records
+    pub reposted: Vec<u32>,
 }
 
 /// The relayer.
@@ -223,6 +230,10 @@ impl<B: Bitcoin> Relayer<B> {
             }
             match self.state.posts.get(&era).cloned() {
                 None => {
+                    if self.unconfirmed().await? >= self.config.max_timestamps_per_block {
+                        // Later eras wait for a confirmation
+                        break;
+                    }
                     self.post(era, &end, genesis).await?;
                     report.posted.push(era);
                 }
@@ -234,6 +245,23 @@ impl<B: Bitcoin> Relayer<B> {
             era += 1;
         }
         Ok(report)
+    }
+
+    /// Posted commitments with no version in a block.
+    async fn unconfirmed(&self) -> anyhow::Result<u32> {
+        let mut count = 0;
+        for post in self.state.posts.values() {
+            let mut confirmed = false;
+            for id in std::iter::once(&post.txid).chain(post.replaced.iter()) {
+                if let Some(tx) = self.bitcoin.wallet_transaction(parse_txid(id)?).await? {
+                    confirmed |= tx.block.is_some();
+                }
+            }
+            if !confirmed {
+                count += 1;
+            }
+        }
+        Ok(count)
     }
 
     /// Submits the headers the pallet lacks, up to `headers_per_call`; returns how many.
@@ -258,8 +286,26 @@ impl<B: Bitcoin> Relayer<B> {
             }
             height -= 1;
         }
+        // Past headers of Bitcoin Core's branch the pallet already stores without making them
+        // canonical (a branch relayed in several batches has less work than the old tip until
+        // its last batch)
+        while height < tip_height {
+            let Some(next) = self.bitcoin.block_hash(height + 1).await? else {
+                break;
+            };
+            if self
+                .node
+                .storage_raw(&encode::header_key(&next))
+                .await?
+                .is_none()
+            {
+                break;
+            }
+            height += 1;
+        }
         if height == tip_height {
-            // The pallet's chain has more work than the node's view, or the node is behind
+            // Everything is stored: the pallet's chain has at least as much work, or a
+            // submission is in the pool
             return Ok(0);
         }
         let last = tip_height.min(height + self.config.headers_per_call);
@@ -365,6 +411,24 @@ impl<B: Bitcoin> Relayer<B> {
                     || pallet_height.saturating_sub(height) + 1 < self.config.confirmation_depth
                 {
                     // The header relay catches up first
+                    return Ok(());
+                }
+                let recorded: Vec<u32> = self
+                    .node
+                    .storage(&encode::timestamps_at_height_key(height))
+                    .await?
+                    .unwrap_or_default();
+                if recorded.len() as u32 >= self.config.max_timestamps_per_block
+                    && !recorded.contains(&era)
+                {
+                    // The pallet records no more timestamps in this block: post again
+                    warn!(
+                        era,
+                        height, "Bitcoin block full of timestamps, posting again"
+                    );
+                    self.state.posts.remove(&era);
+                    self.save()?;
+                    report.reposted.push(era);
                     return Ok(());
                 }
                 self.prove(era, txid, block).await?;
