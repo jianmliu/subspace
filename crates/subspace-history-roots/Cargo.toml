@@ -25,7 +25,10 @@ jsonrpsee = { workspace = true, features = ["ws-client"] }
 async-lock.workspace = true
 pallet-subspace = { workspace = true, features = ["std"] }
 pallet-sudo = { workspace = true, features = ["std"] }
+parity-scale-codec = { workspace = true, features = ["std"] }
 rayon.workspace = true
+sc-consensus-subspace.workspace = true
+sp-runtime = { workspace = true, features = ["std"] }
 serde_json.workspace = true
 sp-core = { workspace = true, features = ["std"] }
 sp-keyring.workspace = true

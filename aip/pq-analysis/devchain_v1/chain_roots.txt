@@ -1,0 +1,12 @@
+# history-roots chain-roots --compare partyA --compare v1 (node 1, after record-legacy at block 301;
+# node 2, synced from the DSN, printed the same)
+SegmentRootsFrom Some(SegmentIndex(2))
+SegmentRootsCutover Some(SegmentIndex(3))
+LegacySegmentRootsDigest da4c1cdfad29de6bac283f491aa8cbd94d70a496ddb66c7bb5c565b2414ec1c1
+segment,header,header_root,recorded_root,recomputed_root,agree
+0,V0,,2da66242f27909dc,2da66242f27909dc,true
+1,V0,,a3d4b14b243c6f04,a3d4b14b243c6f04,true
+2,V0,,5ee1a5bf6458c723,5ee1a5bf6458c723,true
+3,V1,ded906347ac0e22a,ded906347ac0e22a,ded906347ac0e22a,true
+4,V1,e19371da2194a0ed,e19371da2194a0ed,e19371da2194a0ed,true
+5,V1,34c2dffafb798ba6,34c2dffafb798ba6,34c2dffafb798ba6,true

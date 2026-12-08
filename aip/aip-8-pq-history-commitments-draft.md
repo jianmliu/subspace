@@ -40,7 +40,7 @@ As built in `subspace_archiving::hash_commitments`:
 
 ### 2. Segment headers from activation
 
-- A runtime upgrade sets an activation block. The first segment whose archiving completes after it is the **cutover segment** `S_c`.
+- A runtime upgrade sets an activation: a segment index stored in runtime state. Before archiving each block, the archiver reads it from that block's state. A segment gets a V1 header if its index is at least the activation **and** the activation is in the state of the block that completes it, so every node derives the same headers. The first V1 segment is the **cutover segment** `S_c`. The runtime records it from the first V1 header it stores. `S_c` can be later than the activation value, for a segment whose data was already in earlier blocks; the legacy range is `0 … S_c − 1` with `S_c` read from the chain.
 - From `S_c` on, the archiver emits `SegmentHeader::V1 { segment_index, segment_commitment, segment_root, prev_segment_header_hash, last_archived_block }`. `prev_segment_header_hash` links V1 headers to V0 headers as today.
 - `store_segment_headers` stores `segment_root` in a new map `SegmentRoot: SegmentIndex → Blake3Hash`, next to `SegmentCommitment`. Nodes check it as they check the segment commitment: the block's inherent must match the header their own archiver derived.
 - **Record roots.** Every node that archives a segment keeps its 256 record roots (8 KiB) and serves them on request, keyed by segment index (a new DSN request protocol). A receiver checks them against `SegmentRoot`. Farmers fetch the lists of the segments in their sectors when they need them; nothing is added to pieces or to sectors.
@@ -105,11 +105,16 @@ Measured on a 4-core cloud VM ([`pq-analysis/dual_commitment_measurements.md`](.
 ## Reference implementation (plan)
 
 1. **Built:** `subspace_archiving::hash_commitments` (trees, roots, paths, the 832-byte proof and its check, unit tests) and the measurement example `pq_dual_commitment`.
-2. Archiver: emit `SegmentHeader::V1` with the segment root from the activation block; keep record-root lists.
-3. `pallet-subspace`: `SegmentRoot` map, V1 handling in `store_segment_headers`, the legacy migration.
+2. **Built:** `SegmentHeader::V1`; `Archiver::set_segment_roots_from`; the node reads `SubspaceApi::segment_roots_from` at each archived block. Not built: keeping and serving record-root lists.
+3. **Built (with root calls in place of the two upgrades):** `SegmentRootsFrom`, `SegmentRootsCutover`, `SegmentRoot`, `LegacySegmentRootsDigest`, V1 handling in `store_segment_headers`, `set_segment_roots_from`, `set_legacy_segment_roots` (exactly `S_c` roots that hash to the agreed digest, once).
 4. `subspace-networking`: request protocol for record-root lists.
 5. **Built:** the recomputation tool `history-roots` (`crates/subspace-history-roots`): fetches pieces from the DSN (piece caches, farmers' plots, or both), checks each with `is_piece_valid` against the segment commitments the node reports, writes the roots, lists and digest, and re-checks an output offline. On a development chain two runs agreed on the digest of segments 0–3, and segment 0 read from a farmer's plot gave the same root ([`pq-analysis/devchain_recompute`](./pq-analysis/devchain_recompute/)); about 40 s per segment on 4 cores.
-6. Test on a development chain: activation mid-history, recomputation of the earlier segments (done for the recomputation alone, above), migration.
+6. **Done** on a development chain ([`pq-analysis/devchain_v1`](./pq-analysis/devchain_v1/)):
+   - activation at block 105 gave V0 segments 0–2 and V1 segments 3–5, with cutover 3;
+   - the V1 roots equal roots recomputed from KZG-checked DSN pieces;
+   - two legacy recomputations agreed, and the runtime refused a short list and recorded the full one;
+   - a second node synced past it all;
+   - re-archiving every block from genesis reproduced all six headers byte for byte.
 
 ## Open questions
 
@@ -126,5 +131,6 @@ Measured on a 4-core cloud VM ([`pq-analysis/dual_commitment_measurements.md`](.
   - 激活之前的历史：至少 3 个独立的归档运营者各自取回全部 piece，用 `is_piece_valid` 对照链上段承诺逐个校验，重算记录根和段根并公布摘要；摘要全部一致才提出运行时升级，把这些段根写入链上状态。之后任何持有历史的人都能复核，KZG 仍安全时一个 piece 就能证明某个根算错了。
 - **不变的**：piece、扇区、绘图、审计和解都不变，PoAS 仍用 KZG。以后另一个 AIP 可以把 PoAS 换成 832 字节的 Merkle 证明，不必重新归档或重新绘图。
 - **重算工具**：已实现 `history-roots`，并在开发链上跑通：两次独立运行对段 0–3 得到相同的摘要，从农民绘图读出的段 0 段根也一致；每段约 40 秒（4 核）。
+- **段头 V1 与中途激活**：已实现并在开发链上测试。在第 105 块激活后，段 0–2 为 V0、段 3–5 为 V1、切换点为 3；V1 的根与独立重算一致；旧段的根经两次重算一致后写入链上；从创世块重新归档全部区块，6 个段头逐字节相同。激活值只是下限，切换点以链上第一个 V1 段头为准。
 - **成本**：每段归档多 2.6 秒（4 线程，+16%）；段头多 32 字节；链上状态每段 32 字节（现在约 1,500 段，48 KB）；重算现有历史每方约 35 核时，读约 375 GiB 的 piece。
 - **待定**：重算方的数量和人选；激活时间；数据段的哈希根；PoS 表在量子搜索下是否安全。

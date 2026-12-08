@@ -109,6 +109,12 @@ enum Command {
         #[arg(long)]
         compare: Vec<PathBuf>,
     },
+    /// Re-archive every block from genesis, as a node does, with the AIP-8 activation read from
+    /// each block's state, and compare every segment header with the chain's
+    Rearchive {
+        #[arg(long, default_value = "ws://127.0.0.1:9944")]
+        node_rpc_url: String,
+    },
     /// Re-check an output directory offline
     Check {
         /// Output directory of `recompute`
@@ -169,6 +175,7 @@ async fn main() -> anyhow::Result<()> {
             node_rpc_url,
             compare,
         } => chain_roots(&node_rpc_url, &compare).await,
+        Command::Rearchive { node_rpc_url } => rearchive(&node_rpc_url).await,
         Command::Check { dir } => {
             let (count, digest) = check_output(&dir)?;
             println!("S_c {count}\ndigest {}", hex::encode(digest));
@@ -605,6 +612,93 @@ async fn chain_roots(url: &str, compare: &[PathBuf]) -> anyhow::Result<()> {
     }
     if disagreements > 0 {
         bail!("{disagreements} segments disagree");
+    }
+    Ok(())
+}
+
+async fn rearchive(url: &str) -> anyhow::Result<()> {
+    use parity_scale_codec::Encode;
+    use subspace_archiving::archiver::Archiver;
+    type SignedBlock = sp_runtime::generic::SignedBlock<subspace_runtime::Block>;
+    let node = subspace_poc2_tools::chain::Node::connect(url).await?;
+    let client = WsClientBuilder::default()
+        .request_timeout(Duration::from_secs(120))
+        .max_response_size(64 * 1024 * 1024)
+        .build(url)
+        .await?;
+    let Some(last) = last_segment_index(&client).await? else {
+        bail!("no segment archived yet");
+    };
+    let count = u64::from(last) + 1;
+    let indexes: Vec<SegmentIndex> = (0..count).map(SegmentIndex::from).collect();
+    let chain_headers: Vec<Option<SegmentHeader>> = client
+        .request("subspace_segmentHeaders", rpc_params![indexes])
+        .await?;
+    let chain_headers: Vec<SegmentHeader> = chain_headers
+        .into_iter()
+        .collect::<Option<_>>()
+        .ok_or_else(|| anyhow!("missing segment header"))?;
+    let last_block = chain_headers[chain_headers.len() - 1]
+        .last_archived_block()
+        .number;
+    let erasure_coding = ErasureCoding::new(
+        NonZeroUsize::new(Record::NUM_S_BUCKETS.next_power_of_two().ilog2() as usize)
+            .expect("not zero"),
+    )
+    .map_err(|e| anyhow!("erasure coding: {e}"))?;
+    let mut archiver = Archiver::new(Kzg::new(), erasure_coding);
+    let started = Instant::now();
+    let mut produced: Vec<SegmentHeader> = Vec::new();
+    for number in 0..=last_block {
+        let hash = node
+            .block_hash(number)
+            .await?
+            .ok_or_else(|| anyhow!("no block {number}"))?;
+        let block: SignedBlock = client
+            .request("chain_getBlock", rpc_params![hash])
+            .await
+            .with_context(|| format!("chain_getBlock {number}"))?;
+        let from: Option<SegmentIndex> = node
+            .runtime_call("SubspaceApi_segment_roots_from", &[], Some(hash))
+            .await
+            .unwrap_or(None);
+        archiver.set_segment_roots_from(from);
+        let encoded = sc_consensus_subspace::archiver::encode_block(block);
+        let outcome = archiver.add_block(encoded, Default::default(), false);
+        for segment in outcome.archived_segments {
+            let header = segment.segment_header;
+            let index = u64::from(header.segment_index()) as usize;
+            let chain = chain_headers.get(index);
+            let same = chain == Some(&header);
+            println!(
+                "segment {index}: block {number}, activation {from:?}, {}, {} the chain's header{}",
+                if header.segment_root().is_some() {
+                    "V1"
+                } else {
+                    "V0"
+                },
+                if same { "same as" } else { "DIFFERENT from" },
+                header
+                    .segment_root()
+                    .map(|r| format!(", root {}", hex::encode(&r[..8])))
+                    .unwrap_or_default()
+            );
+            produced.push(header);
+        }
+    }
+    let encoded_equal = produced.len() == chain_headers.len()
+        && produced
+            .iter()
+            .zip(&chain_headers)
+            .all(|(a, b)| a.encode() == b.encode());
+    println!(
+        "re-archived blocks 0..={last_block} in {:.0} s: {} of {} segment headers produced, all identical: {encoded_equal}",
+        started.elapsed().as_secs_f64(),
+        produced.len(),
+        chain_headers.len()
+    );
+    if !encoded_equal {
+        bail!("re-archived headers differ from the chain's");
     }
     Ok(())
 }
