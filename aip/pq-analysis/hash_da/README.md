@@ -246,7 +246,7 @@ Desk research of 2026-12-08, done by a research agent and not reproduced here. T
    - work out how fraud proofs propagate within AIP-7's pending window;
    - reduce fraud-proof size;
    - bind `y` to the segment header.
-5. Then decide, per component, whether AIP-6/7 move to hashes, and write the revisions.
+5. ~~Decide whether AIP-6/7 move to hashes.~~ Proposed in [`aip-6-7-revision-proposal.md`](./aip-6-7-revision-proposal.md), awaiting decisions D1–D5.
 
 ## 中文摘要（补充：STARK）
 
