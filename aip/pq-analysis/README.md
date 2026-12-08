@@ -14,7 +14,8 @@
 | Record-root lists kept and served by nodes | specified, **not built** | AIP-8, Section 2 |
 | Post-quantum backup keys, sr25519 tripwire, emergency mode | specified, **not built** | AIP-9 |
 | Merkle-based PoAS, switched ahead of a threat | specified, **not built** (the proof itself is built) | [AIP-10](../aip-10-merkle-poas-draft.md) |
-| Post-quantum signatures in consensus beyond AIP-9, hash-based data availability | not specified (later AIPs) | section 3 |
+| Post-quantum signatures in consensus beyond AIP-9 | not specified (later AIPs) | section 3 |
+| Hash-based data availability for AIP-3/6/7 (ZODA, FRIDA, LeanDA) | **research in progress**: survey and a ZODA measurement on a data segment | [`hash_da/`](./hash_da/) |
 
 **Decisions still open:**
 - who recomputes the legacy roots, and how many parties;
