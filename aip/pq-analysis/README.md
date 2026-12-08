@@ -13,7 +13,7 @@
 
 | Component | Today | Under a quantum attacker | Must it stay secure for good? |
 |---|---|---|---|
-| Proof of time | AES-128 iterated sequentially | **Stays.** No quantum speed-up of a sequential chain is known | – |
+| Proof of time | AES-128 iterated sequentially | **Stays** until AIP-2 replaces it. No quantum speed-up of a sequential chain is known | – |
 | Block and segment-header chains | BLAKE3 hash links | **Stay** (Grover: about 128-bit preimage resistance) | yes, and they do |
 | Proof of space | Chia-style tables (k = 20) per sector | **Probably stays**; whether quantum search makes recomputing a table cheaper than storing it has not been analysed | – |
 | PoAS: chunk in record, record in segment | KZG openings on BLS12-381 | **Breaks.** The SRS publishes `g^τ^i`; Shor gives `τ`, and with it an opening of any commitment to any value. Farmers could then prove chunks they do not hold, and PoAS reduces to proof of space | **yes**: history is committed once and audited forever |
@@ -24,7 +24,7 @@
 | AIP-4 retrieval challenges, AIP-5 slashing | KZG witness encryption, Groth16 / Praxis on BN254 | Break; ciphertexts stored in public can be decrypted later ("harvest now, decrypt later") | **yes** for anything stored |
 | AIP-7 samples | KZG multi-proofs | Break | only while a blob is `Pending` |
 
-Two things follow. First, consensus does not rest on signatures for its past: finalized history is protected by hash links, and rewriting a long stretch of it needs proof of time recomputed sequentially. Second, the long-lived weak point is the KZG commitments to history, because those must bind for as long as the data is kept, and they cannot be replaced after the fact without trusting whoever recomputes them.
+Two things follow. First, consensus does not rest on signatures for its past: finalized history is protected by hash links, and rewriting a long stretch of it needs proof of time recomputed sequentially today, and once AIP-2 replaces proof of time, eras timestamped on Bitcoin in time, which no computation after the fact can produce (AIP-2 Section 6). Second, the long-lived weak point is the KZG commitments to history, because those must bind for as long as the data is kept, and they cannot be replaced after the fact without trusting whoever recomputes them.
 
 ## 2. Dual commitments to history (built)
 

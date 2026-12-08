@@ -24,7 +24,7 @@ Nothing changes for farmers or for PoAS today: solutions keep their KZG openings
 
 ## Motivation
 
-- **Shor's algorithm breaks every elliptic-curve scheme**, BN254 and BLS12-381 included ([`pq-analysis`](./pq-analysis/README.md), section 1). Signatures can be replaced when the threat is near: keys rotate, and finalized history is protected by hash links and sequential proof of time, not by signatures.
+- **Shor's algorithm breaks every elliptic-curve scheme**, BN254 and BLS12-381 included ([`pq-analysis`](./pq-analysis/README.md), section 1). Signatures can be replaced when the threat is near: keys rotate, and finalized history is protected by hash links and, against rewriting, by sequential proof of time today and by Bitcoin timestamps once AIP-2 replaces proof of time (a history built after the fact cannot be timely, AIP-2 Section 6), not by signatures.
 - **Commitments to history cannot be replaced late.** Once the KZG secret is computable, a new commitment to old history can only be checked against pieces that are themselves checked against KZG, which no longer means anything. The hash commitments must exist before that, and the earlier they exist, the less history needs the one-time recomputation.
 - **It is cheap now.** Mainnet history is about 1,500 segments (`history_size` up to 1,477 in solutions at block 10.7 million, [`aip-6-analysis/solution_history`](./aip-6-analysis/solution_history/)). Recomputing its roots takes about 35 core-hours (section 4). Every segment of history added before activation adds to that.
 
