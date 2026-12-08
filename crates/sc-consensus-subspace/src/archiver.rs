@@ -1300,7 +1300,10 @@ where
 
 /// AIP-8: the activation of hash roots in the state of the block being archived, so that every node
 /// produces the same segment headers. A runtime without the API (before the upgrade) means none.
-fn segment_roots_from<Block, Client>(client: &Client, block_hash: Block::Hash) -> Option<SegmentIndex>
+fn segment_roots_from<Block, Client>(
+    client: &Client,
+    block_hash: Block::Hash,
+) -> Option<SegmentIndex>
 where
     Block: BlockT,
     Client: ProvideRuntimeApi<Block>,
