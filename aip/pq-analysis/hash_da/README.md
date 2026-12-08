@@ -28,11 +28,11 @@
   - custodians check their records with one random linear combination (a Fibre or ZODA-style check) and gossip a fraud proof on failure;
   - every full node samples 16-chunk groups with Merkle paths, as today;
   - writer about 12 core-s, against 2,052 for KZG;
-  - custodian check 42 ms per record, against 0.36 s plus a 192 KiB proof set;
+  - custodian check 47 ms per record (two combinations), against 0.36 s plus a 192 KiB proof set;
   - samples of 1,184 bytes: **86.7 KiB per node and segment, about twice KZG's 41.6 KiB, rather than ZODA's 28 times**;
   - both kinds of bad encoding tested were caught.
 
-  It adds an assumption: every record has an honest custodian who checks it and gossips a fraud proof in time. Its one-combination security argument has not been reviewed.
+  It adds one assumption: fraud proofs reach nodes within the pending window. It uses two independent combinations, because one is proven sound only if every record is checked ([`hybrid_security.md`](./hybrid_security.md), not externally reviewed).
 - **Other options:**
   - keep KZG only for `Pending` blobs, with AIP-8's tripwire;
   - prove the encoding with a STARK (section 8). Estimated at about 1–3 times KZG's writer cost, with a 0.2–0.4 MB proof per segment, but no fraud proofs and no honest-custodian assumption.
@@ -152,15 +152,15 @@ AIP-7 already disperses rows to custodians. That step can carry a Fibre- or ZODA
 
 - **Commitment.** AIP-8's record roots and segment root over the 256 extended records. Each record root covers the record's 2¹⁶ s-bucket chunks, so it commits the row extension as well.
 - **Random linear combination.**
-  - After the segment root is fixed, `ρ ∈ F^(2¹⁵)` is derived from it by Fiat–Shamir.
-  - The writer publishes `y = X̃ ρ`, one field element per source record: 128 elements, 4 KiB.
+  - After the segment root is fixed, `ρ_1, ρ_2 ∈ F^(2¹⁵)` are derived from it by Fiat–Shamir.
+  - The writer publishes `y_l = X̃ ρ_l` for two independent combinations `l = 1, 2`, one field element per source record each: 256 elements, 8 KiB. One combination is not enough when the writer may withhold records after seeing `ρ` ([`hybrid_security.md`](./hybrid_security.md)).
   - A custodian holding extended record `i` checks three things:
     - (a) its chunks hash to its record root, and the root is under the segment root;
     - (b) the record is a codeword of the row code (re-extend its source half);
-    - (c) `⟨source_i, ρ⟩ = (G y)_i`, the RLC check of ZODA and Ligero with a single combination.
+    - (c) `⟨source_i, ρ_l⟩ = (G y_l)_i` for both `l`, the RLC check of ZODA and Ligero.
 - **Fraud proof.** If (b) or (c) fails, the record, its path and `y` prove a wrong encoding to anyone, at the cost of re-running the check. Custodians gossip it, and AIP-7's fork choice treats the segment as unavailable.
 - **Sampling.** Every full node samples 16-cell groups as today. A sample is the 16 chunks, their path inside the record tree, and the record's path to the segment root. It checks membership only, and relies on custodians for correct encoding.
-- **Assumption added:** every record has at least one honest custodian who checks it and gossips a fraud proof in time. This is the same kind of assumption as Celestia L1's honest full node. AIP-7 already relies on custodians for recovery.
+- **Assumption added:** fraud proofs reach nodes within the pending window. This is the same kind of assumption as Celestia L1's reliance on fraud proofs. An earlier version of this section also required an honest custodian for every record; [`hybrid_security.md`](./hybrid_security.md) shows that this is not needed.
 
 ### Measured
 
@@ -169,11 +169,11 @@ AIP-7 already disperses rows to custodians. That step can carry a Fibre- or ZODA
 | Item | Hybrid (hash) | KZG today | ZODA (section 3) |
 |---|---|---|---|
 | Writer | **3.1 s on 4 threads, about 12 core-s**: column extension 0.5 s, row extension 1.3 s, AIP-8 trees 1.3 s, `y` 0.03 s | FK20 2,052 core-s, plus record commitments | about 16 core-s |
-| Published with the commitment | `y`: 128 scalars, 4 KiB | 6 KiB manifest | 3 roots |
-| Custodian check per record | **42 ms**; no proof set to fetch | 0.36 s, plus a 192 KiB proof set per record | – |
+| Published with the commitment | `y_1, y_2`: 256 scalars, 8 KiB (a first run with one combination: 4 KiB) | 6 KiB manifest | 3 roots |
+| Custodian check per record | **47 ms** with two combinations (42 ms with one); no proof set to fetch | 0.36 s, plus a 192 KiB proof set per record | – |
 | Sample | **1,184 bytes**: 16 chunks, 12-level inner path, record root, 8-level outer path; verified in 0.012 ms | 568 bytes, 1.49 ms | whole rows |
 | Per node per segment (75 samples) | **86.7 KiB** | 41.6 KiB | about 1,148 KiB |
-| Fraud proof | 1,028 KiB (the record's source half, path, `y`); verified in 42 ms | – | – |
+| Fraud proof | 1,032 KiB (the record's source half, path, `y_1, y_2`); verified in 45 ms | – | – |
 
 Tamper tests:
 - **A parity record replaced by a valid row codeword of unrelated data.** This passes the Merkle and row checks, and is caught by the RLC check. The other records of the same segment still pass.
@@ -183,17 +183,11 @@ Two consequences:
 - Sampling bandwidth doubles relative to KZG, rather than growing 28 times as with ZODA. At today's target write rate that is about 35 MiB a day per node; at late 2024's, about 44 GiB a day (about 4.3 Mbit/s).
 - Writer and reconstructor costs fall by two orders of magnitude.
 
-**Why one random combination suffices, if every record is checked.** Let `X` be the 256 extended records as rows, restricted to source positions.
-- If some column of `X` is not a codeword of the column code, then `ρ ↦ X ρ` maps onto vectors that are codewords only on a proper subspace of `ρ`.
-- So `Xρ` is a codeword with probability at most `1/|F|` (about 2⁻²⁵⁴), and some record's check `⟨X_i, ρ⟩ = (G y)_i` fails, whatever `y` the writer publishes after seeing `ρ`. This is the Ligero and ZODA argument with one combination.
-- It needs every record to be checked by an honest custodian. With only some records checked, the analysis must be redone; for instance, at least 128 checked records pin down `X̃`.
-- **This argument has not been reviewed.** `y` must be bound to the segment, in its header or hashed into the segment commitment.
-
-**Open points:**
-- how fast fraud proofs reach samplers, relative to AIP-7's pending window;
-- the size of fraud proofs, which could be reduced with shorter rows;
-- custody coverage, so that every record has an honest checker;
-- the security analysis above.
+**Security.** The full argument is in [`hybrid_security.md`](./hybrid_security.md), not externally reviewed.
+- **One combination is proven sound only if every record is checked.** The writer can choose which records to withhold after seeing `ρ`, and a union bound then gives an error of about 0.11.
+- **The scheme therefore uses two independent combinations,** `ρ_1, ρ_2`, with `y_1, y_2`. Every record any honest party accepts is then a record of one consistent encoding, except with probability about `(Q+1)·2⁻²⁵⁸`. The measurements above use two: `y` is 8 KiB in all, and the custodian check takes 47 ms instead of 42 ([`hybrid_measurements.md`](./hybrid_measurements.md)).
+- **What the scheme needs beyond AIP-7's existing assumptions:** fraud proofs that reach nodes within the pending window. An honest custodian for every record is **not** needed. An inconsistent record either reaches an honest party and is proven wrong, or stays with the adversary, which is the withholding case AIP-7 already handles.
+- **The one property weaker than KZG is repairability.** An inconsistent record held only by the adversary cannot be re-served by honest nodes, though the data remains unique and recoverable.
 
 ## 8. STARK proofs of correct encoding
 
@@ -248,7 +242,7 @@ Desk research of 2026-12-08, done by a research agent and not reproduced here. T
 2. Work out ZODA's repairability against a malicious encoder, and what re-seeding needs.
 3. Obtain FRIDA's concrete sizes. The paper must be read from a copy other than the blocked ePrint PDF.
 4. For the hybrid:
-   - review the security argument, including partial custody coverage;
+   - have the security argument ([`hybrid_security.md`](./hybrid_security.md)) reviewed externally;
    - work out how fraud proofs propagate within AIP-7's pending window;
    - reduce fraud-proof size;
    - bind `y` to the segment header.
@@ -268,11 +262,11 @@ Desk research of 2026-12-08, done by a research agent and not reproduced here. T
 
 - **组合方案实测**（同一台机器，4 线程）：
   - 写入者约 12 核秒（KZG 为 2,052 核秒）；
-  - 保管者每条记录检查 42 ms（KZG 为 0.36 秒，外加 192 KiB 证明集）；
+  - 保管者每条记录检查 47 ms（两个组合；KZG 为 0.36 秒，外加 192 KiB 证明集）；
   - 每个样本 1,184 字节，每节点每段 86.7 KiB（KZG 41.6 KiB，ZODA 约 1.1 MiB）；
-  - 欺诈证明约 1 MiB，验证 42 ms；
+  - 欺诈证明约 1 MiB，验证 45 ms；
   - 两种错误编码都被保管者检查发现：一种是把校验记录换成"本身是合法行码字、但与列编码不一致"的数据，另一种是改动记录里的一个 chunk。
-  - 安全论证（每条记录都被检查时，一个随机组合就够）尚未经过审阅。
+  - 安全论证见 `hybrid_security.md`：写入者可以在看到 `ρ` 之后再决定扣留哪些记录，所以一个随机组合只在每条记录都被检查时才有证明；改用两个独立组合后，误差约 `(Q+1)·2⁻²⁵⁸`，代价是 `y` 变成 8 KiB、检查变成 47 ms。不需要“每条记录都有诚实保管者”，需要的是欺诈证明在待定期内送达。尚未经过外部审阅。
 
 
 - **其他 DA 项目**：
@@ -282,9 +276,9 @@ Desk research of 2026-12-08, done by a research agent and not reproduced here. T
   - Polkadot、Walrus、Espresso 也只用哈希承诺，靠事后发现和签名证明。
   - **规律**：只用哈希的系统都不在提交时证明编码正确，而是事后用欺诈证明发现；ZODA 式检查目前只用在"分发给验证者"上。
 - **组合方案**：
-  - 保管者对自己的记录做三项检查：Merkle 路径、行编码、随机线性组合（写入者只需公布 `y`，128 个元素、4 KiB）。检查失败就广播编码错误的欺诈证明。
+  - 保管者对自己的记录做三项检查：Merkle 路径、行编码、随机线性组合（写入者只需公布两个 `y`，共 256 个元素、8 KiB）。检查失败就广播编码错误的欺诈证明。
   - 每个全节点照常抽样 16 格的组（单元格加 Merkle 路径），只检查成员关系。
-  - 新增的假设：每条记录至少有一个诚实保管者，会及时广播欺诈证明。
+  - 新增的假设：欺诈证明在待定期内送达（早先写的“每条记录都要有诚实保管者”经分析并不需要，见 `hybrid_security.md`）。
 
 ## 中文摘要
 
