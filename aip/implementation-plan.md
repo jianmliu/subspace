@@ -414,7 +414,10 @@ The runtime side of AIP-2 Section 6, wired into `subspace-runtime` at pallet ind
   - the era-end hook: 7.3 µs.
 
   In the runtime the database weights dominate. A replaced block costs 19 reads and 18 writes, so the 144-block limit and 100 pruned heights are what a submission is charged for in advance: with 1,000 headers, about 0.36 s of the 1.5 s a 2-second block allows normal extrinsics (ParityDb weights).
-- **Not done:** the relayer itself.
+- **Relayer** built (`crates/aip2-relayer`; fork design Section 8.3). It relays headers, posts each era's commitment with a Bitcoin Core wallet (replace-by-fee bumps up to 1,500 sat/vB), and submits the proof after 6 confirmations. It proves again after a Bitcoin reorganization and keeps its posts across restarts.
+  - Tested against the farmerless development chain (`subspace-test-runtime` now has the pallet), with an in-memory regtest node and with Bitcoin Core 29.0 in regtest: posting, a fee bump, proof, and a reorganization.
+  - Every transaction is checked before broadcast to name the reward account: Core's wallet places change at random, and a Taproot change output could take the reward.
+  - The reward goes to a 330-sat Taproot output keyed by the reward account, not to the change output's key: no Autonomys account can spend a reward sent to a wallet's change key (fork design Section 8.2).
 
 ## 8. When the AIPs go to the forum
 

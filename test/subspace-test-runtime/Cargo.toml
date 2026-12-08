@@ -23,6 +23,7 @@ frame-support.workspace = true
 frame-system.workspace = true
 frame-system-rpc-runtime-api.workspace = true
 pallet-balances.workspace = true
+pallet-bitcoin-timestamps.workspace = true
 pallet-data-domain = { path = "../../crates/pallet-data-domain", default-features = false }
 pallet-domains.workspace = true
 pallet-messenger.workspace = true
@@ -84,6 +85,7 @@ std = [
     "frame-system/std",
     "frame-system-rpc-runtime-api/std",
     "pallet-balances/std",
+    "pallet-bitcoin-timestamps/std",
     "pallet-data-domain/std",
     "pallet-domains/std",
     "pallet-messenger/std",
@@ -133,6 +135,7 @@ runtime-benchmarks = [
     "frame-support/runtime-benchmarks",
     "frame-system/runtime-benchmarks",
     "pallet-balances/runtime-benchmarks",
+    "pallet-bitcoin-timestamps/runtime-benchmarks",
     "pallet-data-domain/runtime-benchmarks",
     "pallet-domains/runtime-benchmarks",
     "pallet-messenger/runtime-benchmarks",
