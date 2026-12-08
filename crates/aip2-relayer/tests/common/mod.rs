@@ -47,6 +47,8 @@ struct WalletEntry {
     raw: Vec<u8>,
     /// The input it spends: a fee bump spends the same one
     input: [u8; 36],
+    /// Its fee rate, sat/vB
+    fee_rate: f64,
 }
 
 #[derive(Default)]
@@ -310,7 +312,14 @@ impl Bitcoin for Regtest {
             .expect("valid")
             .txid;
         inner.mempool.push((txid, raw.clone()));
-        inner.wallet.insert(txid, WalletEntry { raw, input });
+        inner.wallet.insert(
+            txid,
+            WalletEntry {
+                raw,
+                input,
+                fee_rate,
+            },
+        );
         inner.posts += 1;
         Ok(txid)
     }
@@ -322,6 +331,12 @@ impl Bitcoin for Regtest {
             "not in the mempool"
         );
         let entry = inner.wallet.get(&txid).expect("wallet transaction");
+        // BIP 125 rule 4, at Bitcoin Core's default incremental relay fee of 1 sat/vB
+        anyhow::ensure!(
+            fee_rate >= entry.fee_rate + 1.0,
+            "insufficient fee: {fee_rate} after {}",
+            entry.fee_rate
+        );
         let input = entry.input;
         let parsed_outputs = {
             let tx = sp_bitcoin_anchor::Transaction::parse(&entry.raw).expect("valid");
@@ -342,7 +357,14 @@ impl Bitcoin for Regtest {
             .txid;
         inner.mempool.retain(|(t, _)| *t != txid);
         inner.mempool.push((new, raw.clone()));
-        inner.wallet.insert(new, WalletEntry { raw, input });
+        inner.wallet.insert(
+            new,
+            WalletEntry {
+                raw,
+                input,
+                fee_rate,
+            },
+        );
         inner.bumps += 1;
         Ok(new)
     }
@@ -372,6 +394,11 @@ pub struct DevNode {
 
 impl DevNode {
     pub async fn start(regtest: &Regtest) -> Self {
+        Self::start_at(regtest, CHECKPOINT_HEADERS - 1).await
+    }
+
+    /// The same, with the relay's checkpoint ending at `base` (11 headers).
+    pub async fn start_at(bitcoin: &impl Bitcoin, base: u32) -> Self {
         let dir = tempfile::tempdir().expect("temporary directory");
         let port = free_port();
         let mut node = MockConsensusNode::run_with_rpc_options(
@@ -395,7 +422,7 @@ impl DevNode {
             nonce: 0,
             _dir: dir,
         };
-        let checkpoint = checkpoint(regtest, Network::Regtest, CHECKPOINT_HEADERS - 1, 11)
+        let checkpoint = checkpoint(bitcoin, Network::Regtest, base, 11)
             .await
             .expect("checkpoint");
         dev.submit_signed(RuntimeCall::Sudo(pallet_sudo::Call::sudo {
@@ -435,12 +462,12 @@ impl DevNode {
     }
 
     /// A relayer of this chain paying `reward_to`, with era depth 2.
-    pub async fn relayer(
+    pub async fn relayer<B: Bitcoin>(
         &self,
-        regtest: std::sync::Arc<Regtest>,
+        bitcoin: B,
         reward_to: Sr25519Keyring,
         state_path: Option<std::path::PathBuf>,
-    ) -> Relayer<std::sync::Arc<Regtest>> {
+    ) -> Relayer<B> {
         let config = Config {
             pallet_index: 15,
             confirmation_depth: 6,
@@ -453,7 +480,7 @@ impl DevNode {
             state_path,
         };
         let node = Node::connect(&self.url).await.expect("node RPC");
-        Relayer::new(config, node, regtest).expect("relayer")
+        Relayer::new(config, node, bitcoin).expect("relayer")
     }
 }
 

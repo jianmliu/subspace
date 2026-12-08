@@ -14,7 +14,8 @@ Each step (every 30 s by default) it:
    the commitment, a 330-sat Taproot output whose key is the reward account, and the change. The
    transaction signals replace-by-fee. The first fee rate is the wallet's estimate for 36 blocks
    (6 h, the timeliness slack), or 1 sat/vB with no estimate. After each Bitcoin block that leaves
-   the transaction out, the relayer raises the rate 1.5 times (`bumpfee`), up to 1,500 sat/vB;
+   the transaction out, the relayer raises the rate 1.5 times, and by at least Bitcoin Core's
+   1 sat/vB incremental relay fee, up to 1,500 sat/vB;
 3. **submits proofs**: once the transaction has 6 confirmations and the pallet's canonical chain
    holds its block that deep, it submits the transaction and its Merkle branch (unsigned
    `submit_timestamp`). If the pallet reverts the timestamp after a Bitcoin reorganization, the era
@@ -53,6 +54,17 @@ aip2-relayer --bitcoin-rpc ... checkpoint --height 977760
 
 ## The reward output
 
+The relayer checks every transaction before broadcasting it: the commitment must be present, and
+the first Taproot output after it must be the reward account. The wallet places its change output
+at random. Bitcoin Core 29's `bumpfee` moved it in front of the commitment in a test run, and it
+could equally have landed between the commitment and the reward output, where it would take the
+reward. So the relayer:
+
+- funds with `change_type: bech32`, so the change is never a Taproot output (a fee bump keeps the
+  original change address);
+- replaces with `psbtbumpfee`, signs with `walletprocesspsbt`, checks, then calls
+  `sendrawtransaction`. `bumpfee` would broadcast before the check.
+
 The pallet pays the account whose 32 bytes are the key of the first Taproot output after the
 commitment. The relayer therefore adds an output to the reward account's own public key, at the
 330-sat Taproot dust limit; Bitcoin can never spend it. The design's cheaper variant puts the
@@ -83,5 +95,20 @@ cargo test -p aip2-relayer
     timestamp, the relayer proves the same transaction in its new block, and the reward is not
     paid again.
 
-  Bitcoin Core itself is not in these tests. `BitcoinCore` (`src/core_rpc.rs`) is checked only on
-  recorded replies.
+- **`tests/bitcoin_core.rs`** (ignored unless asked, because it needs the binary): the same chain,
+  with `bitcoind -regtest` started by the test and its wallet funding and signing. The relay's
+  checkpoint comes from Core (`checkpoint`). The test checks that:
+  - the commitment is posted;
+  - when miners leave it out of a block (`prioritisetransaction`), the relayer replaces it with
+    `psbtbumpfee`;
+  - the replacement is proved;
+  - in the mined transaction, the only Taproot output is the reward account's, after the
+    commitment, at 330 sats;
+  - after `invalidateblock` and a longer branch, the pallet reverts the timestamp, the relayer proves
+    it again, and the reward is paid once.
+
+  Passed with Bitcoin Core 29.0 (5 runs of 5):
+
+  ```bash
+  AIP2_BITCOIND=/path/to/bitcoind cargo test -p aip2-relayer --test bitcoin_core -- --ignored
+  ```

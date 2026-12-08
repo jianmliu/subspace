@@ -12,6 +12,10 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use tracing::{debug, info, warn};
 
+/// Bitcoin Core's default `incrementalrelayfee`, sat/vB: a replacement pays at least this much
+/// more per vbyte than the transaction it replaces (BIP 125 rule 4).
+pub const INCREMENTAL_RELAY_FEE: f64 = 1.0;
+
 /// How much to pay Bitcoin miners.
 #[derive(Debug, Clone)]
 pub struct FeePolicy {
@@ -23,7 +27,8 @@ pub struct FeePolicy {
     pub max_rate: f64,
     /// A transaction still unconfirmed after this many new Bitcoin blocks is replaced
     pub bump_after_blocks: u32,
-    /// Each replacement multiplies the rate by this
+    /// Each replacement multiplies the rate by this, and adds at least
+    /// [`INCREMENTAL_RELAY_FEE`]
     pub bump_factor: f64,
 }
 
@@ -377,7 +382,10 @@ impl<B: Bitcoin> Relayer<B> {
         }
         let fee = &self.config.fee;
         if tip_height >= post.bumped_at + fee.bump_after_blocks && post.fee_rate < fee.max_rate {
-            let rate = (post.fee_rate * fee.bump_factor).min(fee.max_rate);
+            // A replacement must also pay Bitcoin Core's incremental relay fee more
+            let rate = (post.fee_rate * fee.bump_factor)
+                .max(post.fee_rate + INCREMENTAL_RELAY_FEE)
+                .min(fee.max_rate);
             match self.bitcoin.bump_fee(parse_txid(&post.txid)?, rate).await {
                 Ok(new) => {
                     info!(

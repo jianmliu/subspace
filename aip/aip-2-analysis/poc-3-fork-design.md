@@ -229,8 +229,9 @@ The reward recipient is in the Bitcoin transaction itself: the key of the first 
 
 1. Relays the headers the pallet lacks, from where its chain and Bitcoin Core's meet, up to 500 per step.
 2. For each era whose last block is 100 blocks deep (the archiving point) and that has no timestamp, builds the commitment from the era end the pallet recorded (`EraEnds`).
-3. Funds, signs and broadcasts a transaction with Core's wallet (`fundrawtransaction` with the change last and replace-by-fee, `signrawtransactionwithwallet`, `sendrawtransaction`). Its outputs are the commitment, the reward output (Section 8.2) and the change.
-4. The first fee rate is Core's estimate for 36 blocks, the 6 h slack. After each Bitcoin block without the transaction, `bumpfee` raises it 1.5 times, up to 1,500 sat/vB (AIP-2 Section 6). Every replaced id is kept, because any version may be mined.
+3. Funds, signs and broadcasts a transaction with Core's wallet (`fundrawtransaction` with replace-by-fee and a non-Taproot change output, `signrawtransactionwithwallet`, `sendrawtransaction`). Its outputs are the commitment, the reward output (Section 8.2) and the change.
+4. The first fee rate is Core's estimate for 36 blocks, the 6 h slack. After each Bitcoin block without the transaction, the rate rises 1.5 times, and by at least the 1 sat/vB incremental relay fee, up to 1,500 sat/vB (AIP-2 Section 6). Replacements go through `psbtbumpfee`. Every replaced id is kept, because any version may be mined.
+   - **Checked before broadcast.** Every transaction must name the commitment and, as the first Taproot output after it, the reward account. The wallet places change at random: with Core 29, `bumpfee` put it in front of the commitment in a test run. A Taproot change output between the commitment and the reward output would take the reward. Hence non-Taproot change, and `psbtbumpfee` (sign, check, then send) instead of `bumpfee`.
 5. After 6 confirmations, once the pallet holds the block that deep, submits `submit_timestamp`. The Merkle branch is computed from the block's transaction ids (`getblock`), not taken from `gettxoutproof`.
 6. If a Bitcoin reorganization reverts the timestamp, proves the transaction again in its new block.
 7. Keeps what it posted in a state file, so a restart does not post again.
@@ -243,7 +244,14 @@ Several independent relayers may run; only the first proof is rewarded. A relaye
 - fee bumps over four blocks without inclusion, and a restart from the state file;
 - a reorganization moves the commitment's block; the pallet reverts the timestamp, the relayer proves it again, and the reward is not paid twice.
 
-Bitcoin Core itself has not been run against it; its RPC client is checked on recorded replies only.
+With Bitcoin Core 29.0 (`tests/bitcoin_core.rs`, `bitcoind -regtest` started by the test; 5 runs of 5):
+- the commitment is posted;
+- a block leaves it out (`prioritisetransaction`), and the relayer replaces it with `psbtbumpfee`;
+- the replacement is proved;
+- the only Taproot output is the reward account's;
+- `invalidateblock` and a longer branch revert the timestamp, and the relayer proves it again.
+
+This run found the change-position problem above.
 
 ## 9. Test plan
 

@@ -101,8 +101,19 @@ struct Signed {
 }
 
 #[derive(Deserialize)]
-struct Bumped {
-    txid: String,
+struct GetTransactionHex {
+    hex: String,
+}
+
+#[derive(Deserialize)]
+struct Psbt {
+    psbt: String,
+}
+
+#[derive(Deserialize)]
+struct Finalized {
+    hex: Option<String>,
+    complete: bool,
 }
 
 #[derive(Deserialize)]
@@ -138,6 +149,15 @@ impl BitcoinCore {
         Self::new(url, &Auth::Cookie(cookie.to_path_buf()))
     }
 
+    /// Any RPC, with positional parameters (for tools and tests).
+    pub async fn request(&self, method: &str, params: Vec<Value>) -> anyhow::Result<Value> {
+        let mut array = ArrayParams::new();
+        for param in params {
+            array.insert(param)?;
+        }
+        self.call_ctx(method, array).await
+    }
+
     async fn call<T: DeserializeOwned>(
         &self,
         method: &str,
@@ -155,6 +175,50 @@ impl BitcoinCore {
             .await
             .with_context(|| format!("Bitcoin Core {method}"))
     }
+}
+
+impl BitcoinCore {
+    async fn send(&self, hex: String) -> anyhow::Result<Txid> {
+        let txid: String = self
+            .call_ctx("sendrawtransaction", rpc_params![hex])
+            .await?;
+        from_display_hex(&txid)
+    }
+}
+
+/// What a commitment transaction names: its commitment and reward key.
+type Named = (sp_bitcoin_anchor::TimestampCommitment, Option<[u8; 32]>);
+
+fn named_by(raw: &[u8]) -> anyhow::Result<Named> {
+    let tx = sp_bitcoin_anchor::Transaction::parse(raw)
+        .ok_or_else(|| anyhow!("the wallet's transaction does not parse"))?;
+    let (index, commitment) = tx
+        .commitment()
+        .ok_or_else(|| anyhow!("no commitment in the transaction"))?;
+    Ok((commitment, tx.reward_key(index)))
+}
+
+fn named_by_outputs(outputs: &[Output]) -> anyhow::Result<Named> {
+    let raw = crate::bitcoin::unfunded_transaction(outputs);
+    // `Transaction::parse` wants an input: add an empty one
+    let mut with_input = raw[..4].to_vec();
+    with_input.push(1);
+    with_input.extend_from_slice(&[0; 36]);
+    with_input.push(0);
+    with_input.extend_from_slice(&[0xff; 4]);
+    with_input.extend_from_slice(&raw[5..]);
+    named_by(&with_input)
+}
+
+/// Refuses to broadcast a transaction that does not name `expected`'s commitment and reward key.
+fn ensure_names(raw: &[u8], expected: &Named) -> anyhow::Result<()> {
+    let named = named_by(raw)?;
+    if &named != expected {
+        return Err(anyhow!(
+            "the wallet's transaction names {named:?}, not {expected:?}; not broadcast"
+        ));
+    }
+    Ok(())
 }
 
 impl Bitcoin for BitcoinCore {
@@ -231,6 +295,9 @@ impl Bitcoin for BitcoinCore {
             "fee_rate": fee_rate,
             "replaceable": true,
             "changePosition": outputs.len(),
+            // Never a Taproot change output: the pallet pays the first Taproot output after the
+            // commitment. A fee bump keeps this change address.
+            "change_type": "bech32",
         });
         let funded: Funded = self
             .call_ctx("fundrawtransaction", rpc_params![unfunded, options])
@@ -241,20 +308,36 @@ impl Bitcoin for BitcoinCore {
         if !signed.complete {
             return Err(anyhow!("the wallet could not sign every input"));
         }
-        let txid: String = self
-            .call_ctx("sendrawtransaction", rpc_params![signed.hex])
-            .await?;
-        from_display_hex(&txid)
+        let raw = hex::decode(&signed.hex)?;
+        ensure_names(&raw, &named_by_outputs(outputs)?)?;
+        self.send(signed.hex).await
     }
 
     async fn bump_fee(&self, txid: Txid, fee_rate: f64) -> anyhow::Result<Txid> {
-        let bumped: Bumped = self
+        // `psbtbumpfee` rather than `bumpfee`, which broadcasts at once: the replacement is
+        // checked first, because the wallet puts its change output at a random position
+        let original: GetTransactionHex = self
+            .call_ctx("gettransaction", rpc_params![to_display_hex(&txid)])
+            .await?;
+        let named = named_by(&hex::decode(original.hex)?)?;
+        let bumped: Psbt = self
             .call_ctx(
-                "bumpfee",
+                "psbtbumpfee",
                 rpc_params![to_display_hex(&txid), json!({ "fee_rate": fee_rate })],
             )
             .await?;
-        from_display_hex(&bumped.txid)
+        let processed: Psbt = self
+            .call_ctx("walletprocesspsbt", rpc_params![bumped.psbt])
+            .await?;
+        let finalized: Finalized = self
+            .call_ctx("finalizepsbt", rpc_params![processed.psbt])
+            .await?;
+        let hex = match (finalized.complete, finalized.hex) {
+            (true, Some(hex)) => hex,
+            _ => return Err(anyhow!("the wallet could not sign the replacement")),
+        };
+        ensure_names(&hex::decode(&hex)?, &named)?;
+        self.send(hex).await
     }
 
     async fn fee_estimate(&self, blocks: u32) -> anyhow::Result<Option<f64>> {
@@ -275,6 +358,47 @@ pub fn parse<T: DeserializeOwned>(value: Value) -> serde_json::Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuses_a_transaction_that_names_another_reward_key() {
+        use crate::bitcoin::{commitment_outputs, unfunded_transaction};
+        let commitment = sp_bitcoin_anchor::TimestampCommitment {
+            genesis_prefix: [1; 4],
+            block_number: 20,
+            block_hash: [2; 32],
+            segment_header_prefix: [3; 24],
+        };
+        let [commit, reward] = commitment_outputs(&commitment, [5; 32]);
+        let mut taproot_change = vec![0x51, 0x20];
+        taproot_change.extend_from_slice(&[6; 32]);
+        let taproot_change = Output {
+            value: 1_000,
+            script_pubkey: taproot_change,
+        };
+        let expected = named_by_outputs(&[commit.clone(), reward.clone()]).unwrap();
+        assert_eq!(expected, (commitment, Some([5; 32])));
+        let signed = |outputs: &[Output]| {
+            let raw = unfunded_transaction(outputs);
+            let mut tx = raw[..4].to_vec();
+            tx.push(1);
+            tx.extend_from_slice(&[9; 36]);
+            tx.push(0);
+            tx.extend_from_slice(&[0xfd, 0xff, 0xff, 0xff]);
+            tx.extend_from_slice(&raw[5..]);
+            tx
+        };
+        // Change before the commitment, or after the reward output: fine
+        let ok = [
+            vec![taproot_change.clone(), commit.clone(), reward.clone()],
+            vec![commit.clone(), reward.clone(), taproot_change.clone()],
+        ];
+        for outputs in ok {
+            ensure_names(&signed(&outputs), &expected).unwrap();
+        }
+        // A Taproot change output between them would take the reward
+        let wrong = signed(&[commit, taproot_change, reward]);
+        assert!(ensure_names(&wrong, &expected).is_err());
+    }
 
     #[test]
     fn base64_matches_rfc_4648() {
