@@ -66,10 +66,11 @@ async fn reconstruction() {
 }
 
 /// The reconstructor collects rows in passes of 4 s while a pass still gets rows, as the
-/// automatic reconstruction does (`ReconstructPolicy::collect_passes`): under load one 4 s pass
-/// need not reach every row. Cached lookups can have missed custodians (on Windows CI two passes
-/// got 118 of 127 rows), so before each further pass, the lookups of the rows still missing are
-/// dropped. Returns the rows pulled and a description of
+/// automatic reconstruction does (`ReconstructPolicy::collect_passes`), for at most 240 s: one
+/// 4 s pass need not reach every row (in a debug build on a Windows CI runner each pass checked
+/// about 22 rows, so five passes got 113 of 127). Cached lookups can have missed custodians (on
+/// Windows CI two passes once got 118 of 127 rows), so before each further pass, the lookups of
+/// the rows still missing are dropped. Returns the rows pulled and a description of
 /// the passes, with how many of the rows still missing some node holds.
 async fn collect(net: &Net, d: DataIndex) -> (usize, String) {
     let reconstructor = &net.reconstructor;
@@ -81,7 +82,8 @@ async fn collect(net: &Net, d: DataIndex) -> (usize, String) {
     };
     let mut passes = Vec::new();
     let mut pulled = 0;
-    for pass in 0..5 {
+    let deadline = Instant::now() + Duration::from_secs(240);
+    for pass in 0.. {
         if pass > 0 {
             for r in missing() {
                 reconstructor
@@ -93,7 +95,7 @@ async fn collect(net: &Net, d: DataIndex) -> (usize, String) {
             .collect_segment(d, Instant::now() + Duration::from_secs(4))
             .await;
         pulled += report.pulled;
-        let done = report.pulled == 0;
+        let done = report.pulled == 0 || Instant::now() >= deadline;
         passes.push(report);
         if done {
             break;
