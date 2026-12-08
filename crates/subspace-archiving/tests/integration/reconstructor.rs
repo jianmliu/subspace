@@ -1117,7 +1117,10 @@ fn v1_segment_headers_from_activation() {
     assert!(segments.len() >= 3);
     assert_eq!(segments[0].segment_header.segment_root(), None);
     for segment in &segments[1..] {
-        let root = segment.segment_header.segment_root().expect("V1 from segment 1");
+        let root = segment
+            .segment_header
+            .segment_root()
+            .expect("V1 from segment 1");
         assert_eq!(
             root,
             subspace_archiving::hash_commitments::segment_root(&segment.pieces, &erasure_coding)

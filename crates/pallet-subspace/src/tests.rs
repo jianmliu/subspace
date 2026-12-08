@@ -1622,7 +1622,10 @@ fn segment_roots_cutover_and_legacy_roots() {
             roots.clone(),
             digest
         ));
-        assert_eq!(crate::SegmentRoot::<Test>::get(SegmentIndex::ONE), Some(roots[1]));
+        assert_eq!(
+            crate::SegmentRoot::<Test>::get(SegmentIndex::ONE),
+            Some(roots[1])
+        );
         assert_eq!(crate::LegacySegmentRootsDigest::<Test>::get(), Some(digest));
         assert_err!(
             Subspace::set_legacy_segment_roots(RuntimeOrigin::root(), roots, digest),
