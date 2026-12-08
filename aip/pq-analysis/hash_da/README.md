@@ -35,7 +35,7 @@
   It adds an assumption: every record has an honest custodian who checks it and gossips a fraud proof in time. Its one-combination security argument has not been reviewed.
 - **Other options:**
   - keep KZG only for `Pending` blobs, with AIP-8's tripwire;
-  - prove the encoding with a STARK (section 8).
+  - prove the encoding with a STARK (section 8). Estimated at about 1–3 times KZG's writer cost, with a 0.2–0.4 MB proof per segment, but no fraud proofs and no honest-custodian assumption.
 
 ## 1. What is being replaced
 
@@ -195,6 +195,53 @@ Two consequences:
 - custody coverage, so that every record has an honest checker;
 - the security analysis above.
 
+## 8. STARK proofs of correct encoding
+
+Desk research of 2026-12-08, done by a research agent and not reproduced here. The FRIDA and FRIVail papers and the EIP-8479 text could not be read.
+
+**What is measured.** The only data-availability-specific benchmark is LeanDA ([post](https://ethresear.ch/t/leanda-design-and-benchmark/25642), [supplement](https://github.com/LongMeng-Crypto/PQ-DAS/blob/V2%2FV3-Demo/PQ-DAS%20Docs/Supplementary.md); i9-14900, 16 cores):
+- **What it proves:** rate-1/2 Reed–Solomon rows, cells hashed with Poseidon into row digests and column roots, and the codewords checked with one random inner product per row. That is the same Ligero-style check as our hybrid, but inside the proof.
+- **Throughput:** 907 KiB/s of proving, 621 KiB/s with encoding and Merkle building.
+
+| Payload | Proof | Proving | Verifying |
+|---|---|---|---|
+| 2.1 MiB | 327 KB | 3.8 s | 41 ms |
+| 8.5 MiB | 389–421 KB | 9.1–12.4 s | 40–50 ms |
+
+- **Where the cost goes:** hashing the whole codeword with Poseidon inside the proof, about 30 bytes per Poseidon call. The encoding check itself is cheap.
+
+**Other systems** (independent hash-proving benchmarks; most use conjectured-security parameters):
+- **Plonky3:** about 1.6–1.8 million Poseidon2 permutations per second on a 24-thread desktop, but only about 15,000 BLAKE3/s and about 2,000 Keccak/s.
+- **Stwo** (Circle STARK, M31): about 250,000–650,000 Poseidon2/s.
+- **Binius:** about 11,000 Keccak/s.
+- **WHIR:** a FRI replacement with small proofs (63 KiB at degree 2²² in its abstract).
+- **General-purpose zkVMs** (SP1, RISC Zero) hash far too slowly for 512 MiB. Their small final proofs are Groth16 or PLONK over pairings, so they are not post-quantum.
+
+**Estimated for one 128 MiB segment.** This is the agent's arithmetic from the sources, not measured:
+
+| Approach | Prover | Notes |
+|---|---|---|
+| KZG with FK20 (today) | 2,052 core-s | measured |
+| Hybrid, section 6 | about 12 core-s | measured; adds fraud proofs and an honest-custodian assumption |
+| ZODA | about 16 core-s | measured; about 1.1 MiB per sampler and segment |
+| LeanDA-style, 1D rate-1/2 extension | about 1,800–3,400 core-s | linear scaling of 0.6–1.2 MiB/s on 16 cores |
+| LeanDA-style over our 2D layout (512 MiB extended) | about 3,600–6,800 core-s | if all extended data is hashed in the proof |
+| Poseidon2 alone in Plonky3 (lower bound) | about 130–260 core-s | conjectured parameters; no encoding, no aggregation |
+
+- **Proof per segment:** about 15 proofs of 8.5 MiB each, about 6 MB. Recursive aggregation (leanVM, about 0.25 s per merge) brings this to one proof of about 0.2–0.4 MB, verified in about 30–50 ms.
+- **Download per node:** every node that checks the encoding downloads that proof plus its samples, so 0.2–0.5 MB per segment.
+
+**Security caveats:**
+- STARKs built with Fiat–Shamir from IOPs are proven secure in the quantum random-oracle model ([ePrint 2019/834](https://eprint.iacr.org/2019/834)). Grover roughly halves hash security. LeanVM's own README puts its 124-bit digests at about 62 bits against a quantum attacker.
+- The up-to-capacity proximity-gap conjectures behind many small proofs were refuted in 2025–26 ([ePrint 2025/2046](https://eprint.iacr.org/2025/2046); further papers seen only in abstracts).
+- The Ethereum Foundation [requires](https://blog.ethereum.org/2025/12/18/zkevm-security-foundations) 100-bit *provable* security by May 2026 and 128-bit by the end of 2026. In the provable regime, proofs roughly double in size.
+
+**What it means for us:**
+- A STARK-proved encoding costs about what KZG costs (about 1 to 3 times its 2,052 core-s), and the proof stays at a few hundred KB.
+- It gives a succinct, up-front validity proof, with no honest-custodian assumption and no fraud-proof window, and it is post-quantum.
+- But it is about 150–500 times the writer cost of the hybrid. It also brings a heavy proof stack (LeanVM or Plonky3, Poseidon) into the node, and its security parameters are still moving.
+- A FRIDA-style commitment, where the FRI/WHIR Merkle tree of the codeword is the commitment and nothing is hashed inside a proof, could be much cheaper. No benchmark at this size was found.
+
 ## 7. Next steps (step 1 continues)
 
 1. ~~Measure ZODA over a small field.~~ Superseded by the hybrid (section 6), whose sampling cost is close to KZG's without it.
@@ -206,6 +253,16 @@ Two consequences:
    - reduce fraud-proof size;
    - bind `y` to the segment header.
 5. Then decide, per component, whether AIP-6/7 move to hashes, and write the revisions.
+
+## 中文摘要（补充：STARK）
+
+- **实测数据**：唯一针对 DA 的 STARK 实测是以太坊的 LeanDA。它用 Poseidon 把整个码字哈希进证明，加上每行一次随机内积检查，与我们组合方案里的检查相同，只是放在证明里。16 核下证明速度约 0.9 MiB/s，8.5 MiB 数据的证明约 400 KB，验证约 45 ms；主要成本是在证明里做哈希，编码检查本身很便宜。
+- **按资料推算一个 128 MiB 段**（推算，不是实测）：
+  - 证明成本约 1,800–3,400 核秒（按我们的二维布局约 3,600–6,800），与 KZG 的 2,052 同一量级，是组合方案（约 12 核秒）的 150–500 倍；
+  - 递归聚合后每段一个 0.2–0.4 MB 的证明，验证 30–50 ms。
+- **优点**：提交时就给出简洁的正确性证明，不需要"诚实保管者"假设，也没有欺诈证明的时间窗口，且抗量子。
+- **缺点**：要把一整套证明系统（LeanVM 或 Plonky3 加 Poseidon）引入节点；安全参数还在变动：2025–26 年邻近间隙猜想被推翻，以太坊基金会要求 2026 年底前达到 128 位可证明安全，证明随之约大一倍。
+- **可能更便宜的方向**：FRIDA 式承诺，直接用码字的 FRI/WHIR Merkle 树做承诺、不在证明里做哈希，但目前找不到这个规模的实测。
 
 ## 中文摘要（补充：其他项目和组合方案）
 
