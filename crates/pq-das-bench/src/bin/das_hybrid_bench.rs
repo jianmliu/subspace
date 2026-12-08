@@ -4,10 +4,11 @@
 //! - Writer: 128 source records of 2^15 scalars, extended across records (column code, rate
 //!   1/2: 256 records) and within each record (row code: 2^16 s-bucket chunks), as the archiver
 //!   and plotting do. Commitment: AIP-8's record roots and segment root
-//!   (`subspace_archiving::hash_commitments`). Then `ρ` from the segment root (Fiat–Shamir) and
-//!   `y = X̃ ρ`, one scalar per source record, published with the commitment.
+//!   (`subspace_archiving::hash_commitments`). Then `ρ_1, ρ_2` from the segment root
+//!   (Fiat–Shamir) and `y_l = X̃ ρ_l`, one scalar per source record each, published with the
+//!   commitment.
 //! - Custodian of record `i`: (a) its chunks hash to its record root under the segment root;
-//!   (b) the record is a row codeword; (c) `<source_i, ρ> = (G y)_i`.
+//!   (b) the record is a row codeword; (c) `<source_i, ρ_l> = (G y_l)_i` for both `l`.
 //! - Sampler: a 16-chunk group with its path inside the record tree and the record's path to the
 //!   segment root; membership only.
 //! - Fraud proof: the record (source half), its path and `y`; verified by re-running the
@@ -32,6 +33,9 @@ const SOURCE_RECORDS: usize = 128;
 const RECORD_CHUNKS: usize = 1 << 15;
 const GROUP: usize = 16;
 const FIELD: usize = ScalarBytes::FULL_BYTES;
+/// Independent random linear combinations (`hybrid_security.md`: one is not enough when the
+/// writer can choose which records to withhold after seeing `ρ`).
+const COMBINATIONS: usize = 2;
 
 fn encode(ec: &ErasureCoding, source: &[Scalar]) -> Vec<Scalar> {
     let parity = ec.extend(source).expect("supported size");
@@ -60,9 +64,10 @@ fn random_scalar(rng: &mut impl rand::Rng) -> Scalar {
     Scalar::from(&b)
 }
 
-fn derive_rho(seed: &Blake3Hash) -> Vec<Scalar> {
+fn derive_rho(seed: &Blake3Hash, l: usize) -> Vec<Scalar> {
     let mut reader = blake3::Hasher::new_derive_key("pq-das/rlc")
         .update(seed.as_ref())
+        .update(&(l as u64).to_le_bytes())
         .finalize_xof();
     (0..RECORD_CHUNKS)
         .map(|_| {
@@ -82,7 +87,8 @@ struct Segment {
     records: Vec<Vec<Scalar>>,
     record_levels: Vec<Vec<Vec<Blake3Hash>>>,
     segment_levels: Vec<Vec<Blake3Hash>>,
-    y: Vec<Scalar>,
+    /// one `y = X̃ ρ_l` per combination
+    y: Vec<Vec<Scalar>>,
 }
 
 struct WriterTimes {
@@ -133,8 +139,12 @@ fn write(
     );
     let trees = t.elapsed();
     let t = Instant::now();
-    let rho = derive_rho(&root(&segment_levels));
-    let y: Vec<Scalar> = source.par_iter().map(|r| dot(r, &rho)).collect();
+    let y: Vec<Vec<Scalar>> = (0..COMBINATIONS)
+        .map(|l| {
+            let rho = derive_rho(&root(&segment_levels), l);
+            source.par_iter().map(|r| dot(r, &rho)).collect()
+        })
+        .collect();
     let rlc = t.elapsed();
     (
         Segment {
@@ -168,7 +178,7 @@ fn custodian_check(
     i: usize,
     record: &[Scalar],
     record_path: &[Blake3Hash],
-    y: &[Scalar],
+    y: &[Vec<Scalar>],
 ) -> Check {
     // (b) row codeword: re-extend the source half and compare the parity half
     let source: Vec<Scalar> = record.iter().step_by(2).copied().collect();
@@ -186,10 +196,12 @@ fn custodian_check(
         return Check::BadPath;
     }
     // (c) RLC: <source, ρ> = (G y)_i
-    let rho = derive_rho(segment_root);
-    let gy = encode(ec, y);
-    if dot(&source, &rho).to_bytes() != gy[i].to_bytes() {
-        return Check::RlcMismatch;
+    for (l, y_l) in y.iter().enumerate() {
+        let rho = derive_rho(segment_root, l);
+        let gy = encode(ec, y_l);
+        if dot(&source, &rho).to_bytes() != gy[i].to_bytes() {
+            return Check::RlcMismatch;
+        }
     }
     Check::Ok
 }
@@ -288,7 +300,7 @@ fn main() {
         &seg.y,
     );
 
-    let fraud_bytes = RECORD_CHUNKS * FIELD + 8 * 32 + SOURCE_RECORDS * FIELD;
+    let fraud_bytes = RECORD_CHUNKS * FIELD + 8 * 32 + COMBINATIONS * SOURCE_RECORDS * FIELD;
     println!(
         "# Hybrid hash-based DA on one data segment (128 records of 2^15 scalars, rate 1/2 both ways)\n"
     );
@@ -304,9 +316,9 @@ fn main() {
         w.rlc.as_secs_f64()
     );
     println!(
-        "| Published with the commitment | `y`: {} scalars, {} KiB | 6 KiB manifest |",
-        SOURCE_RECORDS,
-        SOURCE_RECORDS * FIELD / 1024
+        "| Published with the commitment | `y_1 … y_{COMBINATIONS}`: {} scalars, {} KiB | 6 KiB manifest |",
+        COMBINATIONS * SOURCE_RECORDS,
+        COMBINATIONS * SOURCE_RECORDS * FIELD / 1024
     );
     println!(
         "| Custodian check per record | {:.0} ms (re-extend, record tree, RLC); honest records accepted: {all_ok} | batched proof-set check 0.36 s, plus a 192 KiB proof set per record |",
