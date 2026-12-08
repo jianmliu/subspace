@@ -212,22 +212,38 @@ Once per era, for the era's last block at the archiving point, a 72-byte `OP_RET
 
 ### 8.2 Runtime: `pallet-bitcoin-timestamps`
 
-- **Built** in [`crates/pallet-bitcoin-timestamps`](../../crates/pallet-bitcoin-timestamps), wired into `subspace-runtime`, with the reward and pruning below, reverting timestamps whose Bitcoin block is reorganized away (reorganizations limited to 144 blocks), and benchmarked weights (implementation plan, Section 7); the relayer remains.
+- **Built** in [`crates/pallet-bitcoin-timestamps`](../../crates/pallet-bitcoin-timestamps), wired into `subspace-runtime`, with the reward and pruning below, reverting timestamps whose Bitcoin block is reorganized away (reorganizations limited to 144 blocks), and benchmarked weights (implementation plan, Section 7). The relayer is built too (Section 8.3).
 - **Header relay.** The pallet keeps a Bitcoin header chain from a checkpoint fixed at activation: anyone submits headers (`submit_headers`, unsigned, fee-free but rate-limited by requiring that each batch extend the stored best chain by at least one header). It checks proof of work, difficulty retargeting, and MTP, keeps the most-work branch, and prunes headers older than 4,032 blocks except those referenced by recorded timestamps. Babylon's Bitcoin light client module is the model. This relay is header-only; it is used for timestamps, not for anchors, which nodes check against their own follower.
 - **`submit_timestamp(era, tx, merkle_proof, block_hash)`**, unsigned. It checks that the block is on the stored chain with at least 6 confirmations, that the Merkle proof includes `tx`, that `tx` has the commitment for the era's block (number and hash match the canonical chain), and records `Timestamps[era] = (btc_height, btc_hash, MTP)`. It pays the fixed reward from the treasury to the reward address in an extra output tag of the commitment, first valid proof only. `ValidateUnsigned` rejects duplicates for a recorded era.
 - **Timeliness** (`MTP ≤ T(end of era) + S`) is recorded but not enforced by the runtime; it is evaluated by fresh nodes, light clients, and verifiers (AIP-2 Section 6). A runtime API `timestamps(from_era, to_era)` serves them.
 
-The reward recipient is in the Bitcoin transaction itself: the x-coordinate of the change output's Taproot key is the relayer's reward account. (A separate dust output would cost 43 vB and 330 sats more, about two thirds of a commitment's normal-time cost; [`timestamp_fees`](./timestamp_fees/).) (Alternatively, the extrinsic's signer is paid; that makes front-running the proof submission trivial, so it is not used.)
+The reward recipient is in the Bitcoin transaction itself: the key of the first Taproot output after the commitment, read as an account. (Alternatively, the extrinsic's signer is paid; that makes front-running the proof submission trivial, so it is not used.)
+
+- **Which output.** The plan was the change output's key, which costs nothing extra. That key is a Bitcoin wallet key, though, and nobody holds an sr25519 secret key for the Autonomys account with the same 32 bytes, so that reward could never be spent.
+- **What the relayer does.** It adds a Taproot output to the reward account's own public key, at the 330-sat dust limit. Bitcoin can never spend it. It costs 43 vB and 330 sats more, about two thirds of a commitment's normal-time cost ([`timestamp_fees`](./timestamp_fees/)).
+- **To keep the cheaper variant,** the pallet would need another way to claim the reward, for example a signature by the change key.
 
 ### 8.3 Relayer
 
-`aip2-relayer` runs next to a node and a Bitcoin Core wallet:
+`aip2-relayer` runs next to a node and a Bitcoin Core wallet. Built in [`crates/aip2-relayer`](../../crates/aip2-relayer).
 
-1. Watches archived blocks; at an era's last archived block, builds the commitment.
-2. Funds and signs a transaction with Core's wallet (`createrawtransaction`, `fundrawtransaction`, `signrawtransactionwithwallet`, `sendrawtransaction`), with replace-by-fee bumping if it is not included within 3 Bitcoin blocks.
-3. After 6 confirmations, gets the proof with `gettxoutproof`, submits the headers the pallet lacks, then `submit_timestamp`.
+1. Relays the headers the pallet lacks, from where its chain and Bitcoin Core's meet, up to 500 per step.
+2. For each era whose last block is 100 blocks deep (the archiving point) and that has no timestamp, builds the commitment from the era end the pallet recorded (`EraEnds`).
+3. Funds, signs and broadcasts a transaction with Core's wallet (`fundrawtransaction` with the change last and replace-by-fee, `signrawtransactionwithwallet`, `sendrawtransaction`). Its outputs are the commitment, the reward output (Section 8.2) and the change.
+4. The first fee rate is Core's estimate for 36 blocks, the 6 h slack. After each Bitcoin block without the transaction, `bumpfee` raises it 1.5 times, up to 1,500 sat/vB (AIP-2 Section 6). Every replaced id is kept, because any version may be mined.
+5. After 6 confirmations, once the pallet holds the block that deep, submits `submit_timestamp`. The Merkle branch is computed from the block's transaction ids (`getblock`), not taken from `gettxoutproof`.
+6. If a Bitcoin reorganization reverts the timestamp, proves the transaction again in its new block.
+7. Keeps what it posted in a state file, so a restart does not post again.
 
-Several independent relayers may run; only the first proof is rewarded, and a relayer that sees another's commitment on chain skips its own.
+Several independent relayers may run; only the first proof is rewarded. A relayer skips an era once the pallet has a timestamp for it. It does not look for another relayer's commitment in the mempool or in unproved blocks, so two relayers can both pay for the same era.
+
+**Tested** (`crates/aip2-relayer/tests/dev_chain.rs`) against the farmerless development chain over JSON-RPC. The chain runs `subspace-test-runtime`, which now includes the pallet at index 15 with eras of 20 blocks. Bitcoin is an in-memory regtest node in the test that mines real regtest blocks:
+- encodings equal the runtime's;
+- two eras are timestamped, both timely, each paying once to the named account;
+- fee bumps over four blocks without inclusion, and a restart from the state file;
+- a reorganization moves the commitment's block; the pallet reverts the timestamp, the relayer proves it again, and the reward is not paid twice.
+
+Bitcoin Core itself has not been run against it; its RPC client is checked on recorded replies only.
 
 ## 9. Test plan
 

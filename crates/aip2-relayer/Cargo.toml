@@ -1,0 +1,46 @@
+[package]
+name = "aip2-relayer"
+version = "0.1.0"
+authors = ["Jianming Liu"]
+edition.workspace = true
+license = "0BSD"
+description = "AIP-2 Section 6 relayer: relays Bitcoin headers to pallet-bitcoin-timestamps, posts each era's commitment to Bitcoin with a Bitcoin Core wallet, and submits its proof"
+publish = false
+include = [
+    "/src",
+    "/Cargo.toml",
+    "/README.md",
+]
+
+[[bin]]
+name = "aip2-relayer"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap = { workspace = true, features = ["derive", "env"] }
+hex = { workspace = true, features = ["std"] }
+jsonrpsee = { workspace = true, features = ["http-client", "ws-client"] }
+pallet-bitcoin-timestamps = { workspace = true, features = ["std"] }
+parity-scale-codec = { workspace = true, features = ["std"] }
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json.workspace = true
+sp-bitcoin-anchor = { workspace = true, features = ["std"] }
+sp-core = { workspace = true, features = ["std"] }
+sp-crypto-hashing = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
+
+[dev-dependencies]
+pallet-balances = { workspace = true, features = ["std"] }
+pallet-sudo = { workspace = true, features = ["std"] }
+sc-service.workspace = true
+sp-keyring.workspace = true
+subspace-runtime-primitives = { workspace = true, features = ["std"] }
+subspace-test-runtime.workspace = true
+subspace-test-service.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

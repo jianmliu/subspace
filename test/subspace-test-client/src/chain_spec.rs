@@ -111,6 +111,7 @@ fn create_genesis_config(
             dev_accounts: None,
         },
         transaction_payment: Default::default(),
+        bitcoin_timestamps: Default::default(),
         sudo: SudoConfig {
             // Assign network admin rights.
             key: Some(sudo_account.clone()),
