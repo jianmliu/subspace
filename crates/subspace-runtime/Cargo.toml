@@ -147,6 +147,7 @@ runtime-benchmarks = [
     "frame-system-benchmarking",
     "frame-system-benchmarking/runtime-benchmarks",
     "pallet-balances/runtime-benchmarks",
+    "pallet-bitcoin-timestamps/runtime-benchmarks",
     "pallet-collective/runtime-benchmarks",
     "pallet-democracy/runtime-benchmarks",
     "pallet-domains/runtime-benchmarks",

@@ -3,27 +3,28 @@
 //! four transactions of block 977,780. AIP-2 commitments are not on mainnet, so the commitment
 //! path is tested on regtest chains mined here.
 
-use crate::bitcoin::{
-    BlockHeader, Commitment, Hash256, Network, RETARGET_INTERVAL, compact_from_target,
-    has_proof_of_work, merkle_root_from_branch, parse_transaction, retarget_bits, sha256d,
-    target_from_compact,
-};
 use crate::mock::{
-    DEPTH, PERIOD, SLACK, Test, new_test_ext, rewards, set_can_pay, set_keep, set_now,
-    set_segment_header,
+    DEPTH, MAX_REORG_DEPTH, PERIOD, SLACK, Test, new_test_ext, rewards, set_can_pay, set_keep,
+    set_now, set_segment_header,
 };
 use crate::{
     BestHeader, CanonicalChain, Checkpoint, CheckpointHeight, EraEnds, Error, Event,
-    HashesAtHeight, Headers, Pallet, RawHeader, TimestampProof, Timestamps,
+    HashesAtHeight, Headers, Pallet, RawHeader, RewardedEras, TimestampProof, Timestamps,
+    TimestampsAtHeight,
 };
 use frame_support::pallet_prelude::ValidateUnsigned;
 use frame_support::traits::Hooks;
 use frame_support::{assert_noop, assert_ok};
 use frame_system::RawOrigin;
-use sp_core::{H256, U256};
+use sp_bitcoin_anchor::{
+    BlockHash, BtcHeader, Network, RETARGET_INTERVAL, TimestampCommitment, Transaction, U256,
+    compact_from_target, merkle_root_from_branch, retarget_bits, sha256d, target_from_compact,
+};
+use sp_core::H256;
 use sp_runtime::transaction_validity::TransactionSource;
 
 type BitcoinTimestamps = Pallet<Test>;
+type Hash256 = [u8; 32];
 type System = frame_system::Pallet<Test>;
 
 const FIRST_HEIGHT: u32 = 975_734;
@@ -39,7 +40,7 @@ fn mainnet_headers() -> Vec<RawHeader> {
     chunks.iter().map(|chunk| RawHeader(*chunk)).collect()
 }
 
-fn at(headers: &[RawHeader], height: u32) -> BlockHeader {
+fn at(headers: &[RawHeader], height: u32) -> BtcHeader {
     headers[(height - FIRST_HEIGHT) as usize].header()
 }
 
@@ -104,7 +105,7 @@ fn real_retarget_is_recomputed_exactly() {
     );
     // Every header has its work
     for raw in &headers {
-        assert!(has_proof_of_work(Network::Mainnet, &raw.header()));
+        assert!(Network::Mainnet.check_pow(&raw.header()).is_ok());
     }
 }
 
@@ -117,19 +118,19 @@ fn real_headers_are_relayed_across_a_retarget() {
 
         let (best, height) = BitcoinTimestamps::best().unwrap();
         assert_eq!(height, LAST_HEIGHT);
-        assert_eq!(best, at(&headers, LAST_HEIGHT).hash());
+        assert_eq!(best, at(&headers, LAST_HEIGHT).block_hash());
         // Every height is on the canonical chain, and the retarget block starts a new period
         for h in FIRST_HEIGHT + 10..=LAST_HEIGHT {
             assert_eq!(
                 CanonicalChain::<Test>::get(h),
-                Some(at(&headers, h).hash()),
+                Some(at(&headers, h).block_hash()),
                 "{h}"
             );
         }
-        let retarget = Headers::<Test>::get(at(&headers, RETARGET_HEIGHT).hash()).unwrap();
+        let retarget = Headers::<Test>::get(at(&headers, RETARGET_HEIGHT).block_hash()).unwrap();
         assert_eq!(retarget.epoch_start_time, retarget.header.time);
         assert_eq!(retarget.header.bits, 0x1701f0a3);
-        let before = Headers::<Test>::get(at(&headers, RETARGET_HEIGHT - 1).hash()).unwrap();
+        let before = Headers::<Test>::get(at(&headers, RETARGET_HEIGHT - 1).block_hash()).unwrap();
         assert_eq!(
             before.epoch_start_time,
             at(&headers, RETARGET_HEIGHT - RETARGET_INTERVAL).time
@@ -142,8 +143,10 @@ fn real_headers_are_relayed_across_a_retarget() {
 fn real_retarget_block_known_hash() {
     let headers = mainnet_headers();
     assert_eq!(
-        at(&headers, RETARGET_HEIGHT).hash(),
-        internal("0000000000000000000141189eb49e8b217f8e8dc9871358c4661d9f13f345cc")
+        at(&headers, RETARGET_HEIGHT).block_hash(),
+        BlockHash(internal(
+            "0000000000000000000141189eb49e8b217f8e8dc9871358c4661d9f13f345cc"
+        ))
     );
 }
 
@@ -160,7 +163,7 @@ fn tampered_real_headers_are_rejected() {
         assert_noop!(
             BitcoinTimestamps::submit_headers(
                 RawOrigin::None.into(),
-                vec![RawHeader(header.encode_raw())]
+                vec![RawHeader(header.to_bytes())]
             ),
             Error::<Test>::BadBits
         );
@@ -170,7 +173,7 @@ fn tampered_real_headers_are_rejected() {
         assert_noop!(
             BitcoinTimestamps::submit_headers(
                 RawOrigin::None.into(),
-                vec![RawHeader(header.encode_raw())]
+                vec![RawHeader(header.to_bytes())]
             ),
             Error::<Test>::InsufficientWork
         );
@@ -296,7 +299,7 @@ fn merkle_data() -> MerkleData {
 
 fn proof_of(data: &MerkleData, tx: &MerkleTx) -> TimestampProof {
     TimestampProof {
-        block_hash: internal(&data.hash),
+        block_hash: BlockHash(internal(&data.hash)),
         transaction: hex::decode(&tx.raw).unwrap(),
         index: tx.index,
         merkle_branch: tx
@@ -315,7 +318,7 @@ fn real_merkle_proofs_verify() {
     let data = merkle_data();
     assert_eq!(data.height, MERKLE_HEIGHT);
     let header = at(&headers, MERKLE_HEIGHT);
-    assert_eq!(header.hash(), internal(&data.hash));
+    assert_eq!(header.block_hash(), BlockHash(internal(&data.hash)));
     assert_eq!(header.merkle_root, internal(&data.merkle_root));
     let kinds: Vec<&str> = data
         .transactions
@@ -325,7 +328,7 @@ fn real_merkle_proofs_verify() {
     assert_eq!(kinds, ["coinbase", "segwit", "op_return", "last"]);
     for tx in &data.transactions {
         let raw = hex::decode(&tx.raw).unwrap();
-        let parsed = parse_transaction(&raw).unwrap();
+        let parsed = Transaction::parse(&raw).unwrap();
         assert_eq!(parsed.txid, internal(&tx.txid), "{}", tx.kind);
         if tx.kind == "segwit" {
             assert_eq!(&raw[4..6], &[0, 1]);
@@ -342,25 +345,25 @@ fn real_merkle_proofs_verify() {
         }
         let proof = proof_of(&data, tx);
         assert_eq!(
-            merkle_root_from_branch(&parsed.txid, proof.index, &proof.merkle_branch),
+            merkle_root_from_branch(parsed.txid, proof.index, &proof.merkle_branch),
             Some(header.merkle_root),
             "{}",
             tx.kind
         );
         // Another index, or one sibling changed, reaches another root
         assert_ne!(
-            merkle_root_from_branch(&parsed.txid, proof.index ^ 1, &proof.merkle_branch),
+            merkle_root_from_branch(parsed.txid, proof.index ^ 1, &proof.merkle_branch),
             Some(header.merkle_root)
         );
         let mut bad = proof.merkle_branch.clone();
         bad[5][0] ^= 1;
         assert_ne!(
-            merkle_root_from_branch(&parsed.txid, proof.index, &bad),
+            merkle_root_from_branch(parsed.txid, proof.index, &bad),
             Some(header.merkle_root)
         );
         // An index with bits beyond the branch is refused
         assert_eq!(
-            merkle_root_from_branch(&parsed.txid, proof.index | 1 << 20, &proof.merkle_branch),
+            merkle_root_from_branch(parsed.txid, proof.index | 1 << 20, &proof.merkle_branch),
             None
         );
     }
@@ -397,13 +400,13 @@ fn real_proofs_through_the_pallet() {
         let proof = proof_of(&data, &data.transactions[2]);
         // Too few confirmations: block 977,799 has two
         let mut shallow = proof.clone();
-        shallow.block_hash = at(&headers, LAST_HEIGHT - 1).hash();
+        shallow.block_hash = at(&headers, LAST_HEIGHT - 1).block_hash();
         assert_noop!(
             BitcoinTimestamps::submit_timestamp(RawOrigin::None.into(), shallow),
             Error::<Test>::NotConfirmed
         );
         let mut unknown = proof;
-        unknown.block_hash = [7; 32];
+        unknown.block_hash = BlockHash([7; 32]);
         assert_noop!(
             BitcoinTimestamps::submit_timestamp(RawOrigin::None.into(), unknown),
             Error::<Test>::UnknownBitcoinBlock
@@ -416,28 +419,28 @@ fn real_proofs_through_the_pallet() {
 const REGTEST_BITS: u32 = 0x207f_ffff;
 const T0: u32 = 1_700_000_000;
 
-fn mine(prev: Hash256, merkle_root: Hash256, time: u32) -> RawHeader {
-    let mut header = BlockHeader {
+fn mine(prev: BlockHash, merkle_root: Hash256, time: u32) -> RawHeader {
+    let mut header = BtcHeader {
         version: 4,
-        prev_block_hash: prev,
+        prev_blockhash: prev,
         merkle_root,
         time,
         bits: REGTEST_BITS,
         nonce: 0,
     };
-    while !has_proof_of_work(Network::Regtest, &header) {
+    while Network::Regtest.check_pow(&header).is_err() {
         header.nonce += 1;
     }
-    RawHeader(header.encode_raw())
+    RawHeader(header.to_bytes())
 }
 
 /// `count` headers on `prev`, ten minutes apart from `time`, with a distinct Merkle root each.
-fn mine_chain(prev: Hash256, time: u32, count: u32, salt: u8) -> Vec<RawHeader> {
+fn mine_chain(prev: BlockHash, time: u32, count: u32, salt: u8) -> Vec<RawHeader> {
     let mut out = Vec::new();
     let mut prev = prev;
     for i in 0..count {
         let raw = mine(prev, [salt.wrapping_add(i as u8); 32], time + 600 * i);
-        prev = raw.header().hash();
+        prev = raw.header().block_hash();
         out.push(raw);
     }
     out
@@ -448,13 +451,13 @@ fn regtest_checkpoint() -> Checkpoint {
     Checkpoint {
         network: Network::Regtest,
         height: 0,
-        headers: mine_chain([0; 32], T0, 11, 0),
+        headers: mine_chain(BlockHash([0; 32]), T0, 11, 0),
         epoch_start_time: None,
     }
 }
 
-fn tip_of(headers: &[RawHeader]) -> Hash256 {
-    headers.last().unwrap().header().hash()
+fn tip_of(headers: &[RawHeader]) -> BlockHash {
+    headers.last().unwrap().header().block_hash()
 }
 
 fn assert_canonical_consistent() {
@@ -465,7 +468,7 @@ fn assert_canonical_consistent() {
             Some(hash),
             "height {height}"
         );
-        hash = Headers::<Test>::get(hash).unwrap().header.prev_block_hash;
+        hash = Headers::<Test>::get(hash).unwrap().header.prev_blockhash;
     }
     assert_eq!(CanonicalChain::<Test>::get(best_height + 1), None);
 }
@@ -484,7 +487,7 @@ fn reorganizations_follow_the_most_work() {
         assert_eq!(BitcoinTimestamps::best(), Some((tip_of(&a), 15)));
 
         // A branch from height 12 that is longer: the canonical chain switches
-        let b = mine_chain(a[1].header().hash(), T0 + 7_900, 4, 200);
+        let b = mine_chain(a[1].header().block_hash(), T0 + 7_900, 4, 200);
         System::reset_events();
         assert_ok!(BitcoinTimestamps::submit_headers(
             RawOrigin::None.into(),
@@ -593,9 +596,9 @@ struct Committed {
 /// A Bitcoin block on `prev` at `time` holding a transaction with `commitment` at index 2 of 3,
 /// and `confirmations - 1` blocks on it.
 fn commit_in_block(
-    prev: Hash256,
+    prev: BlockHash,
     time: u32,
-    commitment: &Commitment,
+    commitment: &TimestampCommitment,
     confirmations: u32,
     salt: u8,
 ) -> Committed {
@@ -605,27 +608,27 @@ fn commit_in_block(
     ];
     let tx = transaction(
         &[
-            (0, commitment.script_pubkey()),
+            (0, commitment.to_script().to_vec()),
             (1_000, vec![0x00, 0x14, 7, 7]),
         ],
         salt.wrapping_add(2),
     );
     let txids: Vec<Hash256> = [&others[0], &others[1], &tx]
         .iter()
-        .map(|raw| parse_transaction(raw).unwrap().txid)
+        .map(|raw| Transaction::parse(raw).unwrap().txid)
         .collect();
     let (root, branch) = merkle(&txids, 2);
     let block = mine(prev, root, time);
     let mut headers = vec![block];
     headers.extend(mine_chain(
-        block.header().hash(),
+        block.header().block_hash(),
         time + 600,
         confirmations - 1,
         salt,
     ));
     Committed {
         proof: TimestampProof {
-            block_hash: block.header().hash(),
+            block_hash: block.header().block_hash(),
             transaction: tx,
             index: 2,
             merkle_branch: branch,
@@ -635,13 +638,13 @@ fn commit_in_block(
 }
 
 /// The commitment to era `era` as the chain recorded it.
-fn era_commitment(era: u32) -> Commitment {
+fn era_commitment(era: u32) -> TimestampCommitment {
     let end = EraEnds::<Test>::get(era).unwrap();
     let mut segment_header_prefix = [0; 24];
     if let Some(hash) = end.segment_header_hash {
         segment_header_prefix.copy_from_slice(&hash[..24]);
     }
-    Commitment {
+    TimestampCommitment {
         genesis_prefix: System::block_hash(0).as_ref()[..4].try_into().unwrap(),
         block_number: end.block_number,
         block_hash: end.block_hash.into(),
@@ -754,44 +757,44 @@ fn commitments_must_match_the_chain() {
         run_to_block(PERIOD + 1);
         set_now(u64::from(T0) + 1_000_000);
         let good = era_commitment(0);
-        let cases: Vec<(Commitment, Error<Test>)> = vec![
+        let cases: Vec<(TimestampCommitment, Error<Test>)> = vec![
             (
-                Commitment {
+                TimestampCommitment {
                     genesis_prefix: [1, 2, 3, 4],
                     ..good.clone()
                 },
                 Error::<Test>::WrongGenesis,
             ),
             (
-                Commitment {
+                TimestampCommitment {
                     block_number: PERIOD + 1,
                     ..good.clone()
                 },
                 Error::<Test>::UnknownEra,
             ),
             (
-                Commitment {
+                TimestampCommitment {
                     block_number: 2 * PERIOD,
                     ..good.clone()
                 },
                 Error::<Test>::UnknownEra,
             ),
             (
-                Commitment {
+                TimestampCommitment {
                     block_number: 0,
                     ..good.clone()
                 },
                 Error::<Test>::UnknownEra,
             ),
             (
-                Commitment {
+                TimestampCommitment {
                     block_hash: [9; 32],
                     ..good.clone()
                 },
                 Error::<Test>::CommitmentMismatch,
             ),
             (
-                Commitment {
+                TimestampCommitment {
                     segment_header_prefix: [0; 24],
                     ..good.clone()
                 },
@@ -899,11 +902,11 @@ fn p2tr_to(account: u64) -> Vec<u8> {
 }
 
 /// A Bitcoin block on `prev` at `time` whose only transaction is `tx`.
-fn block_with(prev: Hash256, time: u32, tx: Vec<u8>) -> (RawHeader, TimestampProof) {
-    let txid = parse_transaction(&tx).unwrap().txid;
+fn block_with(prev: BlockHash, time: u32, tx: Vec<u8>) -> (RawHeader, TimestampProof) {
+    let txid = Transaction::parse(&tx).unwrap().txid;
     let block = mine(prev, txid, time);
     let proof = TimestampProof {
-        block_hash: block.header().hash(),
+        block_hash: block.header().block_hash(),
         transaction: tx,
         index: 0,
         merkle_branch: vec![],
@@ -924,7 +927,7 @@ fn first_timestamp_pays_the_named_recipient() {
         let tx_low = transaction(
             &[
                 (500, p2tr_to(1)),
-                (0, c0.script_pubkey()),
+                (0, c0.to_script().to_vec()),
                 (330, p2tr_to(7)),
                 (330, p2tr_to(8)),
             ],
@@ -932,20 +935,20 @@ fn first_timestamp_pays_the_named_recipient() {
         );
         let tx_high = transaction(
             &[
-                (0, c0.script_pubkey()),
+                (0, c0.to_script().to_vec()),
                 (900, vec![0x00, 0x14, 1]),
                 (330, p2tr_to(42)),
             ],
             2,
         );
         let (low, low_proof) = block_with(base, T0 + 7_000 + 60, tx_low);
-        let filler = mine_chain(low.header().hash(), T0 + 7_000 + 700, 3, 90);
+        let filler = mine_chain(low.header().block_hash(), T0 + 7_000 + 700, 3, 90);
         let (high, high_proof) = block_with(tip_of(&filler), T0 + 7_000 + 3_000, tx_high);
         let mut headers = vec![low];
         headers.extend(filler);
         headers.push(high);
         headers.extend(mine_chain(
-            high.header().hash(),
+            high.header().block_hash(),
             T0 + 7_000 + 3_600,
             DEPTH,
             91,
@@ -982,11 +985,11 @@ fn first_timestamp_pays_the_named_recipient() {
         let (b1, p1) = block_with(
             tip,
             T0 + 7_000 + 9_000,
-            transaction(&[(0, c1.script_pubkey()), (5, vec![0x51])], 3),
+            transaction(&[(0, c1.to_script().to_vec()), (5, vec![0x51])], 3),
         );
         let mut h1 = vec![b1];
         h1.extend(mine_chain(
-            b1.header().hash(),
+            b1.header().block_hash(),
             T0 + 7_000 + 9_600,
             DEPTH,
             92,
@@ -1010,11 +1013,11 @@ fn first_timestamp_pays_the_named_recipient() {
         let (b2, p2) = block_with(
             tip,
             T0 + 7_000 + 15_000,
-            transaction(&[(0, c2.script_pubkey()), (330, p2tr_to(9))], 4),
+            transaction(&[(0, c2.to_script().to_vec()), (330, p2tr_to(9))], 4),
         );
         let mut h2 = vec![b2];
         h2.extend(mine_chain(
-            b2.header().hash(),
+            b2.header().block_hash(),
             T0 + 7_000 + 15_600,
             DEPTH,
             93,
@@ -1070,8 +1073,8 @@ fn old_headers_are_pruned() {
             assert_eq!(CanonicalChain::<Test>::get(h), None, "height {h}");
             assert_eq!(HashesAtHeight::<Test>::iter_prefix(h).count(), 0);
         }
-        assert!(Headers::<Test>::get(side[1].header().hash()).is_none());
-        assert!(Headers::<Test>::get(main[0].header().hash()).is_none());
+        assert!(Headers::<Test>::get(side[1].header().block_hash()).is_none());
+        assert!(Headers::<Test>::get(main[0].header().block_hash()).is_none());
         // What remains is consistent and can be extended, including the retarget context
         for h in best_height - 20..=best_height {
             let hash = CanonicalChain::<Test>::get(h).unwrap();
@@ -1087,7 +1090,7 @@ fn old_headers_are_pruned() {
         assert_noop!(
             BitcoinTimestamps::submit_headers(
                 RawOrigin::None.into(),
-                mine_chain(main[5].header().hash(), T0 + 99_000, 1, 3)
+                mine_chain(main[5].header().block_hash(), T0 + 99_000, 1, 3)
             ),
             Error::<Test>::UnknownParent
         );
@@ -1112,6 +1115,209 @@ fn assert_canonical_consistent_from(lowest: u32) {
             Some(hash),
             "height {height}"
         );
-        hash = Headers::<Test>::get(hash).unwrap().header.prev_block_hash;
+        hash = Headers::<Test>::get(hash).unwrap().header.prev_blockhash;
     }
+}
+
+// Bitcoin reorganizations after a timestamp
+
+#[test]
+fn reorganized_timestamps_are_reverted() {
+    let checkpoint = regtest_checkpoint();
+    let base = tip_of(&checkpoint.headers);
+    new_test_ext(Some(checkpoint)).execute_with(|| {
+        set_segment_header(Some([3; 32]));
+        run_to_block(2 * PERIOD + 1);
+        set_now(u64::from(T0) + 1_000_000);
+        let c0 = era_commitment(0);
+        let tx = transaction(&[(0, c0.to_script().to_vec()), (330, p2tr_to(9))], 1);
+
+        // Recorded at height 11, and its recipient paid
+        let (block, proof) = block_with(base, T0 + 7_000, tx.clone());
+        let mut headers = vec![block];
+        headers.extend(mine_chain(
+            block.header().block_hash(),
+            T0 + 7_600,
+            DEPTH - 1,
+            1,
+        ));
+        assert_ok!(BitcoinTimestamps::submit_headers(
+            RawOrigin::None.into(),
+            headers
+        ));
+        assert_ok!(BitcoinTimestamps::submit_timestamp(
+            RawOrigin::None.into(),
+            proof.clone()
+        ));
+        assert_eq!(rewards(), vec![(0, 9)]);
+        assert_eq!(
+            TimestampsAtHeight::<Test>::get(11).unwrap().to_vec(),
+            vec![0]
+        );
+
+        // A longer branch from the checkpoint without the transaction: the record is reverted
+        let side = mine_chain(base, T0 + 7_100, DEPTH + 1, 2);
+        System::reset_events();
+        assert_ok!(BitcoinTimestamps::submit_headers(
+            RawOrigin::None.into(),
+            side.clone()
+        ));
+        assert_eq!(
+            BitcoinTimestamps::best(),
+            Some((tip_of(&side), 10 + DEPTH + 1))
+        );
+        assert_eq!(Timestamps::<Test>::get(0), None);
+        assert_eq!(TimestampsAtHeight::<Test>::get(11), None);
+        assert!(RewardedEras::<Test>::contains_key(0));
+        assert!(System::events().iter().any(|r| {
+            r.event
+                == Event::TimestampReverted {
+                    era: 0,
+                    bitcoin_block_hash: proof.block_hash,
+                }
+                .into()
+        }));
+        assert!(!BitcoinTimestamps::is_timely(0));
+        // The old proof no longer counts
+        assert_noop!(
+            BitcoinTimestamps::submit_timestamp(RawOrigin::None.into(), proof),
+            Error::<Test>::NotCanonical
+        );
+
+        // The same transaction mined again on the new branch: recorded again, not paid again
+        let (again, again_proof) = block_with(tip_of(&side), T0 + 12_000, tx);
+        let mut headers = vec![again];
+        headers.extend(mine_chain(
+            again.header().block_hash(),
+            T0 + 12_600,
+            DEPTH - 1,
+            3,
+        ));
+        assert_ok!(BitcoinTimestamps::submit_headers(
+            RawOrigin::None.into(),
+            headers
+        ));
+        System::reset_events();
+        assert_ok!(BitcoinTimestamps::submit_timestamp(
+            RawOrigin::None.into(),
+            again_proof
+        ));
+        let height = 10 + DEPTH + 2;
+        assert_eq!(Timestamps::<Test>::get(0).unwrap().bitcoin_height, height);
+        assert_eq!(
+            TimestampsAtHeight::<Test>::get(height).unwrap().to_vec(),
+            vec![0]
+        );
+        assert_eq!(rewards(), vec![(0, 9)]);
+        assert!(!System::events().iter().any(|r| matches!(
+            r.event,
+            crate::mock::RuntimeEvent::BitcoinTimestamps(Event::TimestampRewarded { .. })
+        )));
+    });
+}
+
+#[test]
+fn deep_reorganizations_are_refused() {
+    let checkpoint = regtest_checkpoint();
+    let base = tip_of(&checkpoint.headers);
+    new_test_ext(Some(checkpoint)).execute_with(|| {
+        set_now(u64::from(T0) + 1_000_000);
+        let main = mine_chain(base, T0 + 7_000, MAX_REORG_DEPTH + 2, 1);
+        assert_ok!(BitcoinTimestamps::submit_headers(
+            RawOrigin::None.into(),
+            main.clone()
+        ));
+        let best = BitcoinTimestamps::best().unwrap();
+        assert_eq!(best.1, 10 + MAX_REORG_DEPTH + 2);
+
+        // A heavier branch from the checkpoint would replace 17 blocks: refused, in the pool too
+        let deep = mine_chain(base, T0 + 7_100, MAX_REORG_DEPTH + 3, 2);
+        let (stored, overtaking) = deep.split_at(deep.len() - 1);
+        // Not heavier yet: stored as a side branch
+        assert_ok!(BitcoinTimestamps::submit_headers(
+            RawOrigin::None.into(),
+            stored.to_vec()
+        ));
+        assert_eq!(BitcoinTimestamps::best(), Some(best));
+        assert_noop!(
+            BitcoinTimestamps::submit_headers(RawOrigin::None.into(), overtaking.to_vec()),
+            Error::<Test>::ReorgTooDeep
+        );
+        assert!(
+            BitcoinTimestamps::validate_unsigned(
+                TransactionSource::External,
+                &crate::Call::submit_headers {
+                    headers: overtaking.to_vec()
+                }
+            )
+            .is_err()
+        );
+
+        // A branch replacing exactly `MaxReorgDepth` blocks is followed
+        let fork_parent = main[1].header().block_hash();
+        let ok = mine_chain(fork_parent, T0 + 7_200, MAX_REORG_DEPTH + 1, 3);
+        assert_ok!(BitcoinTimestamps::submit_headers(
+            RawOrigin::None.into(),
+            ok.clone()
+        ));
+        assert_eq!(
+            BitcoinTimestamps::best(),
+            Some((tip_of(&ok), 10 + MAX_REORG_DEPTH + 3))
+        );
+        assert_canonical_consistent();
+    });
+}
+
+#[test]
+fn timestamps_per_bitcoin_block_are_bounded() {
+    let checkpoint = regtest_checkpoint();
+    let base = tip_of(&checkpoint.headers);
+    new_test_ext(Some(checkpoint)).execute_with(|| {
+        set_segment_header(Some([3; 32]));
+        run_to_block(5 * PERIOD + 1);
+        set_now(u64::from(T0) + 1_000_000);
+        // Eras 0 to 4 committed in one block; the mock allows 4 per block
+        let txs: Vec<Vec<u8>> = (0..5)
+            .map(|era| transaction(&[(0, era_commitment(era).to_script().to_vec())], era as u8))
+            .collect();
+        let txids: Vec<Hash256> = txs
+            .iter()
+            .map(|raw| Transaction::parse(raw).unwrap().txid)
+            .collect();
+        let block = mine(base, merkle(&txids, 0).0, T0 + 7_000);
+        let mut headers = vec![block];
+        headers.extend(mine_chain(
+            block.header().block_hash(),
+            T0 + 7_600,
+            DEPTH - 1,
+            1,
+        ));
+        assert_ok!(BitcoinTimestamps::submit_headers(
+            RawOrigin::None.into(),
+            headers
+        ));
+        for (index, tx) in txs.into_iter().enumerate() {
+            let proof = TimestampProof {
+                block_hash: block.header().block_hash(),
+                transaction: tx,
+                index: index as u32,
+                merkle_branch: merkle(&txids, index).1,
+            };
+            if index < 4 {
+                assert_ok!(BitcoinTimestamps::submit_timestamp(
+                    RawOrigin::None.into(),
+                    proof
+                ));
+            } else {
+                assert_noop!(
+                    BitcoinTimestamps::submit_timestamp(RawOrigin::None.into(), proof),
+                    Error::<Test>::TooManyTimestampsInBlock
+                );
+            }
+        }
+        assert_eq!(
+            TimestampsAtHeight::<Test>::get(11).unwrap().to_vec(),
+            vec![0, 1, 2, 3]
+        );
+    });
 }

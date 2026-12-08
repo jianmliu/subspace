@@ -1,5 +1,6 @@
 pub mod frame_system;
 pub mod pallet_balances;
+pub mod pallet_bitcoin_timestamps;
 pub mod pallet_collective;
 pub mod pallet_domains;
 pub mod pallet_messenger;

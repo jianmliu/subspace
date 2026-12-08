@@ -27,7 +27,7 @@ fn genesis_header() {
     assert_eq!(h.check_pow(), Ok(()));
     // One transaction: the Merkle root is the coinbase txid, with an empty branch.
     let txid = display_hash(GENESIS_COINBASE_TXID).0;
-    assert_eq!(merkle_root_from_branch(txid, 0, &[]), h.merkle_root);
+    assert_eq!(merkle_root_from_branch(txid, 0, &[]), Some(h.merkle_root));
     // A changed nonce fails proof of work.
     let mut bad = h;
     bad.nonce ^= 1;

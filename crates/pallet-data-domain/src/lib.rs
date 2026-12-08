@@ -23,6 +23,8 @@
 
 extern crate alloc;
 
+#[cfg(feature = "runtime-benchmarks")]
+mod benchmarking;
 pub mod challenges;
 pub mod merkle;
 #[cfg(test)]
@@ -31,12 +33,27 @@ mod mock;
 mod tests;
 #[cfg(test)]
 mod tests_challenges;
+pub mod weights;
 
 pub use pallet::*;
+pub use weights::WeightInfo;
+
+/// What a runtime prepares for the benchmarks. Always part of `Config` (not only with
+/// `runtime-benchmarks`), so that crates implementing `Config` do not need the feature when
+/// another crate turns it on.
+pub trait BenchmarkHelper {
+    /// Makes `Config::Randomness` usable in a benchmark's empty state (for example, sets the
+    /// block randomness it reads).
+    fn prepare_randomness();
+}
+
+impl BenchmarkHelper for () {
+    fn prepare_randomness() {}
+}
 
 #[frame_support::pallet]
 pub mod pallet {
-    use crate::merkle;
+    use crate::{WeightInfo, merkle};
     use alloc::vec::Vec;
     use frame_support::PalletId;
     use frame_support::pallet_prelude::*;
@@ -324,9 +341,18 @@ pub mod pallet {
         /// `d_pub`, the reader's deposit for a publish challenge.
         #[pallet::constant]
         type PublishDeposit: Get<BalanceOf<Self>>;
+        /// Publish challenges open at once, `3 · T_pub / 2` (AIP-4 Section 5a): further
+        /// openings are refused until some resolve, so that answers that are due fit in the
+        /// blocks before their deadlines.
+        #[pallet::constant]
+        type MaxOpenPublishChallenges: Get<u32>;
         /// Blocks an exited operator's bond stays locked after its last replica (about `P_c`).
         #[pallet::constant]
         type ExitDelay: Get<BlockNumberFor<Self>>;
+        /// Weights of the calls (`weights.rs`, from `benchmarking.rs`).
+        type WeightInfo: crate::WeightInfo;
+        /// Benchmark set-up the runtime provides (`()` outside benchmarks).
+        type BenchmarkHelper: crate::BenchmarkHelper;
     }
 
     #[pallet::pallet]
@@ -373,6 +399,9 @@ pub mod pallet {
         StorageMap<_, Twox64Concat, u64, crate::challenges::PublishChallenge<T>, OptionQuery>;
     #[pallet::storage]
     pub type NextPublishChallenge<T> = StorageValue<_, u64, ValueQuery>;
+    /// Number of entries in [`PublishChallenges`], at most `MaxOpenPublishChallenges`.
+    #[pallet::storage]
+    pub type OpenPublishChallenges<T> = StorageValue<_, u32, ValueQuery>;
     /// Slashed and forfeited funds kept in the pallet account (a treasury in a real
     /// deployment).
     #[pallet::storage]
@@ -520,6 +549,8 @@ pub mod pallet {
         NothingToMigrate,
         BadPublishAnswer,
         BadRecordIndex,
+        /// `MaxOpenPublishChallenges` publish challenges are open; retry after some resolve.
+        TooManyPublishChallenges,
     }
 
     fn mib(size: u64) -> u64 {
@@ -888,7 +919,7 @@ pub mod pallet {
     impl<T: Config> Pallet<T> {
         /// Registers the caller as a storage operator with `bond`.
         #[pallet::call_index(0)]
-        #[pallet::weight(Weight::from_parts(50_000_000, 0))]
+        #[pallet::weight(T::WeightInfo::register())]
         pub fn register(
             origin: OriginFor<T>,
             bond: BalanceOf<T>,
@@ -929,7 +960,7 @@ pub mod pallet {
         }
 
         #[pallet::call_index(1)]
-        #[pallet::weight(Weight::from_parts(30_000_000, 0))]
+        #[pallet::weight(T::WeightInfo::bond_more())]
         pub fn bond_more(origin: OriginFor<T>, amount: BalanceOf<T>) -> DispatchResult {
             let who = ensure_signed(origin)?;
             let id = OperatorOf::<T>::get(&who).ok_or(Error::<T>::NotOperator)?;
@@ -945,7 +976,7 @@ pub mod pallet {
 
         /// Withdraws free bond only, keeping at least the minimum.
         #[pallet::call_index(2)]
-        #[pallet::weight(Weight::from_parts(30_000_000, 0))]
+        #[pallet::weight(T::WeightInfo::bond_less())]
         pub fn bond_less(origin: OriginFor<T>, amount: BalanceOf<T>) -> DispatchResult {
             let who = ensure_signed(origin)?;
             let id = OperatorOf::<T>::get(&who).ok_or(Error::<T>::NotOperator)?;
@@ -968,7 +999,7 @@ pub mod pallet {
         /// Stops new assignments. (Repair of held replicas is step 3; until then an exiting
         /// operator withdraws once its objects have ended.)
         #[pallet::call_index(3)]
-        #[pallet::weight(Weight::from_parts(30_000_000, 0))]
+        #[pallet::weight(T::WeightInfo::request_exit())]
         pub fn request_exit(origin: OriginFor<T>) -> DispatchResult {
             let who = ensure_signed(origin)?;
             let id = OperatorOf::<T>::get(&who).ok_or(Error::<T>::NotOperator)?;
@@ -979,7 +1010,7 @@ pub mod pallet {
         }
 
         #[pallet::call_index(4)]
-        #[pallet::weight(Weight::from_parts(40_000_000, 0))]
+        #[pallet::weight(T::WeightInfo::withdraw())]
         pub fn withdraw(origin: OriginFor<T>) -> DispatchResult {
             let who = ensure_signed(origin)?;
             let id = OperatorOf::<T>::get(&who).ok_or(Error::<T>::NotOperator)?;
@@ -1007,7 +1038,7 @@ pub mod pallet {
 
         /// Creates an object, assigns `r` replicas, and prepays the lease.
         #[pallet::call_index(5)]
-        #[pallet::weight(Weight::from_parts(200_000_000, 0).saturating_add(Weight::from_parts(20_000 * commitments.len() as u64, 0)))]
+        #[pallet::weight(T::WeightInfo::create(commitments.len() as u32))]
         #[allow(clippy::too_many_arguments)]
         pub fn create(
             origin: OriginFor<T>,
@@ -1037,7 +1068,7 @@ pub mod pallet {
 
         /// An assigned operator confirms it holds the data, checked against the commitments.
         #[pallet::call_index(6)]
-        #[pallet::weight(Weight::from_parts(60_000_000, 0))]
+        #[pallet::weight(T::WeightInfo::receipt())]
         pub fn receipt(origin: OriginFor<T>, object: ObjectId) -> DispatchResult {
             let who = ensure_signed(origin)?;
             let op_id = OperatorOf::<T>::get(&who).ok_or(Error::<T>::NotOperator)?;
@@ -1069,7 +1100,7 @@ pub mod pallet {
 
         /// A new version of a Mutable object; the handle moves when it goes `Live`.
         #[pallet::call_index(7)]
-        #[pallet::weight(Weight::from_parts(200_000_000, 0).saturating_add(Weight::from_parts(20_000 * commitments.len() as u64, 0)))]
+        #[pallet::weight(T::WeightInfo::update(commitments.len() as u32))]
         pub fn update(
             origin: OriginFor<T>,
             key: H256,
@@ -1104,7 +1135,7 @@ pub mod pallet {
         /// Releases an object: by its owner (Mutable, or Sealed `OnRelease`), or by anyone for
         /// Sealed `AtHeight` once the height is reached, or once the lease has run out.
         #[pallet::call_index(8)]
-        #[pallet::weight(Weight::from_parts(150_000_000, 0))]
+        #[pallet::weight(T::WeightInfo::release())]
         pub fn release(origin: OriginFor<T>, object: ObjectId) -> DispatchResult {
             let who = ensure_signed(origin)?;
             let mut obj = Objects::<T>::get(object).ok_or(Error::<T>::UnknownObject)?;
@@ -1130,7 +1161,7 @@ pub mod pallet {
 
         /// Pays replicas what they have accrued.
         #[pallet::call_index(9)]
-        #[pallet::weight(Weight::from_parts(80_000_000, 0))]
+        #[pallet::weight(T::WeightInfo::claim())]
         pub fn claim(origin: OriginFor<T>, object: ObjectId) -> DispatchResult {
             ensure_signed(origin)?;
             let mut obj = Objects::<T>::get(object).ok_or(Error::<T>::UnknownObject)?;
@@ -1141,7 +1172,7 @@ pub mod pallet {
 
         /// Cancels an object whose receipts did not arrive in time; refunds the whole lease.
         #[pallet::call_index(10)]
-        #[pallet::weight(Weight::from_parts(150_000_000, 0))]
+        #[pallet::weight(T::WeightInfo::cancel_expired())]
         pub fn cancel_expired(origin: OriginFor<T>, object: ObjectId) -> DispatchResult {
             ensure_signed(origin)?;
             let mut obj = Objects::<T>::get(object).ok_or(Error::<T>::UnknownObject)?;
@@ -1162,7 +1193,7 @@ pub mod pallet {
 
         /// Commits a retrieval challenge against `operator`'s replica of `object`.
         #[pallet::call_index(11)]
-        #[pallet::weight(Weight::from_parts(80_000_000, 0))]
+        #[pallet::weight(T::WeightInfo::challenge_commit())]
         pub fn challenge_commit(
             origin: OriginFor<T>,
             object: ObjectId,
@@ -1178,7 +1209,7 @@ pub mod pallet {
         /// Publishes the challenge after the beacon block: salt, the record commitment with
         /// its path, `β`, ciphertexts, and the key hash.
         #[pallet::call_index(12)]
-        #[pallet::weight(Weight::from_parts(150_000_000 + 2_000_000 * betas.len() as u64, 0))]
+        #[pallet::weight(T::WeightInfo::challenge_publish((betas.len().max(cts.len()) as u32).min(T::MaxWidth::get())))]
         #[allow(clippy::too_many_arguments)]
         pub fn challenge_publish(
             origin: OriginFor<T>,
@@ -1196,7 +1227,7 @@ pub mod pallet {
 
         /// The replica answers with the key: one hash.
         #[pallet::call_index(13)]
-        #[pallet::weight(Weight::from_parts(60_000_000, 0))]
+        #[pallet::weight(T::WeightInfo::challenge_answer())]
         pub fn challenge_answer(
             origin: OriginFor<T>,
             id: [u8; 32],
@@ -1208,7 +1239,7 @@ pub mod pallet {
 
         /// D1: the replica shows `f(α_j) = β ≠ β_j`.
         #[pallet::call_index(14)]
-        #[pallet::weight(Weight::from_parts(500_000_000, 0))]
+        #[pallet::weight(T::WeightInfo::challenge_dispute_value(T::MaxWidth::get()))]
         pub fn challenge_dispute_value(
             origin: OriginFor<T>,
             id: [u8; 32],
@@ -1222,7 +1253,7 @@ pub mod pallet {
 
         /// D2: the replica submits openings at every point.
         #[pallet::call_index(15)]
-        #[pallet::weight(Weight::from_parts(800_000_000 * proofs.len() as u64, 0))]
+        #[pallet::weight(T::WeightInfo::challenge_dispute_key(proofs.len() as u32))]
         pub fn challenge_dispute_key(
             origin: OriginFor<T>,
             id: [u8; 32],
@@ -1234,7 +1265,7 @@ pub mod pallet {
 
         /// Anyone, after a deadline: `Abandoned`, `Failed`, or `Void`.
         #[pallet::call_index(16)]
-        #[pallet::weight(Weight::from_parts(200_000_000, 0))]
+        #[pallet::weight(T::WeightInfo::challenge_resolve())]
         pub fn challenge_resolve(origin: OriginFor<T>, id: [u8; 32]) -> DispatchResult {
             ensure_signed(origin)?;
             Self::do_challenge_resolve(id)
@@ -1242,7 +1273,7 @@ pub mod pallet {
 
         /// Anyone: assigns a replacement for an exiting operator's replica.
         #[pallet::call_index(17)]
-        #[pallet::weight(Weight::from_parts(200_000_000, 0))]
+        #[pallet::weight(T::WeightInfo::migrate())]
         pub fn migrate(
             origin: OriginFor<T>,
             operator: OperatorId,
@@ -1255,7 +1286,7 @@ pub mod pallet {
         // ---- publish challenges (AIP-4 Section 5a) ----
 
         #[pallet::call_index(18)]
-        #[pallet::weight(Weight::from_parts(80_000_000, 0))]
+        #[pallet::weight(T::WeightInfo::publish_open())]
         pub fn publish_open(
             origin: OriginFor<T>,
             object: ObjectId,
@@ -1268,7 +1299,7 @@ pub mod pallet {
 
         /// The replica publishes the record in this block, checked against its commitment.
         #[pallet::call_index(19)]
-        #[pallet::weight(Weight::from_parts(2_000_000_000, 0))]
+        #[pallet::weight(T::WeightInfo::publish_answer())]
         pub fn publish_answer(
             origin: OriginFor<T>,
             id: u64,
@@ -1279,7 +1310,7 @@ pub mod pallet {
         }
 
         #[pallet::call_index(20)]
-        #[pallet::weight(Weight::from_parts(200_000_000, 0))]
+        #[pallet::weight(T::WeightInfo::publish_resolve())]
         pub fn publish_resolve(origin: OriginFor<T>, id: u64) -> DispatchResult {
             ensure_signed(origin)?;
             Self::do_publish_resolve(id)

@@ -126,7 +126,7 @@ Time to `Live` is bound by the writer's preparation (two MSMs per record), as `p
 
 ## Proposed AIP-4 changes
 
-Adopted in AIP-4 (Section 5a, Section 9 and Costs) on 2026-12-07. The cap on open publish challenges is not yet in the pallet.
+Adopted in AIP-4 (Section 5a, Section 9 and Costs) on 2026-12-07. The cap on open publish challenges is now in the pallet ([`poc5_weights/`](../poc5_weights/)).
 
 1. **Costs, "On-chain verification"**: add the Wasm figures. Proposed wording: "in disputes 0.85 ms (D1) or 1.3 ms per constraint (D2) natively, about 9 ms and 11 ms per constraint in the Wasm runtime without host functions; a publish answer 10.3 ms natively, about 50 ms in Wasm, plus 1 MiB of block space (measured in PoC-5 step 5). Weights must be set from the Wasm figures unless the pairing host functions are registered."
 2. **Section 5a, block space**: "A Data Domain block holds a bounded number of publish answers (three per block with 5 MiB blocks and 75% for normal extrinsics). A replica whose answer is not included retries in the next block; `T_pub` must leave room for the answers due in the same blocks, and the runtime limits the publish challenges open at once (proposed: `3 · T_pub / 2` per domain, further openings rejected until some resolve), so that an answer due cannot be crowded out." This needs a cap in the pallet (not in the PoC yet).
@@ -135,8 +135,7 @@ Adopted in AIP-4 (Section 5a, Section 9 and Costs) on 2026-12-07. The cap on ope
 
 ## Open issues
 
-- Real weights: a `benchmarking.rs` for the pallet and benchmarks on reference hardware (this machine is shared; heavier load tripled the Wasm times).
-- The cap on open publish challenges (proposal 2) and a test that floods publish challenges against one replica.
+- Benchmarks on reference hardware. (The pallet now has FRAME benchmarks and benchmarked weights, and the cap on open publish challenges with a test that opens challenges up to it: [`poc5_weights/`](../poc5_weights/).)
 - HTTP transport and a `Chain` over JSON-RPC for out-of-process operators; operator state persistence; the "answer late" and "collude" fault modes (from step 4).
 - Audit duty assignment by the runtime and penalties for skipped duties (step 3 simplification).
 - Fees on the real chain: the dynamic storage fee for a 1 MiB answer.
