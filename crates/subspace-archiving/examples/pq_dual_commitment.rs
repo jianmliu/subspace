@@ -21,7 +21,7 @@ use subspace_archiving::hash_commitments::{
 use subspace_core_primitives::ScalarBytes;
 use subspace_core_primitives::hashes::blake3_254_hash_to_scalar;
 use subspace_core_primitives::pieces::{Piece, Record, RecordCommitment, RecordWitness};
-use subspace_core_primitives::segments::{ArchivedHistorySegment, SegmentHeader};
+use subspace_core_primitives::segments::ArchivedHistorySegment;
 use subspace_erasure_coding::ErasureCoding;
 use subspace_kzg::{Commitment, Kzg, Scalar, Witness};
 
@@ -55,9 +55,7 @@ fn main() {
         .first()
         .expect("140 MiB fills at least one segment");
     let archived_segments = outcome.archived_segments.len();
-    let SegmentHeader::V0 {
-        segment_commitment, ..
-    } = segment.segment_header;
+    let segment_commitment = segment.segment_header.segment_commitment();
     let pieces: &ArchivedHistorySegment = &segment.pieces;
 
     // 2. Hash commitments for the segment.

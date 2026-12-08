@@ -233,6 +233,10 @@ sp_api::impl_runtime_apis! {
         )> {
             unreachable!()
         }
+
+        fn segment_roots_from() -> Option<subspace_core_primitives::segments::SegmentIndex> {
+            unreachable!()
+        }
     }
 
     impl sp_domains::DomainsApi<Block, DomainHeader> for Runtime {

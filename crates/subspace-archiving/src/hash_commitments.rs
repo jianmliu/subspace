@@ -149,6 +149,24 @@ pub fn segment_tree(record_roots: &[Blake3Hash]) -> Vec<Vec<Blake3Hash>> {
     tree_levels(record_roots.iter().map(record_leaf).collect())
 }
 
+/// Segment root of an archived segment (the record roots are not kept).
+pub fn segment_root(
+    segment: &ArchivedHistorySegment,
+    erasure_coding: &ErasureCoding,
+) -> Blake3Hash {
+    #[cfg(feature = "parallel")]
+    let record_roots: Vec<Blake3Hash> = segment
+        .par_iter()
+        .map(|piece| record_root(piece.record(), erasure_coding))
+        .collect();
+    #[cfg(not(feature = "parallel"))]
+    let record_roots: Vec<Blake3Hash> = segment
+        .iter()
+        .map(|piece| record_root(piece.record(), erasure_coding))
+        .collect();
+    root(&segment_tree(&record_roots))
+}
+
 /// Per-piece data of the dual commitment: the record root and its path to the segment root
 /// (`32 + 8 × 32` = 288 bytes).
 #[derive(Debug, Clone, PartialEq, Eq)]

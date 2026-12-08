@@ -467,6 +467,35 @@ pub enum SegmentHeader {
         /// Last archived block
         last_archived_block: LastArchivedBlock,
     },
+    /// V1 (AIP-8): V0 plus a BLAKE3 Merkle root over the segment's record roots, a commitment to
+    /// the same pieces that does not rest on elliptic curves
+    #[codec(index = 1)]
+    #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+    V1 {
+        /// Segment index
+        segment_index: SegmentIndex,
+        /// Root of commitments of all records in a segment.
+        segment_commitment: SegmentCommitment,
+        /// BLAKE3 Merkle root over the record roots of the segment (AIP-8, Section 1)
+        segment_root: Blake3Hash,
+        /// Hash of the segment header of the previous segment
+        prev_segment_header_hash: Blake3Hash,
+        /// Last archived block
+        last_archived_block: LastArchivedBlock,
+    },
+}
+
+/// AIP-8: the digest recomputing parties compare for the roots of the segments archived before
+/// the cutover, `BLAKE3("pq-dual/legacy" ‖ S_c ‖ root_0 ‖ … ‖ root_{S_c − 1})` with `S_c` as 8
+/// bytes little-endian.
+pub fn legacy_segment_roots_digest(segment_roots: &[Blake3Hash]) -> Blake3Hash {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"pq-dual/legacy");
+    hasher.update(&(segment_roots.len() as u64).to_le_bytes());
+    for root in segment_roots {
+        hasher.update(root.as_ref());
+    }
+    Blake3Hash::from(*hasher.finalize().as_bytes())
 }
 
 impl SegmentHeader {
@@ -478,7 +507,15 @@ impl SegmentHeader {
     /// Segment index
     pub fn segment_index(&self) -> SegmentIndex {
         match self {
-            Self::V0 { segment_index, .. } => *segment_index,
+            Self::V0 { segment_index, .. } | Self::V1 { segment_index, .. } => *segment_index,
+        }
+    }
+
+    /// AIP-8: hash root of the segment, present from the cutover segment on
+    pub fn segment_root(&self) -> Option<Blake3Hash> {
+        match self {
+            Self::V0 { .. } => None,
+            Self::V1 { segment_root, .. } => Some(*segment_root),
         }
     }
 
@@ -486,6 +523,9 @@ impl SegmentHeader {
     pub fn segment_commitment(&self) -> SegmentCommitment {
         match self {
             Self::V0 {
+                segment_commitment, ..
+            }
+            | Self::V1 {
                 segment_commitment, ..
             } => *segment_commitment,
         }
@@ -497,6 +537,10 @@ impl SegmentHeader {
             Self::V0 {
                 prev_segment_header_hash,
                 ..
+            }
+            | Self::V1 {
+                prev_segment_header_hash,
+                ..
             } => *prev_segment_header_hash,
         }
     }
@@ -505,6 +549,10 @@ impl SegmentHeader {
     pub fn last_archived_block(&self) -> LastArchivedBlock {
         match self {
             Self::V0 {
+                last_archived_block,
+                ..
+            }
+            | Self::V1 {
                 last_archived_block,
                 ..
             } => *last_archived_block,

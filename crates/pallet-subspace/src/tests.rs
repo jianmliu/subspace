@@ -1543,3 +1543,90 @@ fn set_pot_slot_iterations_works() {
         );
     });
 }
+
+/// AIP-8: a V1 header records its root and the cutover; legacy roots are accepted only for the
+/// segments before the cutover and with a matching digest.
+#[test]
+fn segment_roots_cutover_and_legacy_roots() {
+    use subspace_core_primitives::hashes::Blake3Hash;
+    use subspace_core_primitives::segments::{SegmentHeader, legacy_segment_roots_digest};
+    new_test_ext(allow_all_pot_extension()).execute_with(|| {
+        let keypair = Keypair::generate();
+        progress_to_block(&keypair, 1, 1);
+
+        // Legacy roots before any cutover are refused
+        let roots = vec![Blake3Hash::from([1; 32]), Blake3Hash::from([2; 32])];
+        let digest = legacy_segment_roots_digest(&roots);
+        assert_err!(
+            Subspace::set_legacy_segment_roots(RuntimeOrigin::root(), roots.clone(), digest),
+            crate::Error::<Test>::NoSegmentRootsCutover
+        );
+        assert_ok!(Subspace::set_segment_roots_from(
+            RuntimeOrigin::root(),
+            SegmentIndex::from(2)
+        ));
+        assert!(
+            Subspace::set_segment_roots_from(RuntimeOrigin::signed(1), SegmentIndex::ONE).is_err()
+        );
+
+        let SegmentHeader::V0 {
+            segment_commitment,
+            prev_segment_header_hash,
+            last_archived_block,
+            ..
+        } = create_segment_header(SegmentIndex::ZERO)
+        else {
+            unreachable!()
+        };
+        let v1 = SegmentHeader::V1 {
+            segment_index: SegmentIndex::from(2),
+            segment_commitment,
+            segment_root: Blake3Hash::from([9; 32]),
+            prev_segment_header_hash,
+            last_archived_block,
+        };
+        Subspace::store_segment_headers(RuntimeOrigin::none(), vec![v1]).unwrap();
+        assert_eq!(
+            crate::SegmentRootsCutover::<Test>::get(),
+            Some(SegmentIndex::from(2))
+        );
+        assert_eq!(
+            crate::SegmentRoot::<Test>::get(SegmentIndex::from(2)),
+            Some(Blake3Hash::from([9; 32]))
+        );
+        // The activation cannot change after the cutover
+        assert_err!(
+            Subspace::set_segment_roots_from(RuntimeOrigin::root(), SegmentIndex::from(5)),
+            crate::Error::<Test>::SegmentRootsAlreadyActive
+        );
+
+        // Wrong count, wrong digest, then the right ones
+        assert_err!(
+            Subspace::set_legacy_segment_roots(
+                RuntimeOrigin::root(),
+                roots[..1].to_vec(),
+                legacy_segment_roots_digest(&roots[..1])
+            ),
+            crate::Error::<Test>::WrongLegacySegmentRootsCount
+        );
+        assert_err!(
+            Subspace::set_legacy_segment_roots(
+                RuntimeOrigin::root(),
+                roots.clone(),
+                Blake3Hash::default()
+            ),
+            crate::Error::<Test>::WrongLegacySegmentRootsDigest
+        );
+        assert_ok!(Subspace::set_legacy_segment_roots(
+            RuntimeOrigin::root(),
+            roots.clone(),
+            digest
+        ));
+        assert_eq!(crate::SegmentRoot::<Test>::get(SegmentIndex::ONE), Some(roots[1]));
+        assert_eq!(crate::LegacySegmentRootsDigest::<Test>::get(), Some(digest));
+        assert_err!(
+            Subspace::set_legacy_segment_roots(RuntimeOrigin::root(), roots, digest),
+            crate::Error::<Test>::LegacySegmentRootsAlreadyRecorded
+        );
+    });
+}

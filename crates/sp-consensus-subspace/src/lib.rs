@@ -848,6 +848,10 @@ sp_api::decl_runtime_apis! {
 
         /// PoC-2: commitment and status of a data segment.
         fn data_segment(index: DataSegmentIndex) -> Option<(SegmentCommitment, DataSegmentStatus)>;
+
+        /// AIP-8: segments from this index on get V1 headers with a hash root; the archiver reads
+        /// it at each block it archives.
+        fn segment_roots_from() -> Option<SegmentIndex>;
     }
 }
 
