@@ -29,7 +29,9 @@ tempfile = { workspace = true, optional = true }
 # the test runtime with its benchmarks
 runtime-benchmarks = [
     "dep:clap",
-    "dep:frame-benchmarking-cli",
+    # No `dep:` here: `scripts/find-unused-deps.sh` enables a `frame-benchmarking-cli` feature
+    # on every crate of the workspace
+    "frame-benchmarking-cli",
     "dep:sp-runtime",
     "dep:subspace-service",
     "dep:subspace-test-runtime",
