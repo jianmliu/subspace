@@ -5,7 +5,7 @@
 | **AIP** | 9 (draft number) |
 | **Title** | Post-quantum backup keys for accounts and farmers, registered ahead of need |
 | **Author** | Jianming Liu |
-| **Status** | Draft |
+| **Status** | Draft, not built; implementation paused 2026-12-08 ([status](./pq-analysis/README.md#0-where-things-stand)) |
 | **Category** | Runtime, consensus, wallets |
 | **Requires** | — (pairs with AIP-8 for history) |
 | **Created** | 2026-12-08 |
