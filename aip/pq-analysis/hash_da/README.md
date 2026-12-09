@@ -247,6 +247,7 @@ Desk research of 2026-12-08, done by a research agent and not reproduced here. T
    - reduce fraud-proof size;
    - bind `y` to the segment header.
 5. ~~Decide whether AIP-6/7 move to hashes.~~ Proposed in [`aip-6-7-revision-proposal.md`](./aip-6-7-revision-proposal.md) and **applied** on 2026-12-08 with the recommended D1–D5.
+6. AIP-4 (Data Domain), the last KZG user in AIP-6's stage 1: hash-based record roots and chunk challenges proposed in [`aip-4-revision-proposal.md`](./aip-4-revision-proposal.md), awaiting decisions E1–E4.
 
 ## 中文摘要（补充：STARK）
 
