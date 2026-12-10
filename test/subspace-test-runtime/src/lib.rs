@@ -1293,6 +1293,22 @@ fn extract_segment_headers(ext: &UncheckedExtrinsic) -> Option<Vec<SegmentHeader
     }
 }
 
+/// PoC-4: blob ids marked Live by a call: `Sudo::sudo(Subspace::set_blob_live)` as submitted
+/// in the PoC, or an unwrapped `Subspace::set_blob_live`. Decided from the call alone, so a call
+/// that fails at dispatch is still reported.
+fn extract_blob_live_marks(
+    ext: &UncheckedExtrinsic,
+) -> Vec<pallet_subspace::data_segments::BlobId> {
+    let call = match &ext.function {
+        RuntimeCall::Sudo(pallet_sudo::Call::sudo { call }) => call.as_ref(),
+        call => call,
+    };
+    match call {
+        RuntimeCall::Subspace(pallet_subspace::Call::set_blob_live { blob_id }) => vec![*blob_id],
+        _ => Vec::new(),
+    }
+}
+
 fn is_xdm_mmr_proof_valid(ext: &ExtrinsicFor<Block>) -> Option<bool> {
     match &ext.function {
         RuntimeCall::Messenger(pallet_messenger::Call::relay_message { msg })
@@ -1787,6 +1803,17 @@ impl_runtime_apis! {
 
         fn segment_roots_from() -> Option<subspace_core_primitives::segments::SegmentIndex> {
             pallet_subspace::SegmentRootsFrom::<Runtime>::get()
+        }
+
+        // PoC-4: AIP-7 `mark_live` in a block body
+        fn extract_blob_live_marks(ext: &ExtrinsicFor<Block>) -> Vec<[u8; 32]> {
+            extract_blob_live_marks(ext)
+        }
+
+        fn blob_data_segments(
+            blob_id: [u8; 32],
+        ) -> Option<Vec<subspace_core_primitives::segments::DataSegmentIndex>> {
+            Subspace::blob_data_segments(blob_id)
         }
     }
 
@@ -2456,6 +2483,26 @@ mod tests {
             );
             assert_eq!(result, Err(InvalidTransaction::BadSigner.into()));
         });
+    }
+
+    #[test]
+    fn extract_blob_live_marks_matches_sudo_and_bare_set_blob_live() {
+        let set_live =
+            |blob_id| RuntimeCall::Subspace(pallet_subspace::Call::set_blob_live { blob_id });
+        // As `poc2_tools` submits it
+        let sudo = UncheckedExtrinsic::new_bare(RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+            call: Box::new(set_live([1; 32])),
+        }));
+        assert_eq!(crate::extract_blob_live_marks(&sudo), vec![[1; 32]]);
+        let bare = UncheckedExtrinsic::new_bare(set_live([2; 32]));
+        assert_eq!(crate::extract_blob_live_marks(&bare), vec![[2; 32]]);
+        // Other calls, sudo-wrapped or not, mark nothing
+        let other = RuntimeCall::System(frame_system::Call::remark { remark: vec![] });
+        let sudo_other = UncheckedExtrinsic::new_bare(RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+            call: Box::new(other.clone()),
+        }));
+        assert!(crate::extract_blob_live_marks(&sudo_other).is_empty());
+        assert!(crate::extract_blob_live_marks(&UncheckedExtrinsic::new_bare(other)).is_empty());
     }
 
     /// PoC-5: the benchmarked weights of `pallet-data-domain` against the block limits.

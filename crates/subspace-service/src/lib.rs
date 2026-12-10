@@ -1,6 +1,7 @@
 //! Service and ServiceFactory implementation. Specialized wrapper over substrate service.
 
 pub mod config;
+pub mod das_fork_choice;
 pub mod dsn;
 mod metrics;
 pub(crate) mod mmr;
@@ -464,6 +465,7 @@ pub fn new_partial<PosTable, RuntimeApi>(
     // TODO: Replace with check for `ChainSyncMode` once we get rid of ^ `Configuration`
     snap_sync: bool,
     pot_external_entropy: &[u8],
+    das_fork_choice: Option<das_fork_choice::DasForkChoiceConfig>,
 ) -> Result<PartialComponents<RuntimeApi>, ServiceError>
 where
     PosTable: Table,
@@ -575,7 +577,30 @@ where
     })
     .map_err(|error| ServiceError::Application(error.into()))?;
 
-    let subspace_link = SubspaceLink::new(chain_constants, kzg.clone(), erasure_coding);
+    let confirmation_depth_k = u64::from(chain_constants.confirmation_depth_k());
+    let mut subspace_link = SubspaceLink::new(chain_constants, kzg.clone(), erasure_coding);
+    if let Some(das_config) = das_fork_choice {
+        info!(
+            ?das_config,
+            "AIP-7 fork choice enabled (PoC-4 step 5, availability stand-in)"
+        );
+        let link = Arc::new(
+            sc_consensus_subspace::das_fork_choice::DasForkChoiceLink::new(
+                sc_consensus_subspace::das_fork_choice::DasForkChoiceParams::for_depth(
+                    confirmation_depth_k,
+                ),
+                Arc::new(das_fork_choice::DelayedAvailability::new(
+                    das_config.availability_delay,
+                )),
+            ),
+        );
+        task_manager.spawn_essential_handle().spawn(
+            "das-fork-choice-reselection",
+            Some("das-fork-choice"),
+            sc_consensus_subspace::das_fork_choice::run_reselection(client.clone(), link.clone()),
+        );
+        subspace_link = subspace_link.with_das_fork_choice(link);
+    }
     let segment_headers_store = segment_headers_store.clone();
 
     let block_import = SubspaceBlockImport::<PosTable, _, _, _, _, _>::new(
@@ -1270,15 +1295,32 @@ where
         };
 
         info!("🧑‍🌾 Starting Subspace Authorship worker");
-        let slot_worker_task = sc_proof_of_time::start_slot_worker(
-            subspace_link.chain_constants().slot_duration(),
-            client.clone(),
-            select_chain.clone(),
-            subspace_slot_worker,
-            sync_oracle.clone(),
-            create_inherent_data_providers,
-            pot_slot_info_stream,
-        );
+        let slot_worker_task: std::pin::Pin<Box<dyn Future<Output = ()> + Send>> =
+            match subspace_link.das_fork_choice() {
+                // AIP-7: author on the best acceptable block
+                Some(das) => Box::pin(sc_proof_of_time::start_slot_worker(
+                    subspace_link.chain_constants().slot_duration(),
+                    client.clone(),
+                    sc_consensus_subspace::das_fork_choice::DasSelectChain::new(
+                        client.clone(),
+                        das.clone(),
+                        select_chain.clone(),
+                    ),
+                    subspace_slot_worker,
+                    sync_oracle.clone(),
+                    create_inherent_data_providers,
+                    pot_slot_info_stream,
+                )),
+                None => Box::pin(sc_proof_of_time::start_slot_worker(
+                    subspace_link.chain_constants().slot_duration(),
+                    client.clone(),
+                    select_chain.clone(),
+                    subspace_slot_worker,
+                    sync_oracle.clone(),
+                    create_inherent_data_providers,
+                    pot_slot_info_stream,
+                )),
+            };
 
         // Subspace authoring task is considered essential, i.e. if it fails we take down the
         // service with it.

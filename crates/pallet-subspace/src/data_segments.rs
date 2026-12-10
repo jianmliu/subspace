@@ -207,6 +207,12 @@ impl<T: Config> Pallet<T> {
         DataSegments::<T>::get(index).map(|info| (info.commitment, info.status))
     }
 
+    /// PoC-4: data segments of a blob, in segment order; empty until the blob is closed. `None`
+    /// if the blob is unknown (never opened, or dropped after expiring open).
+    pub fn blob_data_segments(blob_id: BlobId) -> Option<Vec<DataSegmentIndex>> {
+        Blobs::<T>::get(blob_id).map(|blob| blob.data_segments)
+    }
+
     /// The tree of a version, if the version is known and its items are kept.
     fn kept_live_tree(version: u32) -> Option<LiveTreeRoot> {
         if version < LiveTreeKeptFrom::<T>::get() {

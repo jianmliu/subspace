@@ -44,7 +44,7 @@ use sp_consensus_subspace::{
 };
 use sp_core::H256;
 use sp_runtime::traits::{Block as BlockT, Header, NumberFor, One, Saturating, Zero};
-use sp_runtime::{DigestItem, Justification, Justifications};
+use sp_runtime::{DigestItem, Justification, Justifications, SaturatedConversion};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::marker::PhantomData;
@@ -375,6 +375,35 @@ where
             }
         };
         let parent_slot = parent_pre_digest.slot();
+
+        // AIP-7: never author on a block that does not count in fork choice, nor while the
+        // archiving guard holds this node's archiving (it would not know the segment headers to
+        // include)
+        if let Some(das) = self.subspace_link.das_fork_choice() {
+            let parent_hash = parent_header.hash();
+            if !das.is_acceptable(self.client.as_ref(), parent_hash) {
+                debug!(
+                    ?parent_hash,
+                    "AIP-7: not authoring on a pending or invalid block"
+                );
+                return None;
+            }
+            let number: u64 = (*parent_header.number()).saturated_into();
+            // Stand-in for a proposer that leaves out marks of data it does not have: the
+            // transaction pool would put the same mark in every block on this parent, each of them
+            // pending as well
+            if das.has_pending_child(parent_hash) {
+                debug!(
+                    ?parent_hash,
+                    "AIP-7: not authoring next to a pending block on the same parent"
+                );
+                return None;
+            }
+            if das.is_held_for(number + 1) {
+                debug!(%number, "AIP-7: not authoring while archiving is held");
+                return None;
+            }
+        }
 
         if slot <= parent_slot {
             debug!(
