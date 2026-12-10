@@ -89,11 +89,66 @@ impl DasForkChoiceParams {
     }
 }
 
+/// Lists of items (segment headers) carried by blocks imported while archiving was held, per
+/// block number, to be compared with the lists expected once they are known (approach A).
+#[derive(Debug)]
+pub struct CarriedLists<H, T> {
+    lists: BTreeMap<u64, Vec<(H, Vec<T>)>>,
+}
+
+impl<H, T> Default for CarriedLists<H, T> {
+    fn default() -> Self {
+        Self {
+            lists: BTreeMap::new(),
+        }
+    }
+}
+
+impl<H, T: PartialEq> CarriedLists<H, T> {
+    /// Records the whole list, possibly empty, the block at `number` carried.
+    pub fn record(&mut self, number: u64, block: H, list: Vec<T>) {
+        self.lists.entry(number).or_default().push((block, list));
+    }
+
+    /// Takes the lists of blocks up to `known_up_to`, whose expected lists are now known, and
+    /// returns the blocks whose list differs from `expected(number)` in any way: an item left
+    /// out, added, reordered or changed.
+    pub fn take_mismatched(
+        &mut self,
+        known_up_to: u64,
+        expected: impl Fn(u64) -> Vec<T>,
+    ) -> Vec<(H, u64)> {
+        let rest = self.lists.split_off(&known_up_to.saturating_add(1));
+        let checked = std::mem::replace(&mut self.lists, rest);
+        let mut mismatched = Vec::new();
+        for (number, blocks) in checked {
+            let expected = expected(number);
+            for (block, list) in blocks {
+                if list != expected {
+                    mismatched.push((block, number));
+                }
+            }
+        }
+        mismatched
+    }
+}
+
+/// Data segments of the blobs a block marks `Live`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MarkedSegments {
+    /// Known from the parent's state.
+    Known(Vec<u64>),
+    /// Known only once the block has executed: a marked blob has no data segments in the
+    /// parent's state (for example it is closed in the same block).
+    AfterExecution,
+}
+
 #[derive(Debug, Clone)]
 struct Contested<H> {
     number: u64,
     parent: H,
-    segments: Vec<u64>,
+    /// `None` until the block's data segments are known (see [`DasForkChoice::note_unresolved`]).
+    segments: Option<Vec<u64>>,
     accepted: bool,
 }
 
@@ -201,11 +256,35 @@ impl<H: Copy + Eq + Hash + Debug> DasForkChoice<H> {
             Contested {
                 number,
                 parent,
-                segments,
+                segments: Some(segments),
                 accepted,
             },
         );
         accepted
+    }
+
+    /// Records a block whose body marks blobs `Live` whose data segments are only known once the
+    /// block has executed (a blob closed in the same block). The block is not accepted until
+    /// [`Self::resolve_segments`] gives them and [`Self::refresh`] finds them available.
+    pub fn note_unresolved(&mut self, hash: H, parent: H, number: u64) {
+        self.contested.insert(
+            hash,
+            Contested {
+                number,
+                parent,
+                segments: None,
+                accepted: false,
+            },
+        );
+    }
+
+    /// Gives the data segments of a block recorded with [`Self::note_unresolved`].
+    pub fn resolve_segments(&mut self, hash: &H, segments: Vec<u64>) {
+        if let Some(contested) = self.contested.get_mut(hash)
+            && contested.segments.is_none()
+        {
+            contested.segments = Some(segments);
+        }
     }
 
     /// Re-checks the availability of the data of contested blocks not yet accepted; returns the
@@ -216,8 +295,8 @@ impl<H: Copy + Eq + Hash + Debug> DasForkChoice<H> {
             if !contested.accepted
                 && contested
                     .segments
-                    .iter()
-                    .all(|&s| availability.is_available(s))
+                    .as_ref()
+                    .is_some_and(|segments| segments.iter().all(|&s| availability.is_available(s)))
             {
                 contested.accepted = true;
                 newly.push(*hash);
@@ -254,7 +333,7 @@ impl<H: Copy + Eq + Hash + Debug> DasForkChoice<H> {
         self.contested
             .values()
             .filter(|c| !c.accepted)
-            .flat_map(|c| c.segments.iter().copied())
+            .flat_map(|c| c.segments.iter().flatten().copied())
     }
 
     /// The lowest block on the chain ending at `hash` that is contested and not accepted, or

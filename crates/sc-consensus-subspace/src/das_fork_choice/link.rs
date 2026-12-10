@@ -7,7 +7,10 @@
 //! starts empty after a restart; blocks imported without a body (some sync modes) are not
 //! recognised as contested.
 
-use super::{BlockTree, DasForkChoice, DasForkChoiceParams, SegmentAvailability};
+use super::{
+    BlockTree, CarriedLists, DasForkChoice, DasForkChoiceParams, MarkedSegments,
+    SegmentAvailability,
+};
 use crate::aux_schema::load_block_weight;
 use parking_lot::Mutex;
 use sc_client_api::backend::{Backend as BackendT, LockImportRun};
@@ -83,6 +86,9 @@ pub struct DasForkChoiceLink<Block: BlockT> {
     /// Segment commitments taken from blocks imported while this node's archiving was held,
     /// checked when the node archives those segments.
     unverified: Mutex<UnverifiedSegments<Block>>,
+    /// The whole list of segment headers each block imported while archiving was held carried,
+    /// checked against the list this node expects once it has archived far enough.
+    carried: Mutex<CarriedLists<Block::Hash, SegmentHeader>>,
     started: Instant,
 }
 
@@ -106,6 +112,7 @@ impl<Block: BlockT> DasForkChoiceLink<Block> {
             leaves: Mutex::new(HashSet::new()),
             archived: Mutex::new(None),
             unverified: Mutex::new(BTreeMap::new()),
+            carried: Mutex::new(CarriedLists::default()),
             started: Instant::now(),
         }
     }
@@ -128,7 +135,7 @@ impl<Block: BlockT> DasForkChoiceLink<Block> {
         hash: Block::Hash,
         parent: Block::Hash,
         number: u64,
-        contested_segments: Option<Vec<u64>>,
+        contested_segments: Option<MarkedSegments>,
     ) -> bool
     where
         Client: HeaderBackend<Block> + AuxStore,
@@ -136,8 +143,15 @@ impl<Block: BlockT> DasForkChoiceLink<Block> {
         let tree = ClientTree::<Block, _>::new(client);
         let mut rules = self.rules.lock();
         if let Some(segments) = contested_segments {
-            let accepted =
-                rules.note_contested(hash, parent, number, segments, &*self.availability);
+            let accepted = match segments {
+                MarkedSegments::Known(segments) => {
+                    rules.note_contested(hash, parent, number, segments, &*self.availability)
+                }
+                MarkedSegments::AfterExecution => {
+                    rules.note_unresolved(hash, parent, number);
+                    false
+                }
+            };
             info!(
                 ?hash,
                 number, accepted, "AIP-7: block marks a blob Live (contested)"
@@ -153,6 +167,13 @@ impl<Block: BlockT> DasForkChoiceLink<Block> {
         let mut leaves = self.leaves.lock();
         leaves.remove(&parent);
         leaves.insert(hash);
+    }
+
+    /// Gives the data segments, read from the block's own state once imported, of a block noted
+    /// with [`MarkedSegments::AfterExecution`]. The re-selection task accepts it once they are
+    /// available.
+    pub fn resolve_segments(&self, hash: Block::Hash, segments: Vec<u64>) {
+        self.rules.lock().resolve_segments(&hash, segments);
     }
 
     /// Whether a contested block on `parent` is not accepted.
@@ -258,6 +279,47 @@ impl<Block: BlockT> DasForkChoiceLink<Block> {
             .entry(segment_index)
             .or_default()
             .push((block, commitment));
+    }
+
+    /// Records the whole list of segment headers (possibly empty) carried by a block imported
+    /// while archiving was held, to be checked by [`Self::verify_carried_headers`].
+    pub fn record_carried(
+        &self,
+        block_number: u64,
+        block: Block::Hash,
+        segment_headers: Vec<SegmentHeader>,
+    ) {
+        self.carried
+            .lock()
+            .record(block_number, block, segment_headers);
+    }
+
+    /// Once this node has archived up to `archived_number`, it knows the segment headers every
+    /// block up to `archived_number + 1 + K` must carry (`expected`). Compares them with the
+    /// whole lists recorded with [`Self::record_carried`], so a block that left out headers it
+    /// had to carry, or carried others, or headers that differ in any field, is marked invalid.
+    /// Returns those blocks.
+    pub fn verify_carried_headers(
+        &self,
+        archived_number: u64,
+        expected: impl Fn(u64) -> Vec<SegmentHeader>,
+    ) -> Vec<Block::Hash> {
+        let known_up_to = archived_number + 1 + self.params().confirmation_depth_k;
+        let mismatched = self.carried.lock().take_mismatched(known_up_to, expected);
+        let mut rules = self.rules.lock();
+        mismatched
+            .into_iter()
+            .map(|(block, block_number)| {
+                warn!(
+                    ?block,
+                    block_number,
+                    "AIP-7: block carried segment headers that do not match this node's \
+                    archiving; block marked invalid"
+                );
+                rules.mark_invalid(block);
+                block
+            })
+            .collect()
     }
 
     /// Checks the commitments recorded for a segment this node has now archived; marks blocks

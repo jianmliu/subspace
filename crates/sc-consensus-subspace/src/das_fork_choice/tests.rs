@@ -582,3 +582,64 @@ fn pending_child_until_accepted_or_forgotten() {
     assert_eq!(rules.refresh(&available), vec![a]);
     assert!(!rules.has_pending_child(&last(&common)));
 }
+
+/// A blob closed in the same block as its `mark_live` has no data segments in the parent's state:
+/// the block is pending until they are read from its own state and found available.
+#[test]
+fn segments_known_after_execution_keep_the_block_pending_until_available() {
+    let mut tree = Tree::new();
+    let common = tree.extend(0, 10);
+    let a = tree.extend(last(&common), 1)[0];
+    let b = tree.extend(last(&common), 1)[0];
+    let mut available = Available::default();
+    available.0.insert(7);
+    let mut rules = DasForkChoice::new(DasForkChoiceParams::default());
+
+    rules.note_unresolved(a, last(&common), 11);
+    assert!(rules.is_unaccepted(&a));
+    assert!(rules.has_pending_child(&last(&common)));
+    // Not accepted while the segments are unknown, even with everything available
+    assert!(rules.refresh(&available).is_empty());
+    assert_eq!(rules.wanted_segments().count(), 0);
+
+    rules.resolve_segments(&a, vec![7, 8]);
+    assert_eq!(rules.wanted_segments().collect::<Vec<_>>(), vec![7, 8]);
+    assert!(rules.refresh(&available).is_empty());
+    available.0.insert(8);
+    assert_eq!(rules.refresh(&available), vec![a]);
+    assert!(!rules.is_unaccepted(&a));
+    // Resolving again does not change a known block
+    rules.resolve_segments(&a, vec![99]);
+    assert_eq!(rules.wanted_segments().count(), 0);
+
+    // A mark whose call failed leaves no segments: nothing was marked `Live`
+    rules.note_unresolved(b, last(&common), 11);
+    rules.resolve_segments(&b, Vec::new());
+    assert_eq!(rules.refresh(&Available::default()), vec![b]);
+}
+
+/// Approach A: the whole list of segment headers a held block carried is compared with the one
+/// expected, once known; leaving out a header is caught like carrying a wrong one.
+#[test]
+fn carried_lists_must_match_the_expected_list_exactly() {
+    let expected = |number: u64| match number {
+        10 => vec![1, 2],
+        _ => Vec::new(),
+    };
+    let mut carried = CarriedLists::default();
+    carried.record(10, 'a', vec![1, 2]);
+    carried.record(10, 'b', vec![1]);
+    carried.record(10, 'c', Vec::new());
+    carried.record(10, 'd', vec![1, 3]);
+    carried.record(10, 'e', vec![2, 1]);
+    carried.record(11, 'f', Vec::new());
+    carried.record(12, 'g', vec![5]);
+
+    assert_eq!(
+        carried.take_mismatched(11, expected),
+        vec![('b', 10), ('c', 10), ('d', 10), ('e', 10)]
+    );
+    // Taken once; later blocks only when their list is known
+    assert!(carried.take_mismatched(11, expected).is_empty());
+    assert_eq!(carried.take_mismatched(12, expected), vec![('g', 12)]);
+}

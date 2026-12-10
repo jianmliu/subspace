@@ -1218,6 +1218,10 @@ where
                         segment_index += SegmentIndex::ONE;
                     }
                 }
+                // And the whole lists of segment headers blocks carried while it was held
+                das.verify_carried_headers(best_archived_block_number.saturated_into(), |number| {
+                    segment_headers_store.segment_headers_for_block(number.saturated_into())
+                });
             }
             if max_segment_index_before != max_segment_index {
                 let maybe_block_number_to_finalize = max_segment_index
