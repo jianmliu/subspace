@@ -3,8 +3,9 @@
 //! (`DasNode::start_driver`); the test only plays the chain (`mark_live`).
 //!
 //! - Segment 0: the writer pushes 160 of 256 rows and leaves. No node can sample it. Once a
-//!   block marks it `Live`, the reconstructor collects the 160 rows, recovers the other 96,
-//!   re-seeds custodians, and every node finds it available on re-sampling.
+//!   block marks it `Live`, the reconstructor collects what it can of the 160 rows (at least
+//!   128; a row a busy custodian is slow to serve can miss the collection window), recovers the
+//!   others, re-seeds custodians, and every node finds it available on re-sampling.
 //! - Segment 1: 127 rows pushed (unrecoverable). The reconstructor tries
 //!   `ReconstructPolicy::max_attempts` times, then gives up and does not try again; no node
 //!   finds it available.
@@ -138,7 +139,10 @@ async fn automatic_reconstruction() {
     assert_eq!(r.trigger, Some(Trigger::OwnSampling));
     assert!(r.done);
     assert_eq!(r.attempts, 1);
-    assert_eq!(r.recovered.len(), ROWS - 160, "{r:?}");
+    // Normally all 160 rows are collected; on a slow machine a row can miss the collection
+    // window and is recovered with the others (the holder check below covers every row).
+    assert!((128..=160).contains(&r.held), "{r:?}");
+    assert_eq!(r.held + r.recovered.len(), ROWS, "{r:?}");
     assert_eq!(status.available_by, Some(AvailableBy::Reconstruction));
     for n in &net.nodes {
         let s = n.segment_status(recoverable).unwrap();

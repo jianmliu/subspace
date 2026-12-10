@@ -141,7 +141,7 @@ Measured on a 4-core cloud VM ([`pq-analysis/dual_commitment_measurements.md`](.
 
 1. `N_r` and who the recomputing parties are.
 2. The activation date relative to the other planned upgrades.
-3. Hash roots for data segments (AIP-3, AIP-6), from the writer's manifest.
+3. Hash roots for data segments (AIP-3, AIP-6), from the writer's manifest. **Answered:** data segments are born with AIP-8 segment roots, carried in `add_segments` (AIP-6 revision of 2026-12-08); they need no recomputation and no legacy record.
 4. The proof-of-space tables under quantum search, which a Merkle PoAS would still rely on ([`pq-analysis`](./pq-analysis/README.md), open question 1).
 5. **One hash or two.** Every hash commitment here uses BLAKE3, and proof-of-time uses AES. A break of BLAKE3 would then affect both the hash roots and everything else hashed with it. A Merkle PoAS could use SHA-256 roots instead, or both. Replies to the Bitcoin design raised the same question about resting everything on SHA-256.
 6. The tripwire bounty: its size, its funding, and `T_trip`.
