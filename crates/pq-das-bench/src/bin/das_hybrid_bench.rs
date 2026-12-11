@@ -64,18 +64,9 @@ fn random_scalar(rng: &mut impl rand::Rng) -> Scalar {
     Scalar::from(&b)
 }
 
+/// `ρ_l` (AIP-6's `γ_{l+1}`), derived as the chain does.
 fn derive_rho(seed: &Blake3Hash, l: usize) -> Vec<Scalar> {
-    let mut reader = blake3::Hasher::new_derive_key("pq-das/rlc")
-        .update(seed.as_ref())
-        .update(&(l as u64).to_le_bytes())
-        .finalize_xof();
-    (0..RECORD_CHUNKS)
-        .map(|_| {
-            let mut b = [0u8; ScalarBytes::SAFE_BYTES];
-            reader.fill(&mut b);
-            Scalar::from(&b)
-        })
-        .collect()
+    subspace_archiving::hash_da::combination(seed, l as u8 + 1)
 }
 
 fn record_levels(chunks: &[Scalar]) -> Vec<Vec<Blake3Hash>> {
@@ -170,8 +161,9 @@ enum Check {
     RlcMismatch,
 }
 
-/// The custodian check, also the fraud-proof verification: record `i` (its source half; the
-/// parity half is recomputed), its path, the segment root and `y`.
+/// The custodian check, also the fraud-proof verification: record `i` (all its committed
+/// chunks), its path, the segment root and `y`. Membership comes first, so that no verdict is
+/// given about a record that was not committed.
 fn custodian_check(
     ec: &ErasureCoding,
     segment_root: &Blake3Hash,
@@ -180,6 +172,11 @@ fn custodian_check(
     record_path: &[Blake3Hash],
     y: &[Vec<Scalar>],
 ) -> Check {
+    // (a) record root under the segment root
+    let levels = record_levels(record);
+    if !verify_path(segment_root, &record_leaf(&root(&levels)), i, record_path) {
+        return Check::BadPath;
+    }
     // (b) row codeword: re-extend the source half and compare the parity half
     let source: Vec<Scalar> = record.iter().step_by(2).copied().collect();
     let re = encode(ec, &source);
@@ -189,11 +186,6 @@ fn custodian_check(
         .any(|(a, b)| a.to_bytes() != b.to_bytes())
     {
         return Check::NotRowCodeword;
-    }
-    // (a) record root under the segment root
-    let levels = record_levels(record);
-    if !verify_path(segment_root, &record_leaf(&root(&levels)), i, record_path) {
-        return Check::BadPath;
     }
     // (c) RLC: <source, ρ> = (G y)_i
     for (l, y_l) in y.iter().enumerate() {
@@ -287,17 +279,27 @@ fn main() {
         &path(&bad.segment_levels, other),
         &bad.y,
     ) == Check::Ok;
-    // Dishonest writer 2: one chunk of a record changed after extension (not a row codeword);
-    // the record root is computed over the changed record, so only check (b) can catch it
+    // Dishonest writer 2: one chunk of a record changed after extension (not a row codeword),
+    // and the changed record committed: (a) holds, so only check (b) can catch it
     let mut changed = seg.records[5].clone();
     changed[1] = random_scalar(&mut rng);
+    let mut leaves = seg.segment_levels[0].clone();
+    leaves[5] = record_leaf(&root(&record_levels(&changed)));
+    let changed_levels = tree_levels(leaves);
+    let changed_root = root(&changed_levels);
+    let changed_y: Vec<Vec<Scalar>> = (0..COMBINATIONS)
+        .map(|l| {
+            let rho = derive_rho(&changed_root, l);
+            source.par_iter().map(|r| dot(r, &rho)).collect()
+        })
+        .collect();
     let verdict_bad_row = custodian_check(
         &ec,
-        &seg_root,
+        &changed_root,
         5,
         &changed,
-        &path(&seg.segment_levels, 5),
-        &seg.y,
+        &path(&changed_levels, 5),
+        &changed_y,
     );
 
     let fraud_bytes = RECORD_CHUNKS * FIELD + 8 * 32 + COMBINATIONS * SOURCE_RECORDS * FIELD;

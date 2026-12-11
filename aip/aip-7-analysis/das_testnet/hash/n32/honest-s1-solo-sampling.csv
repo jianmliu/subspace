@@ -1,0 +1,17 @@
+node,data_index,available,samples_ok,manifest_ok,custody_held,custody_rows,elapsed_ms,manifest_ms,verify_ms,samples,verified,rows,local_rows,first_try_rows,requests,failed_requests,timeouts,retries,fallbacks,invalid,bytes,prev_era_requests,custody_missing,custody_pulled,failed_rows
+0,0,true,true,true,true,51,85.1,11.8,0.8,75,75,63,14,63,49,0,0,0,0,0,71759,0,0,0,0
+0,1,true,true,true,true,51,80.0,11.0,0.6,75,75,64,11,64,53,0,0,0,0,0,75364,0,0,0,0
+1,0,true,true,true,true,40,43.7,0.0,1.1,75,75,64,10,64,54,0,0,0,0,0,75375,0,0,0,0
+1,1,true,true,true,true,40,49.0,0.0,1.7,75,75,66,10,66,56,0,0,0,0,0,75397,0,0,0,0
+2,0,true,true,true,true,28,18.4,0.0,0.7,75,75,59,6,59,53,0,0,0,0,0,80112,0,0,0,0
+2,1,true,true,true,true,28,17.9,0.0,0.8,75,75,66,5,66,61,0,0,0,0,0,82574,0,0,0,0
+3,0,true,true,true,true,29,13.4,0.0,1.1,75,75,62,8,62,54,0,0,0,0,0,80123,0,0,0,0
+3,1,true,true,true,true,29,13.3,0.0,1.2,75,75,68,5,68,63,0,0,0,0,0,83783,0,0,0,0
+4,0,true,true,true,true,30,9.5,0.0,1.1,75,75,65,9,65,56,0,0,0,0,0,78958,0,0,0,0
+4,1,true,true,true,true,30,8.7,0.0,1.0,75,75,63,6,63,57,0,0,0,0,0,82530,0,0,0,0
+5,0,true,true,true,true,29,5.6,0.0,0.8,75,75,67,8,67,59,0,0,0,0,0,78991,0,0,0,0
+5,1,true,true,true,true,29,5.7,0.0,0.8,75,75,67,11,67,56,0,0,0,0,0,75397,0,0,0,0
+6,0,true,true,true,true,40,19.6,0.0,0.9,75,75,64,9,64,55,0,0,0,0,0,78947,0,0,0,0
+6,1,true,true,true,true,40,4.0,0.0,0.8,75,75,65,9,65,56,0,0,0,0,0,78958,0,0,0,0
+7,0,true,true,true,true,40,13.4,0.0,0.8,75,75,65,4,65,61,0,0,0,0,0,83761,0,0,0,0
+7,1,true,true,true,true,40,7.4,0.0,1.0,75,75,67,7,67,60,0,0,0,0,0,79002,0,0,0,0

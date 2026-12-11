@@ -125,7 +125,9 @@ counters! {
     fraud_proofs_accepted,
     /// Of those received, invalid
     fraud_proofs_invalid,
-    /// Fraud proofs sent to peers
+    /// Fraud proofs offered to peers
+    fraud_offers_sent,
+    /// Fraud proofs sent to peers (that answered an offer with "wanted")
     fraud_proofs_sent,
     /// Time spent verifying fraud proofs, microseconds
     fraud_verify_micros,

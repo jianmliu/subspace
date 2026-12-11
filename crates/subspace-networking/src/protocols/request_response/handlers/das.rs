@@ -21,8 +21,8 @@
 //!   rows it lacked that it recovered them (PoC-4 step 6).
 //! - `/subspace/das-fraud-proof/0.1.0` ([`DasFraudProofRequest`]): a proof that a data segment is
 //!   inconsistent (AIP-7 Section 4). A node verifies it before acting on it or passing it on, and
-//!   passes on at most one per (segment, record); pushing it to connected peers stands in for
-//!   gossip.
+//!   passes on at most one per (segment, record): it offers it to connected peers, which fetch it
+//!   only if they lack one, standing in for gossip.
 //!
 //! Messages carry plain bytes; checking them (`subspace-das`) and serving them (`sc-das`) is up
 //! to the caller. A sample's index fields are those of the request.
@@ -236,49 +236,19 @@ pub struct DasReconstructionAck;
 /// Reconstruction notice handler
 pub type DasReconstructionNoticeHandler = GenericRequestHandler<DasReconstructionNotice>;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn encoded_sizes() {
-        let group = DasGroupCells {
-            cells: [[7; DAS_CELL_BYTES]; DAS_CELLS_PER_GROUP],
-            proof: [9; DAS_PROOF_BYTES],
-        };
-        // 512 cell bytes and 48 proof bytes, with no length prefixes for fixed arrays.
-        assert_eq!(group.encoded_size(), 560);
-        let response = DasSampleResponse {
-            groups: vec![Some(group.clone()), None],
-        };
-        // Vec length (1 byte compact), Option tags (1 byte each).
-        assert_eq!(response.encoded_size(), 1 + 1 + 560 + 1);
-        assert_eq!(
-            DasSampleResponse::decode(&mut response.encode().as_slice()).unwrap(),
-            response
-        );
-        let request = DasSampleRequest {
-            data_index: 5,
-            row: 3,
-            groups: vec![1, 4095],
-        };
-        assert_eq!(request.encoded_size(), 8 + 1 + 1 + 4);
-        let key = das_custody_multihash(&[1; 32]);
-        assert_eq!(key.digest(), &[1; 32]);
-        assert!(matches!(
-            MultihashCode::try_from(key.code()),
-            Ok(MultihashCode::DasCustodyKey)
-        ));
-    }
-}
-
-/// A fraud proof for one data segment.
+/// A fraud proof for one data segment, offered first: a request without `proof` names the
+/// (segment, record) the sender holds a valid proof for, and the receiver answers whether it
+/// wants it; the sender then sends the proof itself. A node thus receives each proof about once
+/// instead of once from every peer.
 #[derive(Debug, Clone, Eq, PartialEq, Encode, Decode)]
 pub struct DasFraudProofRequest {
     /// Data segment index
     pub data_index: u64,
-    /// The encoded proof (`subspace_archiving::hash_da::FraudProof`, about 1 or 2 MiB)
-    pub proof: Vec<u8>,
+    /// The failing record
+    pub record: u16,
+    /// The encoded proof (`subspace_archiving::hash_da::FraudProof`, about 1 or 2 MiB), or `None`
+    /// for an offer
+    pub proof: Option<Vec<u8>>,
 }
 
 impl GenericRequest for DasFraudProofRequest {
@@ -289,12 +259,62 @@ impl GenericRequest for DasFraudProofRequest {
     type Response = DasFraudProofResponse;
 }
 
-/// Whether the receiver took the proof as new and valid.
+/// The answer to an offer or a proof.
 #[derive(Debug, Clone, Eq, PartialEq, Encode, Decode)]
-pub struct DasFraudProofResponse {
-    /// The proof was valid and the receiver did not have one for this (segment, record) yet
-    pub accepted: bool,
+pub enum DasFraudProofResponse {
+    /// To an offer: send the proof
+    Wanted,
+    /// To an offer: the receiver has a proof for this (segment, record) or is fetching one
+    NotWanted,
+    /// To a proof: it was valid and new
+    Accepted,
+    /// To a proof: invalid, already held, or for an unknown segment
+    Rejected,
 }
 
 /// Fraud proof request handler
 pub type DasFraudProofRequestHandler = GenericRequestHandler<DasFraudProofRequest>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encoded_sizes() {
+        let group = DasGroupCells {
+            cells: [[7; DAS_CELL_BYTES]; DAS_CELLS_PER_GROUP],
+            group_path: [[1; 32]; DAS_GROUP_PATH_LEN],
+            record_root: [2; 32],
+            record_path: [[3; 32]; DAS_RECORD_PATH_LEN],
+        };
+        // 512 cell bytes and 21 hashes, with no length prefixes for fixed arrays.
+        assert_eq!(group.encoded_size(), 1184);
+        let response = DasSampleResponse {
+            groups: vec![Some(group.clone()), None],
+        };
+        // Vec length (1 byte compact), Option tags (1 byte each).
+        assert_eq!(response.encoded_size(), 1 + 1 + 1184 + 1);
+        assert_eq!(
+            DasSampleResponse::decode(&mut response.encode().as_slice()).unwrap(),
+            response
+        );
+        let request = DasSampleRequest {
+            data_index: 5,
+            row: 3,
+            groups: vec![1, 4095],
+        };
+        assert_eq!(request.encoded_size(), 8 + 1 + 1 + 4);
+        let offer = DasFraudProofRequest {
+            data_index: 5,
+            record: 3,
+            proof: None,
+        };
+        assert_eq!(offer.encoded_size(), 8 + 2 + 1);
+        let key = das_custody_multihash(&[1; 32]);
+        assert_eq!(key.digest(), &[1; 32]);
+        assert!(matches!(
+            MultihashCode::try_from(key.code()),
+            Ok(MultihashCode::DasCustodyKey)
+        ));
+    }
+}

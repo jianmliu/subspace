@@ -1,10 +1,13 @@
 //! Fraud proofs (AIP-7 Section 4, AIP-6 Section 5.1a).
 //!
 //! A custodian or reconstructor whose record check finds a committed record that fails a random
-//! combination makes a fraud proof from the record's source half and pushes it to every peer it
-//! is connected to on `/subspace/das-fraud-proof/0.1.0`, standing in for gossip. A node that
-//! receives one verifies it (membership first, then the failing combination) before it acts on
-//! it or passes it on, and passes on at most one proof per (segment, record). A node that holds
+//! combination makes a fraud proof from the record's source half and offers it to every peer it
+//! is connected to on `/subspace/das-fraud-proof/0.1.0`, standing in for gossip; a peer that has
+//! no proof for that (segment, record) and is not fetching one asks for it. A node that receives
+//! one verifies it (membership first, then the failing combination) before it acts on it or
+//! passes it on, and passes on at most one proof per (segment, record). Offering first keeps a
+//! node from receiving the 1 MiB proof from each of its peers: in the 32-node test network,
+//! pushing it to every peer sent 6–28 MiB per node. A node that holds
 //! a valid proof treats the segment as unavailable for good: it stops sampling and
 //! reconstructing it, and [`DasNode::is_available`] is false whatever samples showed.
 //!
@@ -17,10 +20,10 @@ use crate::node::DasNode;
 use crate::store::RowKey;
 use futures::future::join_all;
 use parity_scale_codec::{Decode, Encode};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use subspace_das::{CheckedManifest, DataIndex, FraudEvidence, FraudProof};
 use subspace_networking::libp2p::PeerId;
 use subspace_networking::protocols::request_response::handlers::das::{
@@ -39,11 +42,14 @@ pub struct FraudRecord {
     pub from: Option<PeerId>,
 }
 
-/// Fraud proofs known to a node, and those being verified.
+/// How long a node waits for a proof it asked for before it asks another peer.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Fraud proofs known to a node, and those it asked for or is verifying.
 #[derive(Debug, Default)]
 pub struct FraudState {
     segments: HashMap<DataIndex, FraudRecord>,
-    verifying: HashSet<(DataIndex, u16)>,
+    fetching: HashMap<(DataIndex, u16), Instant>,
 }
 
 impl DasNode {
@@ -96,27 +102,29 @@ impl DasNode {
         if !self.note_fraud(data_index, row, None) {
             return;
         }
+
         let chunks = record.as_chunks::<32>().0.to_vec();
         let proof = manifest.fraud_proof(usize::from(row), FraudEvidence::Inconsistent(chunks));
         self.metrics
             .fraud_proofs_made
             .fetch_add(1, Ordering::Relaxed);
         info!(%data_index, row, "segment inconsistent: fraud proof made");
-        self.spread_fraud_proof(data_index, Arc::new(proof.encode()), None)
+        self.spread_fraud_proof(data_index, row, Arc::new(proof.encode()), None)
             .await;
     }
 
-    /// Push a proof to every connected peer except `except`.
+    /// Offer a proof to every connected peer except `except`, and send it to those that ask.
     async fn spread_fraud_proof(
         &self,
         data_index: DataIndex,
+        record: u16,
         proof: Arc<Vec<u8>>,
         except: Option<PeerId>,
     ) {
         let peers = match self.node().connected_peers().await {
             Ok(peers) => peers,
             Err(error) => {
-                warn!(?error, "cannot list peers to send a fraud proof");
+                warn!(?error, "cannot list peers to offer a fraud proof");
                 return;
             }
         };
@@ -124,18 +132,40 @@ impl DasNode {
             .into_iter()
             .filter(|p| Some(*p) != except)
             .map(|peer| {
-                let das = self;
-                let request = DasFraudProofRequest {
-                    data_index: data_index.0,
-                    proof: proof.as_ref().clone(),
-                };
+                let proof = Arc::clone(&proof);
                 async move {
-                    das.metrics
+                    let addresses = self.custody.addresses(&peer);
+                    self.metrics
+                        .fraud_offers_sent
+                        .fetch_add(1, Ordering::Relaxed);
+                    let offer = DasFraudProofRequest {
+                        data_index: data_index.0,
+                        record,
+                        proof: None,
+                    };
+                    match self
+                        .node()
+                        .send_generic_request(peer, addresses.clone(), offer)
+                        .await
+                    {
+                        Ok(DasFraudProofResponse::Wanted) => {}
+                        Ok(_) => return,
+                        Err(error) => {
+                            debug!(%error, %peer, "fraud proof offer not delivered");
+                            return;
+                        }
+                    }
+                    self.metrics
                         .fraud_proofs_sent
                         .fetch_add(1, Ordering::Relaxed);
-                    if let Err(error) = das
+                    let request = DasFraudProofRequest {
+                        data_index: data_index.0,
+                        record,
+                        proof: Some(proof.as_ref().clone()),
+                    };
+                    if let Err(error) = self
                         .node()
-                        .send_generic_request(peer, das.custody.addresses(&peer), request)
+                        .send_generic_request(peer, addresses, request)
                         .await
                     {
                         debug!(%error, %peer, "fraud proof not delivered");
@@ -150,27 +180,47 @@ impl DasNode {
         peer: PeerId,
         request: DasFraudProofRequest,
     ) -> Option<DasFraudProofResponse> {
-        self.metrics
-            .fraud_proofs_received
-            .fetch_add(1, Ordering::Relaxed);
         let data_index = DataIndex(request.data_index);
-        let rejected = Some(DasFraudProofResponse { accepted: false });
-        let Ok(proof) = FraudProof::decode(&mut request.proof.as_slice()) else {
-            self.metrics
-                .fraud_proofs_invalid
-                .fetch_add(1, Ordering::Relaxed);
-            return rejected;
-        };
-        let record = proof.record_index;
-        {
+        let record = request.record;
+        let key = (data_index, record);
+        let Some(bytes) = request.proof else {
+            // An offer: ask for the proof unless one is held or being fetched.
             let mut state = self.fraud.lock();
             let known = state
                 .segments
                 .get(&data_index)
                 .is_some_and(|r| r.records.contains(&record));
-            if known || !state.verifying.insert((data_index, record)) {
+            let fetching = state
+                .fetching
+                .get(&key)
+                .is_some_and(|since| since.elapsed() < FETCH_TIMEOUT);
+            if known || fetching || self.feed.get(data_index).is_none() {
+                return Some(DasFraudProofResponse::NotWanted);
+            }
+            state.fetching.insert(key, Instant::now());
+            return Some(DasFraudProofResponse::Wanted);
+        };
+        self.metrics
+            .fraud_proofs_received
+            .fetch_add(1, Ordering::Relaxed);
+        let rejected = Some(DasFraudProofResponse::Rejected);
+        let proof = match FraudProof::decode(&mut bytes.as_slice()) {
+            Ok(proof) if proof.record_index == record => proof,
+            _ => {
+                self.metrics
+                    .fraud_proofs_invalid
+                    .fetch_add(1, Ordering::Relaxed);
                 return rejected;
             }
+        };
+        let known = self
+            .fraud
+            .lock()
+            .segments
+            .get(&data_index)
+            .is_some_and(|r| r.records.contains(&record));
+        if known {
+            return rejected;
         }
         let valid = match self.feed.get(data_index) {
             Some(segment) => {
@@ -193,7 +243,7 @@ impl DasNode {
             }
             None => false,
         };
-        self.fraud.lock().verifying.remove(&(data_index, record));
+        self.fraud.lock().fetching.remove(&key);
         if !valid {
             self.metrics
                 .fraud_proofs_invalid
@@ -208,8 +258,11 @@ impl DasNode {
             .fetch_add(1, Ordering::Relaxed);
         info!(%data_index, record, %peer, "segment inconsistent: fraud proof received");
         let das = Arc::clone(&self);
-        let bytes = Arc::new(request.proof);
-        tokio::spawn(async move { das.spread_fraud_proof(data_index, bytes, Some(peer)).await });
-        Some(DasFraudProofResponse { accepted: true })
+        let bytes = Arc::new(bytes);
+        tokio::spawn(async move {
+            das.spread_fraud_proof(data_index, record, bytes, Some(peer))
+                .await
+        });
+        Some(DasFraudProofResponse::Accepted)
     }
 }

@@ -463,11 +463,11 @@ async fn sample_round(
     let writer_served = net.writer.metrics.snapshot().sample_groups_served;
     let (mn, med, mean, p90, mx) = stats(sampled_kib);
     out.line(&format!(
-        "\n- KiB sampled per node (568 B per verified group): min {mn:.1}, median {med:.1}, mean {mean:.1}, p90 {p90:.1}, max {mx:.1}"
+        "\n- KiB sampled per node (1,192 B per verified group): min {mn:.1}, median {med:.1}, mean {mean:.1}, p90 {p90:.1}, max {mx:.1}"
     ));
     let (mn, med, mean, p90, mx) = stats(served_kib);
     out.line(&format!(
-        "- KiB served per node (568 B per group served): min {mn:.1}, median {med:.1}, mean {mean:.1}, p90 {p90:.1}, max {mx:.1}"
+        "- KiB served per node (1,192 B per group served): min {mn:.1}, median {med:.1}, mean {mean:.1}, p90 {p90:.1}, max {mx:.1}"
     ));
     let (mn, med, mean, p90, mx) = stats(ratio);
     out.line(&format!(
@@ -483,7 +483,7 @@ async fn sample_round(
     let ext_ms: u64 = delta.iter().map(|d| d.row_extension_micros).sum();
     let served_req: u64 = delta.iter().map(|d| d.sample_requests_served).sum();
     out.line(&format!(
-        "- servers: {served_req} sample requests answered, {ext} row extensions by FFT ({:.0} ms each, wall incl. queueing)",
+        "- servers: {served_req} sample requests answered, {ext} record trees built ({:.0} ms each, wall incl. queueing)",
         ext_ms as f64 / 1e3 / ext.max(1) as f64
     ));
     out.line(&format!(
@@ -871,7 +871,8 @@ async fn fraud_round(
         max - first_made
     ));
     out.line(&format!(
-        "- proofs sent {}, received {}, accepted {accepted}, invalid {}; verification {:.0} ms per accepted proof; {} proof bytes on the wire",
+        "- offers sent {}; proofs sent {}, received {}, accepted {accepted}, invalid {}; verification {:.0} ms per accepted proof; {} proof bytes on the wire",
+        sum(&|m| m.fraud_offers_sent),
         sum(&|m| m.fraud_proofs_sent),
         sum(&|m| m.fraud_proofs_received),
         sum(&|m| m.fraud_proofs_invalid),
