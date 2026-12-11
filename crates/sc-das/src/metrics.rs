@@ -111,10 +111,24 @@ counters! {
     rows_reconstructed,
     /// Time spent decoding, microseconds (wall, all threads)
     reconstruct_micros,
-    /// Proof sets computed by FK20 (reconstructor)
-    proof_sets_computed,
-    /// Time spent on those proof sets, microseconds (wall per row, summed)
-    proof_set_micros,
+    /// Recovered rows re-encoded and checked against their committed roots (reconstructor)
+    rows_encoded,
+    /// Time spent on those rows, microseconds (wall per row, summed)
+    row_encode_micros,
+    /// Recovered rows whose re-encoding does not hash to the committed root: not re-served
+    rows_encode_mismatch,
+    /// Fraud proofs this node made from a row that failed its check
+    fraud_proofs_made,
+    /// Fraud proofs received
+    fraud_proofs_received,
+    /// Of those, valid and new (stored and passed on)
+    fraud_proofs_accepted,
+    /// Of those received, invalid
+    fraud_proofs_invalid,
+    /// Fraud proofs sent to peers
+    fraud_proofs_sent,
+    /// Time spent verifying fraud proofs, microseconds
+    fraud_verify_micros,
     /// Erasure decoding in core-microseconds (wall time × threads)
     decode_core_micros,
     /// Sampling rounds of a segment after the first (re-sampling after a failed verdict)

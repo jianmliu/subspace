@@ -1,11 +1,12 @@
 //! Request-response protocols of data availability sampling (AIP-7, PoC-4 design Section 4).
 //!
-//! - `/subspace/das-sample/0.1.0` ([`DasSampleRequest`]): up to [`DasSampleRequest::MAX_GROUPS`]
-//!   cell groups of one row of a data segment; per group, the 16 cells and the group's KZG
-//!   multi-proof, or nothing if the server does not hold it.
-//! - `/subspace/das-row/0.1.0` ([`DasRowRequest`]): a whole row (the record, 1 MiB) and its
-//!   proof set (192 KiB), for custody: the writer's push, replication among custodians, repair,
-//!   and reconstruction.
+//! - `/subspace/das-sample/0.2.0` ([`DasSampleRequest`]): up to [`DasSampleRequest::MAX_GROUPS`]
+//!   cell groups of one row of a data segment; per group, the 16 cells and their Merkle paths to
+//!   the segment root, or nothing if the server does not hold it. (0.1.0 carried KZG
+//!   multi-proofs; the hash commitments of the 2026-12-08 revision replaced them.)
+//! - `/subspace/das-row/0.2.0` ([`DasRowRequest`]): a whole row (the record, 1 MiB), for
+//!   custody: the writer's push, replication among custodians, repair, and reconstruction. (0.1.0
+//!   also carried the row's FK20 proof set.)
 //! - `/subspace/das-row-offer/0.1.0` ([`DasRowOfferRequest`]): the push in the other direction.
 //!   The offerer names rows; the receiver answers which it accepts and then fetches them from the
 //!   offerer with [`DasRowRequest`], so that a node never accepts unsolicited megabytes.
@@ -18,6 +19,10 @@
 //! - `/subspace/das-reconstruction/0.1.0` ([`DasReconstructionNotice`]): a reconstructor tells
 //!   the other reconstructors that it started on a segment, and the samplers that asked it for
 //!   rows it lacked that it recovered them (PoC-4 step 6).
+//! - `/subspace/das-fraud-proof/0.1.0` ([`DasFraudProofRequest`]): a proof that a data segment is
+//!   inconsistent (AIP-7 Section 4). A node verifies it before acting on it or passing it on, and
+//!   passes on at most one per (segment, record); pushing it to connected peers stands in for
+//!   gossip.
 //!
 //! Messages carry plain bytes; checking them (`subspace-das`) and serving them (`sc-das`) is up
 //! to the caller. A sample's index fields are those of the request.
@@ -32,8 +37,10 @@ use parity_scale_codec::{Decode, Encode};
 pub const DAS_CELLS_PER_GROUP: usize = 16;
 /// Bytes of a cell (a 32-byte scalar).
 pub const DAS_CELL_BYTES: usize = 32;
-/// Bytes of a KZG proof (a compressed G1 point).
-pub const DAS_PROOF_BYTES: usize = 48;
+/// Hashes in a group subtree's path to its record root.
+pub const DAS_GROUP_PATH_LEN: usize = 12;
+/// Hashes in a record root's path to the segment root.
+pub const DAS_RECORD_PATH_LEN: usize = 8;
 
 /// The DHT key of a custody topic: `subspace-das`'s 32-byte custody key wrapped in a multihash,
 /// placed in the XOR metric as piece-cache keys are.
@@ -60,24 +67,28 @@ impl DasSampleRequest {
 }
 
 impl GenericRequest for DasSampleRequest {
-    const PROTOCOL_NAME: &'static str = "/subspace/das-sample/0.1.0";
+    const PROTOCOL_NAME: &'static str = "/subspace/das-sample/0.2.0";
     const LOG_TARGET: &'static str = "das-sample-request-response-handler";
     type Response = DasSampleResponse;
 }
 
-/// One group's cells and multi-proof.
+/// One group's cells and their Merkle paths (1,184 bytes).
 #[derive(Debug, Clone, Eq, PartialEq, Encode, Decode)]
 pub struct DasGroupCells {
     /// The 16 cells, in the order of the group's columns
     pub cells: [[u8; DAS_CELL_BYTES]; DAS_CELLS_PER_GROUP],
-    /// The group's multi-proof against the row commitment
-    pub proof: [u8; DAS_PROOF_BYTES],
+    /// Path of the group's subtree root to the record root
+    pub group_path: [[u8; 32]; DAS_GROUP_PATH_LEN],
+    /// The record root
+    pub record_root: [u8; 32],
+    /// Path of the record root to the segment root
+    pub record_path: [[u8; 32]; DAS_RECORD_PATH_LEN],
 }
 
 /// Samples of one row, in the order of the request's groups.
 #[derive(Debug, Clone, Eq, PartialEq, Encode, Decode)]
 pub struct DasSampleResponse {
-    /// Per requested group, its cells and proof if the server holds them
+    /// Per requested group, its cells and paths if the server holds them
     pub groups: Vec<Option<DasGroupCells>>,
 }
 
@@ -94,18 +105,16 @@ pub struct DasRowRequest {
 }
 
 impl GenericRequest for DasRowRequest {
-    const PROTOCOL_NAME: &'static str = "/subspace/das-row/0.1.0";
+    const PROTOCOL_NAME: &'static str = "/subspace/das-row/0.2.0";
     const LOG_TARGET: &'static str = "das-row-request-response-handler";
     type Response = DasRowResponse;
 }
 
-/// A row: the record and its proof set, if the server holds them.
+/// A row: the record, if the server holds it.
 #[derive(Debug, Clone, Eq, PartialEq, Encode, Decode)]
 pub struct DasRowResponse {
     /// The record (2^15 32-byte chunks, 1 MiB)
     pub record: Option<Vec<u8>>,
-    /// The record's proof set (4,096 multi-proofs, 192 KiB)
-    pub proof_set: Option<Vec<u8>>,
 }
 
 /// Row request handler
@@ -262,3 +271,30 @@ mod tests {
         ));
     }
 }
+
+/// A fraud proof for one data segment.
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode)]
+pub struct DasFraudProofRequest {
+    /// Data segment index
+    pub data_index: u64,
+    /// The encoded proof (`subspace_archiving::hash_da::FraudProof`, about 1 or 2 MiB)
+    pub proof: Vec<u8>,
+}
+
+impl GenericRequest for DasFraudProofRequest {
+    const PROTOCOL_NAME: &'static str = "/subspace/das-fraud-proof/0.1.0";
+    const LOG_TARGET: &'static str = "das-fraud-proof-request-response-handler";
+    /// A proof carrying the full record is about 2 MiB.
+    const MAX_REQUEST_SIZE: u64 = 4 * 1024 * 1024;
+    type Response = DasFraudProofResponse;
+}
+
+/// Whether the receiver took the proof as new and valid.
+#[derive(Debug, Clone, Eq, PartialEq, Encode, Decode)]
+pub struct DasFraudProofResponse {
+    /// The proof was valid and the receiver did not have one for this (segment, record) yet
+    pub accepted: bool,
+}
+
+/// Fraud proof request handler
+pub type DasFraudProofRequestHandler = GenericRequestHandler<DasFraudProofRequest>;

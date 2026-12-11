@@ -16,7 +16,7 @@
 //! an era; once it knows some, it asks again after as long as it has known them (at least
 //! [`DiscoveryPolicy::empty_requery`], 10 s, so the waits about double), up to
 //! [`DiscoveryPolicy::query_interval`] (120 s); and every 10 s while it knows none. Reconstructors ask too, to know each
-//! other for the rendezvous split of FK20.
+//! other for the rendezvous split of re-seeding.
 //!
 //! This is a provider-record scheme on the application layer: the DSN's Kademlia keeps no records
 //! (`DummyRecordStore`), so a registry node keeps entries in memory, at most

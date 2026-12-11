@@ -13,8 +13,8 @@
 //!   needed.
 //!
 //! **Attempt.** Collect the rows it lacks from custodians and other reconstructors for
-//! [`ReconstructPolicy::collect_window`]; with at least 128 rows, decode, compute proof sets of
-//! its share of the missing rows, re-seed custodians, and count the segment as available to
+//! [`ReconstructPolicy::collect_window`]; with at least 128 rows, decode, check its share of
+//! the missing rows against their committed roots, re-seed custodians, and count the segment as available to
 //! itself; it then serves the recovered rows' samples as a fallback. With fewer than 128 rows,
 //! wait [`ReconstructPolicy::backoff`] (doubling) and try again, at most
 //! [`ReconstructPolicy::max_attempts`] times; rows already collected are kept, so a later attempt
@@ -28,14 +28,14 @@
 //! segment becomes `Pending`, verdicts after at most `T_s` (30 s).
 //!
 //! **Several reconstructors.** With [`ReconstructPolicy::split`], each reconstructor computes
-//! proof sets (FK20, 97% of the cost) only for its share of the missing rows: those for which a
+//! re-encodes, checks and re-seeds only its share of the missing rows: those for which a
 //! hash of (segment, row, its peer ID) is highest among the reconstructors it knows (rendezvous
 //! hashing, [`DasNode::reconstruction_share`]). Later it pulls the
 //! other missing rows from the other reconstructors and computes any that are still missing (a
 //! reconstructor that did not start, left, or failed). The wait is twice the time the others
 //! should need:
-//! this node's collection time plus FK20 of the rows left to them
-//! ([`ReconstructPolicy::fk20_row_estimate`] per row and thread), and at least
+//! this node's collection time plus re-encoding the rows left to them
+//! ([`ReconstructPolicy::row_estimate`] per row and thread), and at least
 //! [`ReconstructPolicy::cover_after`].
 //!
 //! **Re-sampling.** Every node re-samples a segment it found unavailable while the segment stays
@@ -167,7 +167,7 @@ pub struct ReconstructionStatus {
     pub next_attempt: Option<Instant>,
     /// Rows held after the last collection
     pub held: usize,
-    /// Rows this node recovered and gave proof sets, in its own share
+    /// Rows this node recovered and checked, in its own share
     pub recovered: Vec<RowIndex>,
     /// Rows it recovered later, covering for other reconstructors
     pub covered: Vec<RowIndex>,
@@ -246,7 +246,7 @@ pub struct SegmentStatus {
     pub reconstruction: ReconstructionStatus,
 }
 
-/// The reconstructor among `reconstructors` that computes the proof set of a missing row: the one
+/// The reconstructor among `reconstructors` that recovers and re-seeds a missing row: the one
 /// with the highest rendezvous weight ([`DasNode::reconstruction_share`]).
 pub fn share_owner(
     data_index: DataIndex,
@@ -392,7 +392,7 @@ impl DasNode {
         }
     }
 
-    /// The missing rows whose proof sets this reconstructor computes (all of them without
+    /// The missing rows this reconstructor checks and re-seeds (all of them without
     /// [`ReconstructPolicy::split`] or other reconstructors): by rendezvous hashing, the rows for
     /// which `blake3("aip7-reconstruct" ‖ data_index ‖ row ‖ peer)` is highest for this node
     /// among the reconstructors it knows.
@@ -469,6 +469,10 @@ impl DasNode {
                 let d = segment.data_index;
                 let st = status.entry(d).or_default();
                 st.seen.get_or_insert(now);
+                if self.inconsistent_since(d).is_some() {
+                    // A valid fraud proof: unavailable for good (AIP-7 Section 4).
+                    continue;
+                }
                 if st.available_at.is_none()
                     && !st.sampling
                     && st.next_sample.is_none_or(|t| now >= t)
@@ -785,9 +789,9 @@ impl DasNode {
                 self.reconstructors_for(d),
             );
         }
-        // Collect in passes while a pass still gets rows: each row missing at decoding costs an
-        // FK20 proof set (about 24 times a row check), so a row that was only slow (a busy
-        // custodian) must not be left to FK20. Refused rows fail fast in each pass.
+        // Collect in passes while a pass still gets rows: a row collected is checked against its
+        // own root, while a row missing at decoding is re-encoded and re-seeded by this node.
+        // Refused rows fail fast in each pass.
         for _ in 0..policy.collect_passes.max(1) {
             let report = self
                 .collect_segment(d, Instant::now() + policy.collect_window)
@@ -820,7 +824,7 @@ impl DasNode {
             return;
         }
 
-        // Decode; proof sets for this node's share of the missing rows.
+        // Decode; check and store this node's share of the missing rows.
         let missing: Vec<RowIndex> = (0..=u8::MAX)
             .map(RowIndex)
             .filter(|&row| !self.store.contains(&(d, row)))
@@ -874,10 +878,10 @@ impl DasNode {
             .collect();
         if !left.is_empty() {
             // Wait for twice what the others' share should take them: collection as here, plus
-            // FK20 of the rows left to them on as many threads as this node has.
+            // re-encoding the rows left to them on as many threads as this node has.
             let others = collect_time
                 + policy
-                    .fk20_row_estimate
+                    .row_estimate
                     .mul_f64(left.len() as f64 / policy.threads.max(1) as f64);
             // Check once after the time the others should need: if they have none of these rows
             // yet, they are not working on the segment (they may not have been triggered: their

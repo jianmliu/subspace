@@ -22,6 +22,8 @@ pub trait GenericRequest: Encode + Decode + Send + Sync + 'static {
     const PROTOCOL_NAME: &'static str;
     /// Specifies log-parameters for tracing.
     const LOG_TARGET: &'static str;
+    /// Max encoded request size in bytes.
+    const MAX_REQUEST_SIZE: u64 = 1024 * 1024;
     /// Response type that corresponds to this request
     type Response: Encode + Decode + Send + Sync + 'static;
 }
@@ -54,6 +56,7 @@ impl<Request: GenericRequest> GenericRequestHandler<Request> {
         let (request_sender, request_receiver) = mpsc::channel(REQUESTS_BUFFER_SIZE);
 
         let mut protocol_config = ProtocolConfig::new(Request::PROTOCOL_NAME);
+        protocol_config.max_request_size = Request::MAX_REQUEST_SIZE;
         protocol_config.inbound_queue = Some(request_sender);
 
         Box::new(Self {
@@ -147,6 +150,7 @@ impl<Request: GenericRequest> RequestHandler for GenericRequestHandler<Request> 
         let (request_sender, request_receiver) = mpsc::channel(REQUESTS_BUFFER_SIZE);
 
         let mut protocol_config = ProtocolConfig::new(Request::PROTOCOL_NAME);
+        protocol_config.max_request_size = Request::MAX_REQUEST_SIZE;
         protocol_config.inbound_queue = Some(request_sender);
 
         Box::new(Self {

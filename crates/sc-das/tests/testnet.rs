@@ -1,9 +1,11 @@
 //! A small in-process network: custody push and replication, sampling, silent custodians,
-//! withholding, and a wrong proof set. Uses the all-zero segment (identity commitments and
-//! proofs), so no FK20 is needed; the cryptography itself is tested in `subspace-das`.
+//! withholding, a corrupted row, and an inconsistent writer caught by a fraud proof. Uses the
+//! all-zero segment (real roots, `y = 0`); the cryptography itself is tested in
+//! `subspace-archiving` and `subspace-das`.
 
 use futures::future::join_all;
 use sc_das::custody::{LookupMode, closest};
+use sc_das::segments::SegmentAnnouncement;
 use sc_das::store::StoredRow;
 use sc_das::testing::{start_node, zero_segment};
 use sc_das::writer::{load_segment, push_segment};
@@ -11,6 +13,8 @@ use sc_das::{DasConfig, DasNode, EraParams, PendingFeed};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
+use subspace_core_primitives::pieces::Record;
+use subspace_das::hash_da::commit_records;
 use subspace_das::{DasSetup, DataIndex, ROWS, RowIndex};
 
 const NODES: usize = 10;
@@ -222,14 +226,14 @@ async fn custody_sampling_silence_and_withholding() {
     push(&net, d, rows.clone(), &kept).await;
     assert!(sample_all(&net, d, &all).await.into_iter().all(|a| !a));
 
-    // A wrong proof set for row 3: custodians reject it.
+    // A corrupted row 3 (one chunk changed): its root is not the committed one, so custodians
+    // reject it; this proves nothing about the writer, so no fraud proof is made.
     let d = DataIndex(2);
     let mut bad = rows.clone();
-    let mut proof_set = bad[3].proof_set.as_ref().clone();
-    proof_set[48 * 5..48 * 6].copy_from_slice(&net_g1_generator());
+    let mut record = bad[3].record.as_ref().clone();
+    record[31] = 1;
     bad[3] = StoredRow {
-        record: Arc::clone(&bad[3].record),
-        proof_set: Arc::new(proof_set),
+        record: Arc::new(record),
     };
     let (announcement, _) = zero_segment(&setup, d);
     net.feed.announce(announcement);
@@ -249,14 +253,70 @@ async fn custody_sampling_silence_and_withholding() {
         .map(|n| n.metrics.snapshot().rows_rejected)
         .sum();
     assert!(rejected >= 1);
-}
+    assert!(net.nodes.iter().all(|n| n.inconsistent_since(d).is_none()));
 
-/// The compressed G1 generator.
-fn net_g1_generator() -> [u8; 48] {
-    let mut b = [0u8; 48];
-    let hex = "97f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb";
-    for (i, byte) in b.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap();
+    // An inconsistent writer: parity row 3 is unrelated data, committed as it is. It passes the
+    // root check, fails a combination, and its custodians make a fraud proof that reaches
+    // every node.
+    let d = DataIndex(3);
+    let mut records = Record::new_zero_vec(ROWS);
+    for (i, chunk) in records[3].iter_mut().enumerate() {
+        chunk[31] = (i % 251) as u8 + 1;
     }
-    b
+    let written = commit_records(&setup.erasure_coding, records);
+    net.feed.announce(SegmentAnnouncement {
+        data_index: d,
+        segment_root: written.segment_root,
+        y_digest: written.y_digest,
+        manifest: Arc::new(written.manifest.clone()),
+    });
+    let rows: Vec<(StoredRow, RowIndex)> = written
+        .records
+        .iter()
+        .enumerate()
+        .map(|(r, record)| {
+            (
+                StoredRow {
+                    record: Arc::new(AsRef::<[u8]>::as_ref(record).to_vec()),
+                },
+                RowIndex(r as u8),
+            )
+        })
+        .collect();
+    load_segment(&net.writer, d, &rows);
+    let report = push_segment(&net.writer, d, (0..=u8::MAX).map(RowIndex).collect(), 16).await;
+    assert_eq!(report.pushed, ROWS);
+    settle(&net).await;
+    assert_eq!(holders(&net, d, 3), 0);
+    let made: u64 = net
+        .nodes
+        .iter()
+        .map(|n| n.metrics.snapshot().fraud_proofs_made)
+        .sum();
+    assert!(made >= 1);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !net.nodes.iter().all(|n| n.inconsistent_since(d).is_some()) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "fraud proof did not reach every node"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    for n in &net.nodes {
+        assert_eq!(
+            n.fraud_record(d)
+                .unwrap()
+                .records
+                .into_iter()
+                .collect::<Vec<_>>(),
+            [3]
+        );
+        assert!(!n.is_available(d));
+    }
+    let invalid: u64 = net
+        .nodes
+        .iter()
+        .map(|n| n.metrics.snapshot().fraud_proofs_invalid)
+        .sum();
+    assert_eq!(invalid, 0);
 }

@@ -1,30 +1,27 @@
-//! The custody store: rows and proof sets of pending segments.
+//! The custody store: rows of pending segments.
 
 use parking_lot::Mutex;
 use schnellru::{ByLength, LruMap};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use subspace_das::row::ExtendedRow;
-use subspace_das::{DataIndex, GroupIndex, RowIndex};
+use subspace_das::{DataIndex, GroupIndex, RecordTree, RowIndex};
 
 /// Key of a row in the store.
 pub type RowKey = (DataIndex, RowIndex);
 
-/// A stored row: the record (2^15 chunks, 1 MiB) and its proof set (192 KiB), as received.
+/// A stored row: the record (2^15 chunks, 1 MiB), as received.
 #[derive(Debug, Clone)]
 pub struct StoredRow {
     /// Record bytes
     pub record: Arc<Vec<u8>>,
-    /// Proof-set bytes, proofs in natural group order
-    pub proof_set: Arc<Vec<u8>>,
 }
 
 /// Rows a node holds for pending segments, by `(data_index, row)`, and a small LRU cache of
-/// extended rows (2 MiB each) for serving samples: a server extends a row by FFT once and keeps
-/// it while it is hot.
+/// record trees (the extended record, 2 MiB, and its Merkle tree, 4 MiB) for serving samples: a
+/// server builds a row's tree once and keeps it while it is hot.
 pub struct CustodyStore {
     rows: Mutex<HashMap<RowKey, StoredRow>>,
-    extended: Mutex<LruMap<RowKey, Arc<ExtendedRow>>>,
+    extended: Mutex<LruMap<RowKey, Arc<RecordTree>>>,
     /// Adversary model only: groups of a row that this node does not serve.
     withheld: Mutex<HashMap<RowKey, Arc<HashSet<u16>>>>,
 }
@@ -77,12 +74,12 @@ impl CustodyStore {
         self.rows.lock().is_empty()
     }
 
-    /// Bytes held (records and proof sets).
+    /// Bytes held (records).
     pub fn bytes(&self) -> u64 {
         self.rows
             .lock()
             .values()
-            .map(|r| (r.record.len() + r.proof_set.len()) as u64)
+            .map(|r| r.record.len() as u64)
             .sum()
     }
 
@@ -133,13 +130,13 @@ impl CustodyStore {
         self.withheld.lock().retain(|(d, _), _| *d != data_index);
     }
 
-    /// A cached extended row.
-    pub fn extended(&self, key: &RowKey) -> Option<Arc<ExtendedRow>> {
+    /// A cached record tree.
+    pub fn extended(&self, key: &RowKey) -> Option<Arc<RecordTree>> {
         self.extended.lock().get(key).cloned()
     }
 
-    /// Cache an extended row.
-    pub fn put_extended(&self, key: RowKey, row: Arc<ExtendedRow>) {
+    /// Cache a record tree.
+    pub fn put_extended(&self, key: RowKey, row: Arc<RecordTree>) {
         self.extended.lock().insert(key, row);
     }
 
