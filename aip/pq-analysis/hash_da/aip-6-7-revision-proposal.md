@@ -90,7 +90,8 @@ Neither AIP-6 nor AIP-7 is deployed, so they can use hash-based commitments from
 1. External review of `hybrid_security.md`.
 2. Wasm cost of the on-chain fraud proof (D3), and weights.
 3. The column fraud proof and samplers keeping accepted samples (repairability exposure).
-4. Fraud-proof propagation measured on the PoC-4 test network under load.
+4. Fraud-proof propagation measured on the PoC-4 test network under load. **Measured** (PoC-4 design Section 11k, [`das_testnet/hash`](../../aip-7-analysis/das_testnet/hash/README.md)): every one of 32 nodes held a valid proof 4.9 s after an inconsistent writer started pushing, 11.3 s while all nodes sampled; offering proofs before sending them keeps it to about one 1 MiB proof per node.
+5. Records committed as non-codewords. The fraud proof of §5.1a carried only the source half, which cannot prove a record whose committed chunks are not a row codeword: the recomputed root differs, so membership fails. AIP-6 now takes all `2^16` committed chunks as evidence for that case, but holders receive only the source half and so cannot make it. Found while porting PoC-4; it needs custodians that hold the full extended record, or the column fraud proof (item 3).
 
 ## 中文摘要
 

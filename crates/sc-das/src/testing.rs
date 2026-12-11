@@ -4,10 +4,10 @@ use crate::node::{DasNode, RECORD_BYTES};
 use crate::segments::SegmentAnnouncement;
 use crate::store::StoredRow;
 use parking_lot::Mutex;
-use std::sync::Arc;
-use subspace_core_primitives::pieces::RecordCommitment;
-use subspace_das::proof_set::PROOF_SET_BYTES;
-use subspace_das::{DasSetup, DataIndex, ROWS, manifest};
+use std::sync::{Arc, OnceLock};
+use subspace_core_primitives::pieces::Record;
+use subspace_das::grid::SOURCE_ROWS;
+use subspace_das::{DasSetup, DataIndex, ROWS, WrittenSegment, write_segment};
 use subspace_networking::libp2p::Multiaddr;
 use subspace_networking::libp2p::kad::Mode;
 use subspace_networking::libp2p::multiaddr::Protocol;
@@ -67,31 +67,28 @@ pub async fn start_node_with(
     (address, handle)
 }
 
-/// The compressed identity of G1: the commitment of the zero record and the proof of a zero
-/// polynomial.
-pub const G1_IDENTITY: [u8; 48] = {
-    let mut b = [0u8; 48];
-    b[0] = 0xc0;
-    b
-};
+/// The commitments of the all-zero segment, computed once per process.
+fn zero_commitments(setup: &DasSetup) -> &'static WrittenSegment {
+    static ZERO: OnceLock<WrittenSegment> = OnceLock::new();
+    ZERO.get_or_init(|| write_segment(&setup.erasure_coding, &Record::new_zero_vec(SOURCE_ROWS)))
+}
 
-/// A segment whose 256 records are all zero: a valid erasure code whose commitments and
-/// proofs are all the identity, so tests need no FK20 run. Returns the announcement and rows.
+/// A segment whose 256 records are all zero: a valid erasure code (`y_1 = y_2 = 0`) with real
+/// record and segment roots. Returns the announcement and rows.
 pub fn zero_segment(
     setup: &DasSetup,
     data_index: DataIndex,
 ) -> (SegmentAnnouncement, Vec<StoredRow>) {
-    let all = vec![RecordCommitment::from(G1_IDENTITY); ROWS];
-    let commitment = manifest::segment_commitment(setup, &all).expect("256 commitments");
+    let written = zero_commitments(setup);
     let row = StoredRow {
         record: Arc::new(vec![0; RECORD_BYTES]),
-        proof_set: Arc::new(G1_IDENTITY.repeat(PROOF_SET_BYTES / 48)),
     };
     (
         SegmentAnnouncement {
             data_index,
-            segment_commitment: commitment,
-            manifest: Arc::new(all[..ROWS / 2].to_vec()),
+            segment_root: written.segment_root,
+            y_digest: written.y_digest,
+            manifest: Arc::new(written.manifest.clone()),
         },
         vec![row; ROWS],
     )

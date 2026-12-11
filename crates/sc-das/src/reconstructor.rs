@@ -4,32 +4,31 @@
 //!
 //! - **Collect.** A reconstructor accepts every row offered to it (it custodies whole strata)
 //!   and pulls the rows it lacks from their custodians ([`DasNode::collect_segment`]). Every
-//!   row is checked as a custodian checks it (record against `C_row`, proof set by the batched
-//!   check).
+//!   row is checked as a custodian checks it (record root against the manifest, both random
+//!   combinations).
 //! - **Decode.** With at least 128 of 256 rows, the missing records are recovered by erasure
 //!   decoding over the record columns, as the archiver's `PiecesReconstructor` does: for each of
 //!   the 2^15 chunk positions, `ErasureCoding::recover` on the 256 values of that position
 //!   (source and parity interleaved, the piece positions). With fewer than 128 rows nothing is
 //!   recovered and the segment is reported unrecoverable.
-//! - **Proof sets.** Recovered rows have no proof set: nobody else holds it. The reconstructor
-//!   recomputes it with FK20 (about 8 s per row on one core), and reuses the proof sets of the
-//!   rows it holds.
+//! - **Check.** Each recovered row is re-encoded and checked as a custodian checks a row: its
+//!   root must be the committed one. A row whose re-encoding does not match cannot be re-served
+//!   (AIP-7 Section 5) and is dropped. With hash commitments this takes tens of milliseconds per
+//!   row; with KZG, recomputing the row's FK20 proof set took about 8 s.
 //! - **Re-seed.** For every row it holds, the reconstructor looks up the row's custodians and
 //!   offers each custodian its rows in one offer (`/subspace/das-row-offer/0.1.0`); custodians
 //!   that lack a row fetch it, check it, and replicate it to their co-custodians, as on the
 //!   writer's push. It also serves samples when a row's custodians all fail.
 
-use crate::node::{DasNode, PullReport, RECORD_BYTES};
+use crate::node::{DasNode, PullReport, RECORD_BYTES, RowCheckError};
 use crate::store::StoredRow;
-use crate::testing::G1_IDENTITY;
 use futures::StreamExt;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use subspace_das::grid::{CELL_BYTES, RECORD_SCALARS, SOURCE_ROWS};
-use subspace_das::proof_set::{PROOF_BYTES, PROOF_SET_BYTES};
-use subspace_das::{DasSetup, DataIndex, ProofSet, ROWS, Row, RowIndex};
+use subspace_das::{DasSetup, DataIndex, ROWS, RowIndex};
 use subspace_kzg::Scalar;
 use subspace_networking::libp2p::PeerId;
 
@@ -40,23 +39,25 @@ pub struct ReconstructionReport {
     pub data_index: DataIndex,
     /// Rows held before decoding
     pub held: usize,
-    /// Rows recovered by erasure decoding (and given new proof sets)
+    /// Rows recovered by erasure decoding (and checked against their committed roots)
     pub recovered: usize,
     /// All 256 rows are held afterwards. `false` if fewer than 128 rows were held: then nothing
     /// is recovered or claimed.
     pub complete: bool,
     /// Erasure decoding succeeded (at least 128 checked rows held): the segment is recoverable
-    /// from the rows this node holds, whether or not it computed every missing proof set
+    /// from the rows this node holds, whether or not it checked and stored every missing row
     pub decoded: bool,
-    /// Missing rows decoded but not given proof sets, because they were left to other
+    /// Missing rows decoded but not checked or stored, because they were left to other
     /// reconstructors ([`DasNode::reconstruct_rows`] with a share)
     pub skipped: usize,
-    /// The recovered rows (stored with new proof sets)
+    /// The recovered rows (stored)
     pub rows: Vec<RowIndex>,
     /// Wall time of the erasure decoding
     pub decode_time: Duration,
-    /// Wall time of the FK20 proof sets of the recovered rows
-    pub proof_time: Duration,
+    /// Recovered rows whose re-encoding does not hash to the committed root (not stored)
+    pub mismatched: usize,
+    /// Wall time of re-encoding and checking the recovered rows
+    pub encode_time: Duration,
     /// Total wall time
     pub elapsed: Duration,
 }
@@ -153,16 +154,6 @@ pub fn recover_records(
         .collect())
 }
 
-/// The proof set of a record: FK20 multi-proofs of its 4,096 groups (as the writer computes
-/// them). The all-zero record's proofs are all the identity, which is returned without FK20.
-pub fn compute_proof_set(setup: &DasSetup, record: &[u8]) -> Result<Vec<u8>, String> {
-    if record.iter().all(|&b| b == 0) {
-        return Ok(G1_IDENTITY.repeat(PROOF_SET_BYTES / PROOF_BYTES));
-    }
-    let row = Row::from_chunks(setup, record.as_chunks::<CELL_BYTES>().0)?;
-    Ok(ProofSet::compute(setup, &row).as_bytes().to_vec())
-}
-
 impl DasNode {
     /// A reconstructor's intake of a pending segment: pull every row it lacks from the row's
     /// custodians (and other reconstructors) until `deadline`, checking each.
@@ -180,8 +171,8 @@ impl DasNode {
     }
 
     /// Extend a pending segment back to 256 rows from the rows this node holds: erasure
-    /// decoding if it holds at least 128 rows, then FK20 proof sets for the recovered rows,
-    /// which are stored with the others. With fewer than 128 rows, nothing is recovered and
+    /// decoding if it holds at least 128 rows, then the record check of each recovered row,
+    /// which is stored with the others if its root is the committed one. With fewer than 128 rows, nothing is recovered and
     /// [`ReconstructionReport::complete`] is `false`.
     pub async fn reconstruct_segment(
         self: &Arc<Self>,
@@ -191,8 +182,8 @@ impl DasNode {
         self.reconstruct_rows(data_index, threads, None).await
     }
 
-    /// As [`DasNode::reconstruct_segment`], but computes proof sets (FK20, 97% of the cost)
-    /// and stores only the recovered rows in `only`, if given; the other missing rows are decoded
+    /// As [`DasNode::reconstruct_segment`], but checks and stores only the recovered rows in
+    /// `only`, if given; the other missing rows are decoded
     /// and dropped (left to other reconstructors, [`DasNode::reconstruction_share`]).
     pub async fn reconstruct_rows(
         self: &Arc<Self>,
@@ -262,45 +253,53 @@ impl DasNode {
             .collect();
         report.skipped = all - decoded.len();
 
-        // Proof sets of the recovered rows (FK20), one row per CPU permit.
-        let proof_start = Instant::now();
-        let stored: Vec<Option<(RowIndex, StoredRow)>> = futures::stream::iter(decoded)
-            .map(|(row, record)| {
-                let das = Arc::clone(self);
-                async move {
-                    let _permit = das.config.cpu.acquire().await.expect("never closed");
-                    let setup = Arc::clone(&das.setup);
-                    let record = Arc::new(record);
-                    let for_proofs = Arc::clone(&record);
-                    let row_start = Instant::now();
-                    let proof_set =
-                        tokio::task::spawn_blocking(move || compute_proof_set(&setup, &for_proofs))
-                            .await
-                            .expect("FK20 does not panic")
-                            .ok()?;
-                    das.metrics
-                        .proof_sets_computed
-                        .fetch_add(1, Ordering::Relaxed);
-                    das.metrics
-                        .proof_set_micros
-                        .fetch_add(row_start.elapsed().as_micros() as u64, Ordering::Relaxed);
-                    Some((
-                        row,
-                        StoredRow {
-                            record,
-                            proof_set: Arc::new(proof_set),
-                        },
-                    ))
+        // Check the recovered rows against their committed roots, one row per CPU permit.
+        let manifest = match self.feed.get(data_index) {
+            Some(segment) => self.manifests.get(&segment).await.ok().map(|(m, _)| m),
+            None => None,
+        };
+        let Some(manifest) = manifest else {
+            report.elapsed = start.elapsed();
+            return report;
+        };
+        let encode_start = Instant::now();
+        let checked: Vec<(RowIndex, StoredRow, Result<_, RowCheckError>)> =
+            futures::stream::iter(decoded)
+                .map(|(row, record)| {
+                    let manifest = Arc::clone(&manifest);
+                    async move {
+                        let row_start = Instant::now();
+                        let stored = StoredRow {
+                            record: Arc::new(record),
+                        };
+                        let result = self.check_row(&manifest, row, &stored).await;
+                        self.metrics.rows_encoded.fetch_add(1, Ordering::Relaxed);
+                        self.metrics
+                            .row_encode_micros
+                            .fetch_add(row_start.elapsed().as_micros() as u64, Ordering::Relaxed);
+                        (row, stored, result)
+                    }
+                })
+                .buffer_unordered(threads)
+                .collect()
+                .await;
+        report.encode_time = encode_start.elapsed();
+        for (row, stored, result) in checked {
+            match result {
+                Ok(tree) => {
+                    self.store.put_extended((data_index, row), tree);
+                    self.store.insert((data_index, row), stored);
+                    report.recovered += 1;
+                    report.rows.push(row);
                 }
-            })
-            .buffer_unordered(threads)
-            .collect()
-            .await;
-        report.proof_time = proof_start.elapsed();
-        for (row, stored) in stored.into_iter().flatten() {
-            self.store.insert((data_index, row), stored);
-            report.recovered += 1;
-            report.rows.push(row);
+                Err(error) => {
+                    tracing::warn!(?error, %data_index, row = row.0, "recovered row does not match its commitment");
+                    self.metrics
+                        .rows_encode_mismatch
+                        .fetch_add(1, Ordering::Relaxed);
+                    report.mismatched += 1;
+                }
+            }
         }
         report.rows.sort();
         self.metrics
@@ -414,13 +413,5 @@ mod tests {
         let mut fewer = rows.clone();
         fewer[kept[0]] = None;
         assert!(recover_records(&setup, &fewer, 4).is_err());
-    }
-
-    #[test]
-    fn zero_record_proof_set_is_identity() {
-        let setup = DasSetup::get();
-        let proofs = compute_proof_set(&setup, &vec![0; RECORD_BYTES]).unwrap();
-        assert_eq!(proofs.len(), PROOF_SET_BYTES);
-        assert!(ProofSet::from_bytes(&proofs).is_ok());
     }
 }

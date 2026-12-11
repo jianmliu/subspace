@@ -60,9 +60,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use subspace_core_primitives::pieces::RecordCommitment;
-use subspace_das::row::Row;
-use subspace_das::{DasSetup, DataIndex, ROWS, RowIndex};
+use subspace_das::{DasSetup, DataIndex, ROWS, RecordTree, RowIndex};
 use subspace_networking::libp2p::identity::Keypair;
 use subspace_networking::libp2p::{Multiaddr, PeerId};
 use subspace_networking::protocols::request_response::handlers::das::DasSampleRequest;
@@ -72,7 +70,6 @@ struct Args {
     nodes: usize,
     cpu: usize,
     recon_cpu: usize,
-    cache: PathBuf,
     out: PathBuf,
     seed: u64,
     max_connections: Option<u32>,
@@ -103,7 +100,6 @@ fn parse_args() -> Args {
         nodes: 64,
         cpu: 3,
         recon_cpu: 2,
-        cache: PathBuf::from("target/das_testnet_cache"),
         out: PathBuf::from("das_step5_out"),
         seed: 3,
         max_connections: None,
@@ -139,7 +135,6 @@ fn parse_args() -> Args {
             "--nodes" => args.nodes = v().parse().unwrap(),
             "--cpu" => args.cpu = v().parse().unwrap(),
             "--recon-cpu" => args.recon_cpu = v().parse().unwrap(),
-            "--cache" => args.cache = PathBuf::from(v()),
             "--out" => args.out = PathBuf::from(v()),
             "--seed" => args.seed = v().parse().unwrap(),
             "--max-connections" => args.max_connections = Some(v().parse().unwrap()),
@@ -177,7 +172,7 @@ fn main() {
     let out = Out::new(args.out.clone());
     let setup = DasSetup::get();
     let mut log = String::new();
-    let segment = prepare_segment(&setup, &args.cache, 0, &mut log);
+    let segment = prepare_segment(&setup, 0, &mut log);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(std::thread::available_parallelism().map_or(1, |n| n.get()))
         .enable_all()
@@ -297,19 +292,19 @@ fn ms(t: Option<Instant>, from: Instant) -> String {
 }
 
 /// The all-zero segment as `SegmentData`, with one shared row and extension.
-fn zero_data(setup: &DasSetup) -> (SegmentData, Vec<Arc<subspace_das::row::ExtendedRow>>) {
+fn zero_data(setup: &DasSetup) -> (SegmentData, Vec<Arc<RecordTree>>) {
     let (announcement, rows) = zero_segment(setup, DataIndex(0));
     let row: StoredRow = rows[0].clone();
-    let chunks = row.record.as_chunks::<32>().0;
+    let bytes: &[u8; sc_das::node::RECORD_BYTES] =
+        row.record.as_slice().try_into().expect("record size");
     let ext = Arc::new(
-        Row::from_chunks(setup, chunks)
-            .expect("zero record")
-            .extend(setup),
+        RecordTree::from_record(&setup.erasure_coding, bytes.into()).expect("zero record"),
     );
     (
         SegmentData {
-            commitment: announcement.segment_commitment,
-            commitments: vec![RecordCommitment::from(sc_das::testing::G1_IDENTITY); ROWS],
+            segment_root: announcement.segment_root,
+            y_digest: announcement.y_digest,
+            manifest: announcement.manifest,
             rows: vec![row; ROWS],
         },
         vec![ext; ROWS],
@@ -350,9 +345,9 @@ struct Ctx {
     recon_keys: Vec<Keypair>,
     eligible: Arc<HashSet<Vec<u8>>>,
     seg: SegmentData,
-    extended: Vec<Arc<subspace_das::row::ExtendedRow>>,
+    extended: Vec<Arc<RecordTree>>,
     zero: SegmentData,
-    zero_ext: Vec<Arc<subspace_das::row::ExtendedRow>>,
+    zero_ext: Vec<Arc<RecordTree>>,
 }
 
 #[derive(Default)]
@@ -428,7 +423,7 @@ fn step6_line(
         recon(&|s, _| ms(s.reconstruction.done_at, live)),
         recon(&|_, m| m.notices_sent.to_string()),
         recon(&|_, m| m.started_received.to_string()),
-        recon(&|_, m| format!("{:.0}", m.proof_set_micros as f64 / 1e6)),
+        recon(&|_, m| format!("{:.0}", m.row_encode_micros as f64 / 1e6)),
         sum(&|m| m.recovered_received, honest_delta),
         sum(&|m| m.fallback_hits, honest_delta),
         sum(&|m| m.sample_fallbacks, honest_delta),
@@ -525,7 +520,7 @@ async fn run(args: Args, seg: SegmentData, mut out: Out) {
     };
     let mut csv = Csvs {
         trials: String::from(
-            "trial,era,run,mode,reconstructors,captured_rows,honest,convinced_first,available_end,all_available,heal_all_ms,heal_median_unconvinced_ms,honest_requests_after_verdict,know_all_honest,know_median_ms,know_max_ms,discovery_lookups,discovery_requests,discovery_ms_per_node,registry_announces,registry_queries,recon_trigger,recon_trigger_ms,recon_confirmations,recon_dismissed,recon_confirm_pulled,recon_attempts,recon_held,recon_recovered,recon_done_ms,recon_check_core_s,recon_decode_core_s,recon_fk20_core_s,recon_row_fetches,recon_fallback_misses\n",
+            "trial,era,run,mode,reconstructors,captured_rows,honest,convinced_first,available_end,all_available,heal_all_ms,heal_median_unconvinced_ms,honest_requests_after_verdict,know_all_honest,know_median_ms,know_max_ms,discovery_lookups,discovery_requests,discovery_ms_per_node,registry_announces,registry_queries,recon_trigger,recon_trigger_ms,recon_confirmations,recon_dismissed,recon_confirm_pulled,recon_attempts,recon_held,recon_recovered,recon_done_ms,recon_check_core_s,recon_decode_core_s,recon_encode_core_s,recon_row_fetches,recon_fallback_misses\n",
         ),
         nodes: String::from(
             "trial,run,node,role,first_verdict_ms,first_available,available_ms,heal_ms,rounds,requests,fallbacks,know_reconstructors_ms\n",
@@ -536,10 +531,10 @@ async fn run(args: Args, seg: SegmentData, mut out: Out) {
             "trial,run,t_s,honest_sample_requests,honest_resample_requests,honest_row_fetches,recoverable_available,unrecoverable_available\n",
         ),
         step6: String::from(
-            "trial,run,mode,reconstructors,captured_rows,heal_all_ms,available_end,honest,convinced_first,recon_recovered,recon_covered,recon_left_to_others,recon_done_ms,recon_notices_sent,recon_started_received,recon_fk20_core_s,honest_recovered_notices,honest_fallback_hits,honest_fallback_requests,fake_requests_served,fakes_known_median,fakes_known_max,honest_knowing_all_reconstructors,registry_refused,honest_first_deferred\n",
+            "trial,run,mode,reconstructors,captured_rows,heal_all_ms,available_end,honest,convinced_first,recon_recovered,recon_covered,recon_left_to_others,recon_done_ms,recon_notices_sent,recon_started_received,recon_encode_core_s,honest_recovered_notices,honest_fallback_hits,honest_fallback_requests,fake_requests_served,fakes_known_median,fakes_known_max,honest_knowing_all_reconstructors,registry_refused,honest_first_deferred\n",
         ),
     };
-    out.line("| trial | run | captured | honest | convinced at verdict | all honest available after `mark_live` | samplers knowing all reconstructors (median / max after start) | discovery per node: lookups / requests | reconstructors: trigger, confirmations (dismissed), attempts, held, recovered, done after verdict | reconstructor CPU (checks / decode / FK20) core-s | honest requests after verdict |");
+    out.line("| trial | run | captured | honest | convinced at verdict | all honest available after `mark_live` | samplers knowing all reconstructors (median / max after start) | discovery per node: lookups / requests | reconstructors: trigger, confirmations (dismissed), attempts, held, recovered, done after verdict | reconstructor CPU (checks / decode / re-encode) core-s | honest requests after verdict |");
     out.line("|---|---|---|---|---|---|---|---|---|---|---|");
     let mut rng = StdRng::seed_from_u64(args.seed + 5);
     let mut trial = 0usize;
@@ -749,7 +744,7 @@ fn recon_columns(
         join(&|s, _| ms(s.reconstruction.done_at, verdict_point)),
         join(&|_, m| format!("{:.1}", core(m.row_check_micros))),
         join(&|_, m| format!("{:.1}", core(m.decode_core_micros))),
-        join(&|_, m| format!("{:.1}", core(m.proof_set_micros))),
+        join(&|_, m| format!("{:.1}", core(m.row_encode_micros))),
         join(&|_, m| m.row_fetches.to_string()),
         join(&|_, m| m.fallback_misses.to_string()),
     ];
@@ -782,7 +777,7 @@ fn recon_columns(
                 "{:.0} / {:.0} / {:.0}",
                 core(m.row_check_micros),
                 core(m.decode_core_micros),
-                core(m.proof_set_micros)
+                core(m.row_encode_micros)
             )
         })
         .collect::<Vec<_>>()
@@ -1148,7 +1143,7 @@ async fn many_trial(
         .map(|i| DataIndex(base + i))
         .collect();
     let active: Vec<Arc<DasNode>> = ctx.recons[..k].to_vec();
-    // A reconstruction of the previous trial (FK20 can outlast its window) must not load this
+    // A reconstruction of the previous trial (it can outlast its window) must not load this
     // one: wait until every reconstructor's CPU permits have been free for 30 s (at most 20 min).
     let idle_since = Instant::now();
     let mut free_since: Option<Instant> = None;

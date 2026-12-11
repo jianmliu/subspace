@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+use subspace_core_primitives::hashes::Blake3Hash;
+use subspace_das::hash_da::GroupSample;
 use subspace_das::sample::Sample;
 use subspace_das::{
     CheckedManifest, DataIndex, GROUPS_PER_ROW, GroupIndex, ROWS, RowIndex, SampleId,
@@ -209,7 +211,7 @@ pub fn draw_samples(k: usize) -> BTreeMap<RowIndex, Vec<GroupIndex>> {
 impl DasNode {
     /// Sample a pending segment: check its manifest (cached), draw `k` samples, ask a random
     /// custodian of each row and the others for up to `T_s`, then reconstructors, and verify
-    /// every group against `C_row` from the manifest.
+    /// every group's Merkle paths against the segment root.
     pub async fn sample_segment(self: &Arc<Self>, segment: &SegmentAnnouncement) -> SamplingReport {
         let start = Instant::now();
         let mut report = SamplingReport {
@@ -332,17 +334,10 @@ impl DasNode {
         outcome.lookup_wait += lookup_start.elapsed();
         if self.store.contains(&key)
             && let Some(ext) = self.extended_row(key).await
-            && let Some(stored) = self.store.get(&key)
         {
             let answers = pending
                 .iter()
-                .map(|&g| {
-                    let at = usize::from(g.get()) * subspace_das::proof_set::PROOF_BYTES;
-                    Some(DasGroupCells {
-                        cells: ext.group_cell_bytes(g),
-                        proof: stored.proof_set[at..at + 48].try_into().expect("length"),
-                    })
-                })
+                .map(|&g| Some(Self::group_cells(&ext, manifest, row, g)))
                 .collect();
             let (ok, invalid, t) = self
                 .verify_groups(data_index, row, &pending, answers, manifest)
@@ -629,16 +624,19 @@ impl DasNode {
                         row,
                         group,
                     },
-                    cells: answer.cells,
-                    proof: answer.proof,
+                    body: GroupSample {
+                        chunks: answer.cells,
+                        group_path: answer.group_path.map(Blake3Hash::from),
+                        record_root: Blake3Hash::from(answer.record_root),
+                        record_path: answer.record_path.map(Blake3Hash::from),
+                    },
                 })
             })
             .collect();
         if samples.is_empty() {
             return (Vec::new(), 0, Duration::ZERO);
         }
-        let setup = Arc::clone(&self.setup);
-        let manifest = Arc::clone(manifest);
+        let segment_root = *manifest.segment_root();
         let _permit = self
             .config
             .verify_cpu
@@ -652,7 +650,7 @@ impl DasNode {
             let mut ok = Vec::new();
             let mut invalid = 0;
             for sample in &samples {
-                if sample.verify(&setup, &sample.id, &manifest).is_ok() {
+                if sample.verify(&sample.id, &segment_root).is_ok() {
                     ok.push(sample.id.group);
                 } else {
                     invalid += 1;

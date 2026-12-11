@@ -1,10 +1,9 @@
 //! Shared harness code of the DAS test-network examples (`das_testnet`, `das_step3`):
-//! cached segments, network start-up, statistics and output.
+//! segments, network start-up, statistics and output.
 
 #![allow(dead_code)]
 
 use futures::future::join_all;
-use parking_lot::Mutex;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use rand::seq::IndexedRandom;
@@ -15,27 +14,28 @@ use sc_das::store::StoredRow;
 use sc_das::testing::start_node_with;
 use sc_das::{DasConfig, DasNode, EraParams, PendingFeed, SegmentAnnouncement};
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
-use subspace_core_primitives::pieces::RecordCommitment;
-use subspace_core_primitives::segments::SegmentCommitment;
-use subspace_das::proof_set::{PROOF_SET_BYTES, ProofSet};
-use subspace_das::row::{ExtendedRow, Row};
-use subspace_das::{DasSetup, DataIndex, ROWS, RowIndex};
-use subspace_data_segments::builder::{SEGMENT_SOURCE_BYTES, build_from_bytes};
-use subspace_data_segments::header::{DataSegmentIndex, DataSegmentMeta, RetentionPredicate};
+use subspace_core_primitives::ScalarBytes;
+use subspace_core_primitives::hashes::Blake3Hash;
+use subspace_core_primitives::pieces::Record;
+use subspace_das::grid::SOURCE_ROWS;
+use subspace_das::{
+    DasSetup, DataIndex, ROWS, RecordTree, RowIndex, SegmentManifest, WrittenSegment, write_segment,
+};
 use subspace_networking::libp2p::{Multiaddr, PeerId};
 use tokio::task::JoinHandle;
 
 // ---------------------------------------------------------------------------------------------
-// Segments: synthetic bytes, real commitments (PoC-1's builder), FK20 proof sets, cached on disk.
+// Segments: synthetic source records, written with hash commitments (record and segment roots,
+// `y_1, y_2`).
 
 pub struct SegmentData {
-    pub commitment: SegmentCommitment,
-    pub commitments: Vec<RecordCommitment>,
+    pub segment_root: Blake3Hash,
+    pub y_digest: Blake3Hash,
+    pub manifest: Arc<SegmentManifest>,
     pub rows: Vec<StoredRow>,
 }
 
@@ -43,151 +43,60 @@ impl SegmentData {
     pub fn announcement(&self, data_index: DataIndex) -> SegmentAnnouncement {
         SegmentAnnouncement {
             data_index,
-            segment_commitment: self.commitment,
-            manifest: Arc::new(self.commitments.iter().step_by(2).copied().collect()),
+            segment_root: self.segment_root,
+            y_digest: self.y_digest,
+            manifest: Arc::clone(&self.manifest),
+        }
+    }
+
+    pub fn from_written(written: WrittenSegment) -> Self {
+        Self {
+            segment_root: written.segment_root,
+            y_digest: written.y_digest,
+            manifest: Arc::new(written.manifest),
+            rows: written
+                .records
+                .iter()
+                .map(|r| StoredRow {
+                    record: Arc::new(AsRef::<[u8]>::as_ref(r).to_vec()),
+                })
+                .collect(),
         }
     }
 }
 
-fn random_bytes(len: usize, seed: u64) -> Vec<u8> {
-    let mut x = seed | 1;
-    let mut out = Vec::with_capacity(len + 8);
-    while out.len() < len {
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        out.extend_from_slice(&x.wrapping_mul(0x2545_f491_4f6c_dd1d).to_le_bytes());
+/// 128 pseudo-random source records of valid scalars.
+pub fn source_records(seed: u64) -> Vec<Record> {
+    let mut reader = blake3::Hasher::new()
+        .update(b"das-testnet")
+        .update(&seed.to_le_bytes())
+        .finalize_xof();
+    let mut records = Record::new_zero_vec(SOURCE_ROWS);
+    for record in &mut records {
+        for chunk in record.iter_mut() {
+            let mut safe = [0u8; ScalarBytes::SAFE_BYTES];
+            reader.fill(&mut safe);
+            // A 31-byte value below the field modulus, big-endian in 32 bytes.
+            chunk[1..].copy_from_slice(&safe);
+            chunk[0] = 0;
+        }
     }
-    out.truncate(len);
-    out
+    records
 }
 
-const MAGIC: &[u8; 8] = b"DASSEG01";
-
-fn load_cached(path: &Path) -> Option<SegmentData> {
-    let mut f = std::io::BufReader::new(std::fs::File::open(path).ok()?);
-    let mut magic = [0u8; 8];
-    f.read_exact(&mut magic).ok()?;
-    if &magic != MAGIC {
-        return None;
-    }
-    let mut c = [0u8; 48];
-    f.read_exact(&mut c).ok()?;
-    let commitment = SegmentCommitment::from(c);
-    let mut commitments = Vec::with_capacity(ROWS);
-    for _ in 0..ROWS {
-        f.read_exact(&mut c).ok()?;
-        commitments.push(RecordCommitment::from(c));
-    }
-    let mut rows = Vec::with_capacity(ROWS);
-    for _ in 0..ROWS {
-        let mut record = vec![0u8; RECORD_BYTES];
-        f.read_exact(&mut record).ok()?;
-        let mut proof_set = vec![0u8; PROOF_SET_BYTES];
-        f.read_exact(&mut proof_set).ok()?;
-        rows.push(StoredRow {
-            record: Arc::new(record),
-            proof_set: Arc::new(proof_set),
-        });
-    }
-    Some(SegmentData {
-        commitment,
-        commitments,
-        rows,
-    })
-}
-
-fn save_cached(path: &Path, seg: &SegmentData) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let tmp = path.with_extension("tmp");
-    let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp).unwrap());
-    f.write_all(MAGIC).unwrap();
-    f.write_all(seg.commitment.as_ref()).unwrap();
-    for c in &seg.commitments {
-        f.write_all(c.as_ref()).unwrap();
-    }
-    for r in &seg.rows {
-        f.write_all(&r.record).unwrap();
-        f.write_all(&r.proof_set).unwrap();
-    }
-    f.flush().unwrap();
-    drop(f);
-    std::fs::rename(tmp, path).unwrap();
-}
-
-pub fn prepare_segment(
-    setup: &Arc<DasSetup>,
-    cache: &Path,
-    seed: u64,
-    log: &mut String,
-) -> SegmentData {
-    let path = cache.join(format!("segment-{seed}.bin"));
-    if let Some(seg) = load_cached(&path) {
-        println!("segment {seed}: loaded from {}", path.display());
-        return seg;
-    }
+pub fn prepare_segment(setup: &Arc<DasSetup>, seed: u64, log: &mut String) -> SegmentData {
+    let source = source_records(seed);
     let start = Instant::now();
-    let meta = DataSegmentMeta {
-        segment_index: DataSegmentIndex(seed),
-        prev_segment_header_hash: Default::default(),
-        retention: RetentionPredicate::Never,
-        object: [1; 32],
-        owner_refund: [2; 32],
-    };
-    let bytes = random_bytes(SEGMENT_SOURCE_BYTES, 1000 + seed);
-    let (segment, pieces) =
-        build_from_bytes(&setup.kzg, &setup.erasure_coding, &bytes, meta).unwrap();
-    let build = start.elapsed();
-    let start = Instant::now();
-    setup.fk20();
+    let written = write_segment(&setup.erasure_coding, &source);
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let next = AtomicUsize::new(0);
-    let proof_sets: Mutex<Vec<Option<Vec<u8>>>> = Mutex::new(vec![None; ROWS]);
-    std::thread::scope(|s| {
-        for _ in 0..threads {
-            s.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    if i >= ROWS {
-                        break;
-                    }
-                    let row = Row::from_chunks(setup, pieces[i].record().as_slice()).unwrap();
-                    let ps = ProofSet::compute(setup, &row).as_bytes().to_vec();
-                    proof_sets.lock()[i] = Some(ps);
-                    if i % 32 == 31 {
-                        println!("segment {seed}: FK20 {} / {ROWS} rows", i + 1);
-                    }
-                }
-            });
-        }
-    });
-    let fk20 = start.elapsed();
-    let rows = proof_sets
-        .into_inner()
-        .into_iter()
-        .enumerate()
-        .map(|(i, ps)| StoredRow {
-            record: Arc::new(pieces[i].record().as_slice().as_flattened().to_vec()),
-            proof_set: Arc::new(ps.unwrap()),
-        })
-        .collect();
-    let seg = SegmentData {
-        commitment: segment.header.segment_commitment(),
-        commitments: segment.record_commitments.clone(),
-        rows,
-    };
     let line = format!(
-        "segment {seed}: built in {:.1} s (one core); FK20 proof sets of 256 rows in {:.0} s on {threads} threads ({:.2} s per row per thread, {:.2} core-hours per segment)",
-        build.as_secs_f64(),
-        fk20.as_secs_f64(),
-        fk20.as_secs_f64() * threads as f64 / ROWS as f64,
-        fk20.as_secs_f64() * threads as f64 / 3600.0
+        "segment {seed}: written in {:.1} s on {threads} threads (column and row extension, 256 record trees, y_1, y_2)",
+        start.elapsed().as_secs_f64()
     );
     println!("{line}");
     log.push_str(&line);
     log.push('\n');
-    save_cached(&path, &seg);
-    seg
+    SegmentData::from_written(written)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -605,12 +514,12 @@ pub fn request_summary(
 // Direct seeding for the selective scenarios (das_step3, das_step4).
 
 /// Put rows into the stores of their self-assigned custodians that pass `filter`, with the
-/// row extensions a custodian's check would have left in its cache (computed once, shared).
+/// record trees a custodian's check would have left in its cache (computed once, shared).
 pub fn seed_filtered(
     net: &Net,
     d: DataIndex,
     seg: &SegmentData,
-    extended: &[Arc<ExtendedRow>],
+    extended: &[Arc<RecordTree>],
     rows: &[u8],
     filter: impl Fn(usize) -> bool,
 ) {
@@ -626,12 +535,12 @@ pub fn seed_filtered(
     }
 }
 
-/// The 256 extended rows of a segment (one FFT each, on all cores).
-pub fn extend_all(seg: &SegmentData) -> Vec<Arc<ExtendedRow>> {
+/// The 256 record trees of a segment, on all cores.
+pub fn extend_all(seg: &SegmentData) -> Vec<Arc<RecordTree>> {
     let setup = DasSetup::get();
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let out: parking_lot::Mutex<Vec<Option<Arc<ExtendedRow>>>> =
+    let out: parking_lot::Mutex<Vec<Option<Arc<RecordTree>>>> =
         parking_lot::Mutex::new(vec![None; ROWS]);
     std::thread::scope(|scope| {
         for _ in 0..threads {
@@ -641,9 +550,14 @@ pub fn extend_all(seg: &SegmentData) -> Vec<Arc<ExtendedRow>> {
                     if i >= ROWS {
                         break;
                     }
-                    let chunks = seg.rows[i].record.as_chunks::<32>().0;
-                    let row = Row::from_chunks(&setup, chunks).expect("valid record");
-                    out.lock()[i] = Some(Arc::new(row.extend(&setup)));
+                    let bytes: &[u8; RECORD_BYTES] = seg.rows[i]
+                        .record
+                        .as_slice()
+                        .try_into()
+                        .expect("record size");
+                    let tree = RecordTree::from_record(&setup.erasure_coding, bytes.into())
+                        .expect("valid record");
+                    out.lock()[i] = Some(Arc::new(tree));
                 }
             });
         }

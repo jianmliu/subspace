@@ -1,0 +1,9 @@
+rayon threads: 1 (set RAYON_NUM_THREADS=1 for one core)
+writer, one segment (column extension, 256 row extensions and record trees, y_1, y_2): 7.7 s
+manifest check (256 roots to segment_root, y to y_digest, G y and gamma precomputed): 8.8 ms; manifest 16384 B
+record check at intake (row extension, record tree, two combinations): 26.1 ms per row
+  of which row extension and record tree: 28.0 ms
+sample from a kept record tree: 0.13 µs
+sample check (membership): 6.64 µs; 1192 B on the wire (1184 B without index fields)
+fraud proof, failing combination: verify 28.2 ms, 1057036 B
+fraud proof, full record: verify 29.3 ms, 2105612 B

@@ -1,0 +1,9 @@
+trial,era,beta,run,mode,reconstructors,adversaries,captured_rows,withheld_rows,honest,favoured,convinced_first,convinced_at_live,available_end,all_available,heal_all_ms,heal_all_from_verdict_ms,heal_median_unconvinced_ms,window_s,honest_requests_after_verdict,honest_resample_rounds,recon_trigger,recon_trigger_ms,recon_attempts,recon_held,recon_recovered,recon_covered,recon_distinct_recovered,recon_done_ms,recon_gave_up,recon_check_core_s,recon_decode_core_s,recon_encode_core_s,recon_row_fetches,recon_fallback_misses,recon_samples_served
+1,1,0.25,H1,H,1,16,18,0,48,24,48,48,48,true,0,0,NaN,600,0,0,none,,0,0,0,0,0,,false,0,0,0,0,0,0
+2,1,0.25,A1,A,1,16,18,0,48,24,24,24,48,true,74857,74858,70918,600,11864,48,OwnSampling,203,1,238,18,0,18,67501,false,6,13,1,1047,1141,1256
+3,1,0.25,A2,A,2,16,18,0,48,24,24,24,48,true,76370,76371,72490,600,12697,48,OwnSampling;OwnSampling,199;199,1;1,238;238,9;9,0;0,18,68472;68423,false;false,8;8,16;16,0;0,1272;1272,1133;1174,1189;1236
+4,1,0.25,B1,B,1,16,18,129,48,24,5,5,5,false,,,NaN,600,31335,179,OwnSampling,7,3,127,0,0,0,,true,4,0,0,11820,4503,4503
+5,2,0.25,H1,H,1,16,24,0,48,24,48,48,48,true,0,0,NaN,600,0,0,none,,0,0,0,0,0,,false,0,0,0,0,0,0
+6,2,0.25,A1,A,1,16,24,0,48,24,24,24,48,true,75604,75604,71499,600,13507,48,OwnSampling,229,1,232,24,0,24,67761,false,6,13,2,1249,1557,1702
+7,2,0.25,A2,A,2,16,24,0,48,24,24,24,48,true,76059,76059,74036,600,15630,48,OwnSampling;OwnSampling,247;247,1;1,232;232,13;11,0;0,24,68955;68707,false;false,8;8,16;17,1;0,1544;1554,1678;1765,1772;1843
+8,2,0.25,B1,B,1,16,24,129,48,24,5,5,12,false,,,10380,600,31051,162,OwnSampling,20,3,127,0,0,0,,true,4,0,0,11737,4738,4738

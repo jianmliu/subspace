@@ -4,23 +4,23 @@ use parking_lot::{Mutex, RwLock};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use subspace_core_primitives::pieces::RecordCommitment;
-use subspace_core_primitives::segments::SegmentCommitment;
+use subspace_core_primitives::hashes::Blake3Hash;
 use subspace_das::custody::Era;
-use subspace_das::manifest::ManifestError;
-use subspace_das::{CheckedManifest, DasSetup, DataIndex};
+use subspace_das::{CheckedManifest, DasSetup, DataIndex, ManifestError, SegmentManifest};
 
-/// A data segment that has become `Pending`, as the chain announces it: its index, the segment
-/// commitment from its header, and its commitment manifest (the 128 source record commitments,
-/// 6 KiB; AIP-6 Section 5.1a).
+/// A data segment that has become `Pending`, as the chain announces it: its index, the
+/// commitments from its header (`segment_root` and `y_digest`), and its segment manifest (the
+/// 256 record roots and `y_1, y_2`, 16 KiB; AIP-6 Section 2), which the DSN would serve.
 #[derive(Debug, Clone)]
 pub struct SegmentAnnouncement {
     /// Data segment index
     pub data_index: DataIndex,
-    /// Segment commitment from the data segment header
-    pub segment_commitment: SegmentCommitment,
-    /// The 128 source record commitments
-    pub manifest: Arc<Vec<RecordCommitment>>,
+    /// Segment root from the data segment header
+    pub segment_root: Blake3Hash,
+    /// `y_digest` from the data segment header
+    pub y_digest: Blake3Hash,
+    /// The segment manifest
+    pub manifest: Arc<SegmentManifest>,
 }
 
 /// Era parameters that the runtime would provide: the era number and `S_e`.
@@ -117,8 +117,8 @@ impl PendingFeed {
     }
 }
 
-/// A node's checked manifests: each segment's manifest is checked once (about 0.1 s) and its
-/// 256 record commitments kept for checking samples and rows.
+/// A node's checked manifests: each segment's manifest is checked once against `segment_root`
+/// and `y_digest` and kept, with what the record check needs precomputed.
 pub struct ManifestCache {
     setup: Arc<DasSetup>,
     checked: Mutex<HashMap<DataIndex, Arc<CheckedManifest>>>,
@@ -144,10 +144,10 @@ impl ManifestCache {
         }
         let setup = Arc::clone(&self.setup);
         let source = Arc::clone(&segment.manifest);
-        let commitment = segment.segment_commitment;
+        let (root, digest) = (segment.segment_root, segment.y_digest);
         let (manifest, elapsed) = tokio::task::spawn_blocking(move || {
             let start = Instant::now();
-            let manifest = CheckedManifest::check(&setup, &source, &commitment);
+            let manifest = source.check(&setup.erasure_coding, &root, &digest);
             (manifest, start.elapsed())
         })
         .await

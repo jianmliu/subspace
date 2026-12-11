@@ -25,7 +25,7 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "ti
 tracing.workspace = true
 
 [dev-dependencies]
-subspace-data-segments = { path = "../subspace-data-segments" }
+blake3 = { workspace = true, features = ["std"] }
 subspace-process.workspace = true
 
 [lints]

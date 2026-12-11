@@ -13,18 +13,21 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
+use subspace_core_primitives::pieces::Record;
 use subspace_das::grid::{CELL_BYTES, RECORD_SCALARS};
-use subspace_das::proof_set::{PROOF_BYTES, PROOF_SET_BYTES, ProofSet, verify_proof_set};
-use subspace_das::row::{ExtendedRow, Row};
-use subspace_das::{CheckedManifest, DasSetup, DataIndex, GroupIndex, RowIndex};
+use subspace_das::{
+    CheckedManifest, DasSetup, DataIndex, GroupIndex, RecordCheckError, RecordTree, RowIndex,
+    check_record,
+};
 use subspace_networking::Node;
 use subspace_networking::libp2p::identity::Keypair;
 use subspace_networking::libp2p::{Multiaddr, PeerId};
 use subspace_networking::protocols::request_response::handlers::das::{
-    DasGroupCells, DasReconstructionAck, DasReconstructionNotice, DasReconstructionNoticeHandler,
-    DasReconstructorsRequest, DasReconstructorsRequestHandler, DasRowOfferRequest,
-    DasRowOfferRequestHandler, DasRowOfferResponse, DasRowRequest, DasRowRequestHandler,
-    DasRowResponse, DasSampleRequest, DasSampleRequestHandler, DasSampleResponse,
+    DasFraudProofRequest, DasFraudProofRequestHandler, DasGroupCells, DasReconstructionAck,
+    DasReconstructionNotice, DasReconstructionNoticeHandler, DasReconstructorsRequest,
+    DasReconstructorsRequestHandler, DasRowOfferRequest, DasRowOfferRequestHandler,
+    DasRowOfferResponse, DasRowRequest, DasRowRequestHandler, DasRowResponse, DasSampleRequest,
+    DasSampleRequestHandler, DasSampleResponse,
 };
 use subspace_networking::protocols::request_response::request_response_factory::RequestHandler;
 use tokio::sync::Semaphore;
@@ -53,12 +56,8 @@ pub struct DasConfig {
     pub offer_timeout: Duration,
     /// How long a custodian waits for the row it accepted, from the peer that offered it
     pub fetch_timeout: Duration,
-    /// Whether a custodian also recomputes the record commitment (a 2^15-point MSM) and
-    /// compares it with `C_row`. Redundant with the batched proof-set check, which already
-    /// shows that `C_row` opens to the record's extension on every coset; off by default.
-    pub check_record_commitment: bool,
-    /// Extended rows a server keeps cached (2 MiB each); a custodian keeps the extension
-    /// computed by its check of a row
+    /// Record trees a server keeps cached (6 MiB each: the extended record and its Merkle tree);
+    /// a custodian keeps the tree computed by its check of a row
     pub extended_cache_rows: u32,
     /// How a node finds custodians
     pub lookup: LookupMode,
@@ -117,23 +116,24 @@ pub struct ReconstructPolicy {
     pub backoff: Duration,
     /// Attempts per segment before giving up (each one only pulls rows still missing)
     pub max_attempts: u32,
-    /// Reconstructions a node runs at once (FK20 costs about 8.7 s per row per core)
+    /// Reconstructions a node runs at once
     pub max_concurrent: usize,
-    /// Threads for decoding and FK20 (CPU permits taken from [`DasConfig::cpu`]; must not
+    /// Threads for decoding and re-encoding (CPU permits taken from [`DasConfig::cpu`]; must not
     /// exceed its permits)
     pub threads: usize,
     /// Distinct peers whose sample requests for rows this reconstructor lacks make it start
     /// even if its own sampling succeeded (an adversary can serve reconstructors selectively)
     pub evidence_peers: usize,
-    /// Split FK20 among reconstructors: each computes proof sets only for its share of the missing
-    /// rows (rendezvous hashing over the known reconstructors), and covers the rest later if they
-    /// are still missing
+    /// Split re-seeding among reconstructors: each re-encodes, checks and re-seeds only its share of
+    /// the missing rows (rendezvous hashing over the known reconstructors), and covers the rest
+    /// later if they are still missing
     pub split: bool,
     /// Least wait before covering rows left to other reconstructors
     pub cover_after: Duration,
-    /// FK20 time per row and thread that a reconstructor assumes for the others' share when it
-    /// decides how long to wait before covering it (measured: 8.7 s)
-    pub fk20_row_estimate: Duration,
+    /// Time per row and thread to re-encode and check a recovered row, which a reconstructor
+    /// assumes for the others' share when it decides how long to wait before covering it (with
+    /// KZG, FK20 took 8.7 s per row; with hash commitments about 25 ms)
+    pub row_estimate: Duration,
     /// Collection passes of one attempt: a pass that still got rows is followed by another
     pub collect_passes: u32,
     /// What a reconstructor does before a block marks the segment `Live`
@@ -164,7 +164,7 @@ pub struct ReconstructPolicy {
 pub enum EarlyStart {
     /// Nothing: wait for `mark_live` (the trigger as AIP-7 states it)
     No,
-    /// Collect rows only (no decoding or FK20), so that the attempt at `mark_live` only decodes
+    /// Collect rows only (no decoding or re-encoding), so that the attempt at `mark_live` only decodes
     Collect,
     /// Reconstruct at once on the trigger's conditions, without waiting for `mark_live`
     Reconstruct,
@@ -181,7 +181,7 @@ impl Default for ReconstructPolicy {
             evidence_peers: 2,
             split: true,
             cover_after: Duration::from_secs(30),
-            fk20_row_estimate: Duration::from_secs(10),
+            row_estimate: Duration::from_millis(100),
             collect_passes: 4,
             early: EarlyStart::No,
             confirm_rows: 8,
@@ -202,7 +202,6 @@ impl Default for DasConfig {
             parallel_rows: 8,
             offer_timeout: Duration::from_secs(20),
             fetch_timeout: Duration::from_secs(60),
-            check_record_commitment: false,
             extended_cache_rows: 32,
             lookup: LookupMode::Dht,
             handover_overlap: Duration::from_secs(60),
@@ -228,14 +227,29 @@ impl Default for DasConfig {
 /// Why a row was rejected by a custodian.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowCheckError {
-    /// Record or proof set of the wrong length
+    /// Record of the wrong length
     Length,
-    /// A chunk is not a canonical scalar, or a proof not a valid point
-    Encoding(String),
-    /// The record's commitment is not `C_row`
-    Commitment,
-    /// The batched proof-set check failed
-    ProofSet,
+    /// The record's root is not the committed one, or a chunk is not a scalar: the row is
+    /// corrupt or not the committed one, which proves nothing about the writer
+    NotCommitted,
+    /// The record is committed but fails a random combination: the segment is inconsistent, and
+    /// the record is a fraud proof
+    Inconsistent,
+}
+
+impl From<RecordCheckError> for RowCheckError {
+    fn from(error: RecordCheckError) -> Self {
+        match error {
+            RecordCheckError::NotCommitted | RecordCheckError::NotRowCodeword => Self::NotCommitted,
+            RecordCheckError::Inconsistent { .. } => Self::Inconsistent,
+        }
+    }
+}
+
+/// The record of a stored row, if it has the right length.
+pub(crate) fn record_of(bytes: &[u8]) -> Option<&Record> {
+    let bytes: &[u8; RECORD_BYTES] = bytes.try_into().ok()?;
+    Some(bytes.into())
 }
 
 /// The outcome of pulling a node's missing custody rows of a segment
@@ -325,6 +339,8 @@ pub struct DasNode {
     /// Whether this reconstructor reconstructs on the trigger (off: an announced reconstructor
     /// that never starts, for tests)
     pub(crate) trigger_enabled: AtomicBool,
+    /// Fraud proofs known to this node ([`crate::fraud`])
+    pub(crate) fraud: Mutex<crate::fraud::FraudState>,
 }
 
 impl DasNode {
@@ -370,6 +386,7 @@ impl DasNode {
             fallback_score: Mutex::default(),
             notices: AtomicBool::new(config.reconstruct.notices),
             trigger_enabled: AtomicBool::new(true),
+            fraud: Mutex::default(),
             setup,
             config,
             feed,
@@ -377,8 +394,8 @@ impl DasNode {
         })
     }
 
-    /// The handlers of `/subspace/das-sample/0.1.0`, `/subspace/das-row/0.1.0`,
-    /// `/subspace/das-row-offer/0.1.0` and `/subspace/das-reconstructors/0.1.0`, to put in `subspace_networking::Config`'s
+    /// The handlers of the DAS protocols (samples, rows, row offers, the reconstructor registry,
+    /// reconstruction notices and fraud proofs), to put in `subspace_networking::Config`'s
     /// `request_response_protocols`, as other protocols are registered.
     pub fn request_handlers(self: &Arc<Self>) -> Vec<Box<dyn RequestHandler>> {
         let sample = Arc::downgrade(self);
@@ -386,6 +403,7 @@ impl DasNode {
         let offer = Arc::downgrade(self);
         let registry = Arc::downgrade(self);
         let notice = Arc::downgrade(self);
+        let fraud = Arc::downgrade(self);
         vec![
             DasSampleRequestHandler::create(move |peer, request: DasSampleRequest| {
                 let das = sample.upgrade();
@@ -415,6 +433,10 @@ impl DasNode {
                     async move { Some(DasReconstructionAck) }
                 },
             ),
+            DasFraudProofRequestHandler::create(move |peer, request: DasFraudProofRequest| {
+                let das = fraud.upgrade();
+                async move { das?.handle_fraud_proof(peer, request).await }
+            }),
         ]
     }
 
@@ -613,28 +635,47 @@ impl DasNode {
         (held, custodied)
     }
 
-    /// The extended row, from the cache or by FFT.
-    pub(crate) async fn extended_row(&self, key: RowKey) -> Option<Arc<ExtendedRow>> {
-        if let Some(ext) = self.store.extended(&key) {
-            return Some(ext);
+    /// The row's record tree, from the cache or built from the stored record.
+    pub(crate) async fn extended_row(&self, key: RowKey) -> Option<Arc<RecordTree>> {
+        if let Some(tree) = self.store.extended(&key) {
+            return Some(tree);
         }
         let stored = self.store.get(&key)?;
         let setup = Arc::clone(&self.setup);
         let _permit = self.config.cpu.acquire().await.ok()?;
         let start = Instant::now();
-        let ext = tokio::task::spawn_blocking(move || {
-            let chunks = stored.record.as_chunks::<CELL_BYTES>().0;
-            Row::from_chunks(&setup, chunks).map(|row| Arc::new(row.extend(&setup)))
+        let tree = tokio::task::spawn_blocking(move || {
+            RecordTree::from_record(&setup.erasure_coding, record_of(&stored.record)?).map(Arc::new)
         })
         .await
-        .ok()?
-        .ok()?;
+        .ok()??;
         self.metrics.row_extensions.fetch_add(1, Ordering::Relaxed);
         self.metrics
             .row_extension_micros
             .fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
-        self.store.put_extended(key, Arc::clone(&ext));
-        Some(ext)
+        self.store.put_extended(key, Arc::clone(&tree));
+        Some(tree)
+    }
+
+    /// A group's cells and paths, from a row's tree and the segment's manifest.
+    pub(crate) fn group_cells(
+        tree: &RecordTree,
+        manifest: &CheckedManifest,
+        row: RowIndex,
+        group: GroupIndex,
+    ) -> DasGroupCells {
+        let sample = subspace_das::hash_da::GroupSample::new(
+            tree,
+            manifest,
+            usize::from(row.0),
+            usize::from(group.get()),
+        );
+        DasGroupCells {
+            cells: sample.chunks,
+            group_path: sample.group_path.map(Into::into),
+            record_root: sample.record_root.into(),
+            record_path: sample.record_path.map(Into::into),
+        }
     }
 
     async fn handle_sample(
@@ -672,22 +713,20 @@ impl DasNode {
             Some(_) => self.extended_row(key).await,
             None => None,
         };
+        let manifest = match (&ext, self.feed.get(key.0)) {
+            (Some(_), Some(segment)) => self.manifests.get(&segment).await.ok().map(|(m, _)| m),
+            _ => None,
+        };
         let groups = request
             .groups
             .iter()
             .map(|&g| {
                 let group = GroupIndex::new(g)?;
-                let (stored, ext) = (stored.as_ref()?, ext.as_ref()?);
+                let (ext, manifest) = (ext.as_ref()?, manifest.as_ref()?);
                 if self.store.is_withheld(&key, group) {
                     return None;
                 }
-                let at = usize::from(g) * PROOF_BYTES;
-                Some(DasGroupCells {
-                    cells: ext.group_cell_bytes(group),
-                    proof: stored.proof_set[at..at + PROOF_BYTES]
-                        .try_into()
-                        .expect("proof set has the right length"),
-                })
+                Some(Self::group_cells(ext, manifest, key.1, group))
             })
             .collect::<Vec<_>>();
         let served = groups.iter().filter(|g| g.is_some()).count() as u64;
@@ -719,12 +758,8 @@ impl DasNode {
         let response = match self.store.get(&key).filter(|_| !refused) {
             Some(stored) => DasRowResponse {
                 record: Some(stored.record.as_ref().clone()),
-                proof_set: Some(stored.proof_set.as_ref().clone()),
             },
-            None => DasRowResponse {
-                record: None,
-                proof_set: None,
-            },
+            None => DasRowResponse { record: None },
         };
         if response.record.is_some() {
             self.metrics.rows_served.fetch_add(1, Ordering::Relaxed);
@@ -816,7 +851,7 @@ impl DasNode {
         self.metrics
             .row_bytes_received
             .fetch_add(response.encoded_size() as u64, Ordering::Relaxed);
-        let (Some(record), Some(proof_set)) = (response.record, response.proof_set) else {
+        let Some(record) = response.record else {
             self.metrics
                 .row_fetches_failed
                 .fetch_add(1, Ordering::Relaxed);
@@ -824,7 +859,6 @@ impl DasNode {
         };
         let stored = StoredRow {
             record: Arc::new(record),
-            proof_set: Arc::new(proof_set),
         };
         match self.check_row(&manifest, key.1, &stored).await {
             Ok(ext) => {
@@ -837,6 +871,10 @@ impl DasNode {
             Err(error) => {
                 warn!(?error, data_index = %key.0, row = key.1.0, "row rejected");
                 self.metrics.rows_rejected.fetch_add(1, Ordering::Relaxed);
+                if error == RowCheckError::Inconsistent {
+                    self.prove_inconsistent(&manifest, key, &stored.record)
+                        .await;
+                }
                 FetchOutcome::Rejected
             }
         }
@@ -862,41 +900,28 @@ impl DasNode {
         false
     }
 
-    /// A custodian's check of a row (AIP-7 Section 5): the record extended by FFT, the proof
-    /// set decoded strictly, and all 4,096 multi-proofs checked against `C_row` from the checked
-    /// manifest with one random linear combination. The batched check also binds the record to
-    /// `C_row`: it shows that `C_row` opens to the record's extension on all 2^16 points, and
-    /// `C_row` has degree < 2^15, so the record is the committed polynomial. Optionally the
-    /// record commitment is recomputed as well ([`DasConfig::check_record_commitment`]).
+    /// A custodian's check of a row (AIP-7 Section 5, AIP-6 Section 5.1a): the record extended
+    /// by the row code, its tree's root compared with the manifest's root for the row, and both
+    /// random combinations. Returns the record's tree, kept for serving samples.
     pub async fn check_row(
         &self,
         manifest: &Arc<CheckedManifest>,
         row: RowIndex,
         stored: &StoredRow,
-    ) -> Result<Arc<ExtendedRow>, RowCheckError> {
-        if stored.record.len() != RECORD_BYTES || stored.proof_set.len() != PROOF_SET_BYTES {
+    ) -> Result<Arc<RecordTree>, RowCheckError> {
+        if stored.record.len() != RECORD_BYTES {
             return Err(RowCheckError::Length);
         }
         let setup = Arc::clone(&self.setup);
         let manifest = Arc::clone(manifest);
         let stored = stored.clone();
-        let full = self.config.check_record_commitment;
         let _permit = self.config.cpu.acquire().await.expect("never closed");
         let start = Instant::now();
         let result = tokio::task::spawn_blocking(move || {
-            let chunks = stored.record.as_chunks::<CELL_BYTES>().0;
-            let poly = Row::from_chunks(&setup, chunks).map_err(RowCheckError::Encoding)?;
-            let commitment = manifest.row_commitment(row);
-            if full && !poly.has_commitment(&setup, commitment) {
-                return Err(RowCheckError::Commitment);
-            }
-            let ext = poly.extend(&setup);
-            let proofs =
-                ProofSet::from_bytes(&stored.proof_set).map_err(RowCheckError::Encoding)?;
-            if !verify_proof_set(&setup, commitment, &ext, &proofs) {
-                return Err(RowCheckError::ProofSet);
-            }
-            Ok(Arc::new(ext))
+            let record = record_of(&stored.record).ok_or(RowCheckError::Length)?;
+            check_record(&setup.erasure_coding, &manifest, usize::from(row.0), record)
+                .map(Arc::new)
+                .map_err(RowCheckError::from)
         })
         .await
         .expect("row check does not panic");

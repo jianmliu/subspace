@@ -55,7 +55,7 @@ close_blob   { blob_id }
 - `open_blob` reserves quota (Section 6), charges the fees of Section 7, and fixes the predicate, object, and refund account. The blob is then `Open`.
 - `add_segments` carries, for each segment, 64 bytes per 124 MiB segment:
   - **`segment_root`:** the segment's commitment. The writer computes it as AIP-8 Section 1 does for history segments. It extends the 128 source records to 256 across records, extends each record to its `2^16` s-bucket chunks, computes each record's root, and takes the Merkle root over the 256 record roots.
-  - **`y_digest`:** `H("aip6/y" ‖ y_1 ‖ y_2)`. Here `y_l = X̃ γ_l` for `l = 1, 2`, with `X̃` the 128 × `2^15` source matrix, and `γ_l = H("aip6/gamma" ‖ segment_root ‖ l)` expanded to `2^15` field elements. Each `y_l` has one field element per source record, 4 KiB. They are the random linear combinations against which holders check consistency (5.1a).
+  - **`y_digest`:** `H("aip6/y" ‖ y_1 ‖ y_2)`. Here `y_l = X̃ γ_l` for `l = 1, 2`, with `X̃` the 128 × `2^15` source matrix, and `γ_l = H("aip6/gamma" ‖ segment_root ‖ l)` expanded to `2^15` field elements (BLAKE3's output stream over the tag, the root and `l` as one byte, read 31 bytes per element; `subspace_archiving::hash_da::combination`). Each `y_l` has one field element per source record, 4 KiB. They are the random linear combinations against which holders check consistency (5.1a).
 
   The runtime stores both values and checks nothing else. One TiB of source data needs about 541 KB over its 8,457 segments.
 - `close_blob` checks that every segment has its root. After `close_blob` the blob's content is fixed. A blob not closed within `T_open` blocks is dropped, and its fees, minus the cost of the block space used, are refunded.
@@ -121,11 +121,13 @@ Because the writer computes the segment root, nodes must check that the records 
 - **Before `Live`.** Holders check at intake:
   - in stage 1, each attesting replica holds every record and checks all of them before it attests (5.2);
   - in stage 2, each AIP-7 custodian checks the records it custodies, and reconstructors check the records they collect (AIP-7, Section 5).
-- **Fraud proof.** A record that fails (b) or (c) proves the segment inconsistent. The proof is `prove_inconsistent { blob_id, segment, record_index, source_half, record_path, y_1, y_2 }`, about 1 MiB:
-  - `source_half` is the record's `2^15` source chunks; the runtime recomputes the parity half;
+- **Fraud proof.** A record that fails (b) or (c) proves the segment inconsistent. The proof is `prove_inconsistent { blob_id, segment, record_index, evidence, record_path, y_1, y_2 }`:
+  - for a record that fails (c), `evidence` is its `2^15` source chunks (about 1 MiB in all); the runtime recomputes the parity half, and (a) holds for the recomputed record;
+  - for a record whose committed chunks are not a row codeword (fails (b)), `evidence` is all `2^16` committed chunks (about 2 MiB). The source half alone cannot prove it: the recomputed parity half gives another root, so (a) would fail;
   - `record_path` is the record root's path in the manifest's tree to `segment_root`.
 
-  It is valid when (a) holds and (b) or (c) fails; the runtime re-runs the record check. Holders also gossip the proof (AIP-7, Section 4), so that nodes act on it before any block includes it.
+  It is valid when (a) holds for the record as the evidence gives it, and (b) or (c) fails; the runtime re-runs the record check, membership first, so that no proof can be made about a record that was not committed.
+  - Holders receive a record's source half (the piece's record). A holder that finds the recomputed root not the committed one cannot tell a record committed as a non-codeword from a corrupt transfer, so it proves nothing and treats the record as missing; reconstruction recovers the data from other records, but cannot re-serve that row. Proving such a record needs someone who holds its committed chunks, for example from accepted samples (the column fraud proof, an open question of the revision). Holders also gossip the proof (AIP-7, Section 4), so that nodes act on it before any block includes it.
   - Anyone may submit it until the blob hard-expires.
   - **Soundness.** For an honestly encoded segment every record passes deterministically. A valid proof against it would need a second record under `segment_root`, which is a hash collision.
   - **Effects:** a `Pending` blob becomes `Dropped` and a `Live` blob (including one that is `Plotted` or `Recoverable`) is `Demoted`; in both cases the storage escrow is forfeited, not refunded. In stage 1, the attesting replicas' `b_avail` is slashed as for a failed availability duty.

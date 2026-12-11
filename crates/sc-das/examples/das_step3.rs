@@ -1,5 +1,5 @@
 //! PoC-4 step 3: reconstruction, churn and selective custodians on an in-process test network
-//! (AIP-7). Shares the network and the cached segments with `das_testnet`.
+//! (AIP-7). Shares the network and the segments with `das_testnet`.
 //!
 //! ```text
 //! cargo run --release -p sc-das --example das_step3 -- --scenario reconstruct --nodes 32 \
@@ -12,7 +12,8 @@
 //!
 //! - `reconstruct`: the writer pushes only some rows of a segment (`--pushed`, default 160,127)
 //!   and leaves; a reconstructor collects the rows from custodians, recovers the others by erasure
-//!   decoding if it holds at least 128, computes their proof sets (FK20), and re-seeds custodians;
+//!   decoding if it holds at least 128, checks them against their committed roots, and re-seeds
+//!   custodians;
 //!   then every node samples.
 //! - `churn`: after the writer's push and departure, one node leaves and one joins every
 //!   `--churn-interval` seconds for `--churn-secs`; nodes refresh custody from lookups every
@@ -29,7 +30,7 @@
 //! `--force-captured K` places adversaries on all custodians of K rows (a Sybil placement near
 //! custody keys) before filling up to the share `β` at random.
 //!
-//! Common options: `--nodes N`, `--cpu P` (3), `--cache DIR`, `--out DIR`, `--seed S`,
+//! Common options: `--nodes N`, `--cpu P` (3), `--out DIR`, `--seed S`,
 //! `--max-connections C`.
 
 mod common;
@@ -58,7 +59,6 @@ struct Args {
     scenario: String,
     nodes: usize,
     cpu: usize,
-    cache: PathBuf,
     out: PathBuf,
     seed: u64,
     max_connections: Option<u32>,
@@ -78,7 +78,6 @@ fn parse_args() -> Args {
         scenario: "reconstruct".into(),
         nodes: 32,
         cpu: 3,
-        cache: PathBuf::from("target/das_testnet_cache"),
         out: PathBuf::from("das_step3_out"),
         seed: 1,
         max_connections: None,
@@ -100,7 +99,6 @@ fn parse_args() -> Args {
             "--no-evict" => NO_EVICT.store(true, std::sync::atomic::Ordering::Relaxed),
             "--nodes" => args.nodes = v().parse().unwrap(),
             "--cpu" => args.cpu = v().parse().unwrap(),
-            "--cache" => args.cache = PathBuf::from(v()),
             "--out" => args.out = PathBuf::from(v()),
             "--seed" => args.seed = v().parse().unwrap(),
             "--max-connections" => args.max_connections = Some(v().parse().unwrap()),
@@ -129,7 +127,7 @@ fn main() {
     let setup = DasSetup::get();
     let mut log = String::new();
     let segments: Vec<SegmentData> = (0..2u64)
-        .map(|s| prepare_segment(&setup, &args.cache, s, &mut log))
+        .map(|s| prepare_segment(&setup, s, &mut log))
         .collect();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(std::thread::available_parallelism().map_or(1, |n| n.get()))
@@ -267,7 +265,7 @@ async fn reconstruct(args: Args, segments: Vec<SegmentData>, mut out: Out) {
     reconstructor.set_reconstructor(true);
     let mut rng = StdRng::seed_from_u64(args.seed + 3);
     let mut csv = String::from(
-        "data_index,pushed,collected,collect_s,held,recovered,complete,decode_s,proof_sets_s,proof_set_s_per_row,reseed_rows_accepted,refill_s,rows_with_4_holders,available,samplers,sampling_median_s,fallback_requests_per_node\n",
+        "data_index,pushed,collected,collect_s,held,recovered,complete,decode_s,encode_s,encode_s_per_row,reseed_rows_accepted,refill_s,rows_with_4_holders,available,samplers,sampling_median_s,fallback_requests_per_node\n",
     );
     for (case, &pushed) in args.pushed.iter().enumerate() {
         let d = DataIndex(case as u64);
@@ -313,19 +311,19 @@ async fn reconstruct(args: Args, segments: Vec<SegmentData>, mut out: Out) {
             collected.pulled, collected.failed
         ));
 
-        // Decode and proof sets.
+        // Decode and check the recovered rows.
         let before = reconstructor.metrics.snapshot();
         let report = reconstructor.reconstruct_segment(d, args.cpu).await;
         let delta = reconstructor.metrics.snapshot().since(&before);
-        let per_row = delta.proof_set_micros as f64 / 1e6 / delta.proof_sets_computed.max(1) as f64;
+        let per_row = delta.row_encode_micros as f64 / 1e6 / delta.rows_encoded.max(1) as f64;
         out.line(&format!(
-            "- reconstruction: held {}, recovered {}, complete {}; erasure decoding {:.1} s on {} threads; FK20 proof sets of the recovered rows {:.0} s wall ({per_row:.1} s per row on one core)",
+            "- reconstruction: held {}, recovered {}, complete {}; erasure decoding {:.1} s on {} threads; re-encoding and checking the recovered rows {:.1} s wall ({per_row:.3} s per row on one core)",
             report.held,
             report.recovered,
             report.complete,
             report.decode_time.as_secs_f64(),
             args.cpu,
-            report.proof_time.as_secs_f64()
+            report.encode_time.as_secs_f64()
         ));
 
         // Re-seed custodians.
@@ -383,7 +381,7 @@ async fn reconstruct(args: Args, segments: Vec<SegmentData>, mut out: Out) {
             report.recovered,
             report.complete,
             report.decode_time.as_secs_f64(),
-            report.proof_time.as_secs_f64(),
+            report.encode_time.as_secs_f64(),
             reports.len()
         );
         out.file("reconstruct.csv", &csv);

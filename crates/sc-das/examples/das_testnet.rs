@@ -1,7 +1,8 @@
 //! PoC-4 steps 2 and 3: an in-process test network for data availability sampling (AIP-7).
 //!
 //! Starts N DSN nodes (real libp2p, TCP on localhost, Kademlia in server mode) and a writer,
-//! builds synthetic data segments with real commitments and FK20 proof sets, pushes rows to
+//! writes synthetic data segments with hash commitments (record and segment roots, `y_1, y_2`),
+//! pushes rows to
 //! custodians, has every node sample every segment, and runs adversarial scenarios. At each
 //! later era (step 3) custody is handed over: new custodians pull their rows from the previous
 //! era's custodians while every node samples, and the previous custodians keep serving during an
@@ -14,8 +15,7 @@
 //!
 //! Options: `--nodes N` (32), `--segments 1|2` (2), `--strata LIST` (1,2,4: one era each; the
 //! first is used for the adversarial runs), `--cpu P` (3: concurrent CPU-heavy jobs over all
-//! nodes), `--lookup dht|known` (dht), `--cache DIR` (target/das_testnet_cache: segments and
-//! proof sets, built once, about 8 minutes per segment on 4 cores), `--out DIR`,
+//! nodes), `--lookup dht|known` (dht), `--out DIR`,
 //! `--no-adversarial`, `--seed S`, `--max-connections C` (raise the networking crate's limit of
 //! 100 connections each way; default `2 N` above 48 nodes), `--handover-segments K` (segments
 //! kept pending after era 0, 1: bounds memory), `--no-previous-eras LIST` (eras in which samplers
@@ -32,6 +32,7 @@ use rand::seq::SliceRandom;
 use sc_das::custody::closest;
 use sc_das::metrics::MetricsSnapshot;
 use sc_das::sampler::SamplingReport;
+use sc_das::store::StoredRow;
 use sc_das::writer::{load_segment, push_segment};
 use sc_das::{DasConfig, EraParams};
 use std::collections::{BTreeMap, HashSet};
@@ -39,7 +40,9 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use subspace_core_primitives::pieces::Record;
 use subspace_das::custody::stratum;
+use subspace_das::hash_da::commit_records;
 use subspace_das::{DasSetup, DataIndex, GROUPS_PER_ROW, ROWS, RowIndex};
 use subspace_networking::libp2p::PeerId;
 use tokio::sync::Semaphore;
@@ -53,7 +56,6 @@ struct Args {
     strata: Vec<u64>,
     cpu: usize,
     lookup_dht: bool,
-    cache: PathBuf,
     out: PathBuf,
     adversarial: bool,
     seed: u64,
@@ -70,7 +72,6 @@ fn parse_args() -> Args {
         strata: vec![1, 2, 4],
         cpu: 3,
         lookup_dht: true,
-        cache: PathBuf::from("target/das_testnet_cache"),
         out: PathBuf::from("das_testnet_out"),
         adversarial: true,
         seed: 1,
@@ -88,7 +89,6 @@ fn parse_args() -> Args {
             "--strata" => args.strata = v().split(',').map(|s| s.parse().unwrap()).collect(),
             "--cpu" => args.cpu = v().parse().unwrap(),
             "--lookup" => args.lookup_dht = v() == "dht",
-            "--cache" => args.cache = PathBuf::from(v()),
             "--out" => args.out = PathBuf::from(v()),
             "--seed" => args.seed = v().parse().unwrap(),
             "--no-adversarial" => args.adversarial = false,
@@ -463,11 +463,11 @@ async fn sample_round(
     let writer_served = net.writer.metrics.snapshot().sample_groups_served;
     let (mn, med, mean, p90, mx) = stats(sampled_kib);
     out.line(&format!(
-        "\n- KiB sampled per node (568 B per verified group): min {mn:.1}, median {med:.1}, mean {mean:.1}, p90 {p90:.1}, max {mx:.1}"
+        "\n- KiB sampled per node (1,192 B per verified group): min {mn:.1}, median {med:.1}, mean {mean:.1}, p90 {p90:.1}, max {mx:.1}"
     ));
     let (mn, med, mean, p90, mx) = stats(served_kib);
     out.line(&format!(
-        "- KiB served per node (568 B per group served): min {mn:.1}, median {med:.1}, mean {mean:.1}, p90 {p90:.1}, max {mx:.1}"
+        "- KiB served per node (1,192 B per group served): min {mn:.1}, median {med:.1}, mean {mean:.1}, p90 {p90:.1}, max {mx:.1}"
     ));
     let (mn, med, mean, p90, mx) = stats(ratio);
     out.line(&format!(
@@ -483,7 +483,7 @@ async fn sample_round(
     let ext_ms: u64 = delta.iter().map(|d| d.row_extension_micros).sum();
     let served_req: u64 = delta.iter().map(|d| d.sample_requests_served).sum();
     out.line(&format!(
-        "- servers: {served_req} sample requests answered, {ext} row extensions by FFT ({:.0} ms each, wall incl. queueing)",
+        "- servers: {served_req} sample requests answered, {ext} record trees built ({:.0} ms each, wall incl. queueing)",
         ext_ms as f64 / 1e3 / ext.max(1) as f64
     ));
     out.line(&format!(
@@ -752,8 +752,9 @@ fn main() {
     let setup = DasSetup::get();
     let mut prep_log = String::new();
     let segments: Vec<SegmentData> = (0..args.segments as u64)
-        .map(|s| prepare_segment(&setup, &args.cache, s, &mut prep_log))
+        .map(|s| prepare_segment(&setup, s, &mut prep_log))
         .collect();
+    let inconsistent = inconsistent_segment(&setup, &segments[0], &mut prep_log);
     if !prep_log.is_empty() {
         out.file("prepare.txt", &prep_log);
     }
@@ -763,10 +764,148 @@ fn main() {
         .enable_all()
         .build()
         .unwrap();
-    runtime.block_on(run(args, setup, segments, out));
+    runtime.block_on(run(args, setup, segments, inconsistent, out));
 }
 
-async fn run(args: Args, _setup: Arc<DasSetup>, segments: Vec<SegmentData>, mut out: Out) {
+/// Segment 0 with parity row 3 replaced by unrelated data and committed as it is: an
+/// inconsistent writer. Row 3 passes the root check and fails a random combination.
+fn inconsistent_segment(setup: &DasSetup, seg: &SegmentData, log: &mut String) -> SegmentData {
+    let mut records = Record::new_zero_vec(ROWS);
+    for (record, row) in records.iter_mut().zip(&seg.rows) {
+        AsMut::<[u8]>::as_mut(record).copy_from_slice(&row.record);
+    }
+    records[3] = source_records(u64::MAX).remove(0);
+    let start = Instant::now();
+    let written = commit_records(&setup.erasure_coding, records);
+    let line = format!(
+        "inconsistent segment (parity row 3 replaced): committed in {:.1} s",
+        start.elapsed().as_secs_f64()
+    );
+    println!("{line}");
+    log.push_str(&line);
+    log.push('\n');
+    SegmentData::from_written(written)
+}
+
+/// An inconsistent writer pushes all 256 rows of `seg` as segment `d` while, under `load`, every
+/// node samples the given segments. Custodians of the bad row make a fraud proof and push it to
+/// their peers, which verify it and pass it on. Reports when the first proof was made and when
+/// each node held a valid one.
+async fn fraud_round(
+    net: &Net,
+    label: &str,
+    d: DataIndex,
+    seg: &SegmentData,
+    load: Option<&[DataIndex]>,
+    out: &mut Out,
+) {
+    net.feed.announce(seg.announcement(d));
+    let rows: Vec<(StoredRow, RowIndex)> = seg
+        .rows
+        .iter()
+        .cloned()
+        .zip((0..=u8::MAX).map(RowIndex))
+        .collect();
+    load_segment(&net.writer, d, &rows);
+    let all: Vec<usize> = (0..net.nodes.len()).collect();
+    let before = snapshots(&net.nodes);
+    out.line(&format!(
+        "\n## Inconsistent writer ({label}): segment {d}, parity row 3 replaced by unrelated data; all 256 rows pushed{}",
+        if load.is_some() {
+            ", while every node samples the honest segments"
+        } else {
+            ""
+        }
+    ));
+    let origin = Instant::now();
+    let push = push_segment(&net.writer, d, (0..=u8::MAX).map(RowIndex).collect(), 16);
+    let watch = async {
+        let limit = origin + Duration::from_secs(600);
+        while Instant::now() < limit && !net.nodes.iter().all(|n| n.inconsistent_since(d).is_some())
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let sampling = async {
+        if let Some(segments) = load {
+            sample_round(
+                net,
+                &format!("{label}-load"),
+                segments,
+                &all,
+                false,
+                false,
+                out,
+            )
+            .await;
+        }
+    };
+    let (push_report, (), ()) = futures::join!(push, watch, sampling);
+    settle(net).await;
+    let after = snapshots(&net.nodes);
+    let delta: Vec<MetricsSnapshot> = after.iter().zip(&before).map(|(a, b)| a.since(b)).collect();
+    let records: Vec<_> = net.nodes.iter().map(|n| n.fraud_record(d)).collect();
+    let ms = |t: Instant| t.saturating_duration_since(origin).as_secs_f64() * 1e3;
+    let made: Vec<f64> = records
+        .iter()
+        .flatten()
+        .filter(|r| r.from.is_none())
+        .map(|r| ms(r.known_at))
+        .collect();
+    let known: Vec<f64> = records.iter().flatten().map(|r| ms(r.known_at)).collect();
+    let first_made = made.iter().copied().fold(f64::INFINITY, f64::min);
+    let (_, med, _, p90, max) = stats(known.clone());
+    let sum = |f: &dyn Fn(&MetricsSnapshot) -> u64| delta.iter().map(f).sum::<u64>();
+    let accepted = sum(&|m| m.fraud_proofs_accepted);
+    out.line(&format!(
+        "- push: {} rows in {:.1} s; holders of row 3 that rejected it and made a proof: {}",
+        push_report.pushed,
+        push_report.elapsed.as_secs_f64(),
+        made.len()
+    ));
+    out.line(&format!(
+        "- first proof made {:.0} ms after the push started; nodes holding a valid proof: {} of {}; after the push started: median {med:.0} ms, 90th percentile {p90:.0} ms, last {max:.0} ms; last node {:.0} ms after the first proof",
+        first_made,
+        known.len(),
+        net.nodes.len(),
+        max - first_made
+    ));
+    out.line(&format!(
+        "- offers sent {}; proofs sent {}, received {}, accepted {accepted}, invalid {}; verification {:.0} ms per accepted proof; {} proof bytes on the wire",
+        sum(&|m| m.fraud_offers_sent),
+        sum(&|m| m.fraud_proofs_sent),
+        sum(&|m| m.fraud_proofs_received),
+        sum(&|m| m.fraud_proofs_invalid),
+        sum(&|m| m.fraud_verify_micros) as f64 / 1e3 / accepted.max(1) as f64,
+        sum(&|m| m.fraud_proofs_sent) * FRAUD_PROOF_BYTES
+    ));
+    let mut csv = String::from("node,made,known_ms\n");
+    for (i, r) in records.iter().enumerate() {
+        let _ = writeln!(
+            csv,
+            "{i},{},{}",
+            r.as_ref().is_some_and(|r| r.from.is_none()),
+            r.as_ref()
+                .map_or(String::new(), |r| format!("{:.0}", ms(r.known_at)))
+        );
+    }
+    out.file(&format!("fraud-{label}.csv"), &csv);
+    net.feed.remove(d);
+    for n in net.nodes.iter().chain([&net.writer]) {
+        n.store.remove_segment(d);
+    }
+}
+
+/// Encoded size of a fraud proof from a source half (1 MiB of chunks, the path and `y`).
+const FRAUD_PROOF_BYTES: u64 = 1_057_036;
+
+async fn run(
+    args: Args,
+    _setup: Arc<DasSetup>,
+    segments: Vec<SegmentData>,
+    inconsistent: SegmentData,
+    mut out: Out,
+) {
     let cpu = Arc::new(Semaphore::new(args.cpu));
     let start = Instant::now();
     let config = DasConfig {
@@ -970,6 +1109,26 @@ async fn run(args: Args, _setup: Arc<DasSetup>, segments: Vec<SegmentData>, mut 
                     n.store.remove_segment(d);
                 }
             }
+
+            // An inconsistent writer, on a quiet network and while every node samples.
+            fraud_round(
+                &net,
+                "quiet",
+                DataIndex(1002),
+                &inconsistent,
+                None,
+                &mut out,
+            )
+            .await;
+            fraud_round(
+                &net,
+                "loaded",
+                DataIndex(1003),
+                &inconsistent,
+                Some(&indices),
+                &mut out,
+            )
+            .await;
         }
         if era == 0 {
             // The writer leaves (from now on custody is handed over between custodians), and

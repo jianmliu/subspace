@@ -12579,6 +12579,7 @@ dependencies = [
 name = "sc-das"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "futures",
  "parity-scale-codec",
  "parking_lot 0.13.0",
@@ -12586,7 +12587,6 @@ dependencies = [
  "schnellru",
  "subspace-core-primitives",
  "subspace-das",
- "subspace-data-segments",
  "subspace-kzg",
  "subspace-networking",
  "subspace-process",
@@ -15881,11 +15881,14 @@ dependencies = [
 name = "subspace-archiving"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "criterion",
  "hex",
+ "kzg",
  "parity-scale-codec",
  "rand 0.10.4",
  "rayon",
+ "rust-kzg-blst",
  "serde",
  "subspace-core-primitives",
  "subspace-erasure-coding",
@@ -15936,14 +15939,11 @@ name = "subspace-das"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "blst",
- "kzg",
- "rust-kzg-blst",
+ "parity-scale-codec",
+ "subspace-archiving",
  "subspace-core-primitives",
- "subspace-data-segments",
  "subspace-erasure-coding",
  "subspace-kzg",
- "subspace-verification",
 ]
 
 [[package]]
