@@ -4,5 +4,6 @@
 
 pub mod archiver;
 pub mod hash_commitments;
+pub mod hash_da;
 pub mod piece_reconstructor;
 pub mod reconstructor;

@@ -17,8 +17,11 @@ include = [
 bench = false
 
 [dependencies]
+blake3.workspace = true
+kzg.workspace = true
 parity-scale-codec = { workspace = true, features = ["derive"] }
 rayon = { workspace = true, optional = true }
+rust-kzg-blst.workspace = true
 serde = { workspace = true, features = ["derive"], optional = true }
 subspace-core-primitives.workspace = true
 subspace-erasure-coding.workspace = true
@@ -47,7 +50,10 @@ serde = [
     "subspace-core-primitives/serde",
 ]
 std = [
+    "blake3/std",
+    "kzg/std",
     "parity-scale-codec/std",
+    "rust-kzg-blst/std",
     "parallel",
     "rand?/std",
     "rand?/std_rng",

@@ -15881,11 +15881,14 @@ dependencies = [
 name = "subspace-archiving"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "criterion",
  "hex",
+ "kzg",
  "parity-scale-codec",
  "rand 0.10.4",
  "rayon",
+ "rust-kzg-blst",
  "serde",
  "subspace-core-primitives",
  "subspace-erasure-coding",
