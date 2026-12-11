@@ -534,7 +534,7 @@ async fn run(args: Args, seg: SegmentData, mut out: Out) {
             "trial,run,mode,reconstructors,captured_rows,heal_all_ms,available_end,honest,convinced_first,recon_recovered,recon_covered,recon_left_to_others,recon_done_ms,recon_notices_sent,recon_started_received,recon_encode_core_s,honest_recovered_notices,honest_fallback_hits,honest_fallback_requests,fake_requests_served,fakes_known_median,fakes_known_max,honest_knowing_all_reconstructors,registry_refused,honest_first_deferred\n",
         ),
     };
-    out.line("| trial | run | captured | honest | convinced at verdict | all honest available after `mark_live` | samplers knowing all reconstructors (median / max after start) | discovery per node: lookups / requests | reconstructors: trigger, confirmations (dismissed), attempts, held, recovered, done after verdict | reconstructor CPU (checks / decode / FK20) core-s | honest requests after verdict |");
+    out.line("| trial | run | captured | honest | convinced at verdict | all honest available after `mark_live` | samplers knowing all reconstructors (median / max after start) | discovery per node: lookups / requests | reconstructors: trigger, confirmations (dismissed), attempts, held, recovered, done after verdict | reconstructor CPU (checks / decode / re-encode) core-s | honest requests after verdict |");
     out.line("|---|---|---|---|---|---|---|---|---|---|---|");
     let mut rng = StdRng::seed_from_u64(args.seed + 5);
     let mut trial = 0usize;

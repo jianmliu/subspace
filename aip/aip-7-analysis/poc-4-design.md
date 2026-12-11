@@ -4,7 +4,7 @@
 |---|---|
 | **Covers** | [AIP-7](../aip-7-data-availability-sampling-draft.md): the 16-cell group sample protocol, row custody by stratum, samples routed to custodians, writer-computed FK20 proof sets, and the pending-validity rule |
 | **Plan** | [implementation plan](../implementation-plan.md), PoC-4: `subspace-networking`, fork choice, level L2, 4–6 person-weeks |
-| **Status** | Design, 2026-12-05. Steps 1–3 built and measured (Sections 11a, 11b, 11d, 11e); automatic reconstruction (Section 11f); reconstructor discovery, re-sampling budget, confirmed trigger (b) and eviction (Section 11g); registry admission, notices and a first-round budget (Section 11h); fork-choice event simulation (Section 11c) |
+| **Status** | Design, 2026-12-05. Steps 1–3 built and measured (Sections 11a, 11b, 11d, 11e); automatic reconstruction (Section 11f); reconstructor discovery, re-sampling budget, confirmed trigger (b) and eviction (Section 11g); registry admission, notices and a first-round budget (Section 11h); fork-choice event simulation (Section 11c); fork choice in the node (Section 11j); ported to the hash commitments of the 2026-12-08 revision and measured again (Section 11k) |
 | **Code base** | this repository at `6cb26d4c6` |
 
 This document turns AIP-7 into a code-level plan for PoC-4: what the PoC answers, the crates and messages, how custody and sampling work on the existing DSN, a test network with adversaries, the fork-choice part, measurements, and tests. AIP-7's figures so far come from a CPU benchmark (FK20 and sample checks, `analysis/das_serving` in the research material) and a capacity model ([`custody/`](./custody/)). PoC-4 is the first test on a real network.
@@ -257,6 +257,25 @@ AIP-7 Section 4 in `sc-consensus-subspace`, enabled by `subspace-node run --das-
   - The PoC tool's `set-live` reports "extrinsic invalid" even when the call is included and its block becomes best: the transaction watcher does not see inclusion when the head moves by `mark_head`.
 - **Not done**: the rules' state is in memory (guards and holds restart empty after a restart); blocks imported without a body (some sync modes) are not recognised as contested; the proposer does not leave out `mark_live` for blobs it lacks (the pending-child stand-in takes its place); wiring `sc-das` and eligibility from the chain.
 
+## 11k. Hash commitments (after the 2026-12-08 revision)
+
+The [revision of AIP-6 and AIP-7](../pq-analysis/hash_da/aip-6-7-revision-proposal.md) replaced KZG and FK20 with hash commitments. PoC-4 was ported and the custody, sampling and healing figures measured again; results in [`das_testnet/hash/`](./das_testnet/hash/README.md).
+
+- **Code.**
+  - `subspace-archiving::hash_da`, shared with the chain: the writer (`segment_root`, `y_1, y_2`, `y_digest`), the 16 KiB segment manifest, the record check (root over the row extension, then both combinations), samples and fraud proofs.
+  - `subspace-das` keeps the grid, custody and the wire sample (1,192 bytes; groups are now 16 consecutive cells, a subtree of the record tree).
+  - `sc-das`: custodians run the record check and keep the record tree to serve samples; reconstructors re-encode recovered rows and check them against their roots; fraud proofs are made, offered, verified and passed on once per (segment, record), and a segment with a valid proof is unavailable for good.
+  - Protocols: `das-sample/0.2.0` and `das-row/0.2.0` without proof sets; `das-fraud-proof/0.1.0`.
+- **Costs** (one core): custodian check 24 ms per row instead of 0.36 s; sample check 5.6 µs instead of 1.52 ms; writer 7.3 s per segment instead of 0.57 core-hours of FK20; fraud proof verified in 28 ms.
+- **32 nodes.** Custody of 2 segments filled in 25 s instead of 249 s; all nodes sample 2 segments in 0.65 s instead of 5 s (no longer CPU-bound); samples cost 87.3 KiB per node and segment instead of 41.6 KiB; serving still equals sampling on average; withholding is still caught by every node; handovers complete in about 11 s with no false alarms.
+- **Fraud proofs** (open question 4 of the revision). An inconsistent writer (one parity record of unrelated data, committed as it is) was caught by the custodians of that row, and every one of 32 nodes held a valid proof 4.9 s after the push started on a quiet network and 11.3 s while all nodes sampled. Pushing the 1 MiB proof to every peer sent 6–28 MiB per node; offering first and sending only to peers that ask brought it to about one proof per node.
+- **Healing** (64 nodes, selective serving, `mark_live` at the verdict): all 48 honest nodes available 75–76 s after `mark_live` with one or two reconstructors, instead of 141–334 s; it no longer grows with the number of captured rows, since FK20 is gone (decoding 13 core-seconds, re-encoding and checking the recovered rows 1–2).
+- **Specification changes.**
+  - AIP-6 Section 2 pins how `γ_l` is read from BLAKE3 (the bench used a different derivation and is aligned).
+  - AIP-6 Section 5.1a: a fraud proof's membership check comes first (the bench checked the row code first, which would accept a proof about a record never committed), and a record whose committed chunks are not a row codeword needs all `2^16` chunks as evidence.
+  - Gap: holders receive only the source half, so they cannot prove such a record; they treat it as missing, and reconstruction cannot re-serve the row while samples of it still verify. Closing it needs custodians that receive the full extended record, or the column fraud proof.
+- **Not done:** `sc-das` is still not wired into the node; `prove_inconsistent` on chain and its Wasm weight; the column fraud proof.
+
 ## 11. Work breakdown
 
 | Step | Content | Effort (person-weeks) |
@@ -298,4 +317,5 @@ Steps 1–4 (4–4.5 person-weeks) answer questions 1–4 and the simulated half
 - **对抗场景**：扣留数据的写入者、错误证明、不一致的校验行、选择性托管节点、沉默托管节点、节点进出。
 - **规模**：4 核云主机单进程约 32–64 个节点，几百个节点要用 Mac mini 或多台机器。这个规模下公式给出 S_e = 1，分层通过人为调高 S_e 来测，结果按主题报告以便外推。
 - **第 3 步结果**：重建者在拿到 ≥ 128 行时恢复其余行（32 节点下解码 7.7 秒，FK20 每行每核 8.7 秒、占 97%），48 秒内所有行恢复 4 个持有者；127 行时不恢复，所有节点判为不可用。64 节点：诚实抽样 128/128 可用，中位 10.6 秒，扣留全部被发现，无误报。era 交接：新托管者全部从上一 era 托管者拉行；抽样节点也问上一 era 托管者时全部 64 个节点 18 秒内通过，否则全部失败；4/64 个节点到 T_s 时尚未拿到自己的新行，AIP-7 需要交接期规则。节点进出（300 秒换掉 78%）：没有行丢失全部持有者，起初有 11% 的误报；第 3b 步查明是保管刷新堆积占满出站请求名额，修复后 254 次判定无一误报；128 节点时查找到的保管者因缺地址无法拨号，改为沿用查找结果的地址后失败请求归零。选择性托管：只有 4 个托管者全是对手的行才会分裂视图，诚实重建者能修复所有分裂；数据可恢复但只服务一半诚实节点时被说服的比例为 50–88%，与写入者合谋时为 0–17%。第二轮分叉选择仿真（逐节点、实测输入、三个争议区块）发现归档保护须按分叉点而不是 `h(B)` 判断，否则三个争议区块时 10,800 次中分叉 333 次；按分叉点则从不分叉。停顿只能靠数据到达结束，所以重建应自动触发。第 4 步实现了自动触发：重建者在自己抽样失败、或至少 2 个对等节点向它要自己没有的行的样本时开始重建，多个重建者按 rendezvous 哈希分行；不可用时所有节点每 10–60 秒用新样本重抽。在 `mark_live` 时触发，一个重建者 141–334 秒治愈（随被俘行数增长），两个 239–240 秒；不等 `mark_live` 提前开始则在裁决后 139–234 秒治愈，早于任何 `mark_live` 区块，即 τ = 0。数据不可恢复时重建者尝试 3 次后放弃，不说服任何额外节点。128 节点已到单机上限，更大规模需要多台机器。第 5 步：重建者向 DHT 登记（每 era 一个键），抽样节点查找后 12–16 秒内知道所有重建者，治愈时间与第 4 步相同（305–316 秒）；重抽预算（同时最多 4 个段、每分钟 600 个请求）把 12 个不可恢复段时的负载从约 1,150 降到约 540 个请求每分钟，代价是可恢复段晚约 2 分钟治愈；触发 (b) 先抽查最多 8 行确认，两个 Sybil 不再能逼出解码（CPU 93 → 23 核秒）；拨不通的节点从缓存的托管者集合中删除，重复拨号失败 271 → 43。已写入 AIP-7；登记准入、首轮不限额等仍待解决。第 6 步：重建者公告用农民密钥签名、只接受上一 era 签过区块或投票的密钥，40 个假重建者刷公告时诚实节点仍全部知道真重建者（无准入时 0/48），561 秒全部治愈；"已开始"通知使一个重建者不工作时治愈时间由 481 秒降到 208 秒；"已恢复"通知让要过行的节点立即重抽；首轮抽样预算的对比因本机一次重建需 9–23 分钟而无结论。准入和通知已写入 AIP-7，首轮预算未写入。网络测试在机器负载下不稳定的原因：macOS 和 Windows 上从监听端口重拨处于 `TIME_WAIT` 的连接会报 `AddrInUse`，`libp2p-tcp` 只对 Linux 的 `AddrNotAvailable` 换端口重拨，导致拨不通在线节点、托管者被误删出缓存集合；另有拉行时无人提供的行占住并发名额、复制取行不重试。均已修复，四个测试在空闲和半数核心满载时各连续通过 10 次。
+- **改用哈希承诺（12-08 修订，第 11k 节）**：托管校验每行 24 ms（原 0.36 秒），样本 1,192 字节、校验 5.6 微秒，写入者每段 7.3 秒（原 FK20 0.57 核时）；32 节点下两个段的托管 25 秒填满（原 249 秒），抽样不再受 CPU 限制；64 节点选择性服务下 `mark_live` 后 75–76 秒全部诚实节点恢复可用（原 141–334 秒，主要是 FK20）；不一致写入者的欺诈证明在安静网络 4.9 秒、抽样负载下 11.3 秒传到全部 32 个节点，先通告再发送后流量从每节点 6–28 MiB 降到约一份证明。发现的缺口：托管者只收到记录的源数据半部，无法证明“已承诺的块不是行码字”，需要托管完整扩展记录或列欺诈证明。
 - **工作量**：约 5–5.5 人周；前四步 4–4.5 人周，可与 PoC-2 并行。

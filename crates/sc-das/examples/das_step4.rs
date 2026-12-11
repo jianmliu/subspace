@@ -273,7 +273,7 @@ async fn run(args: Args, seg: SegmentData, mut out: Out) {
         "trial,era,beta,run,mode,reconstructors,adversaries,captured_rows,withheld_rows,honest,favoured,convinced_first,convinced_at_live,available_end,all_available,heal_all_ms,heal_all_from_verdict_ms,heal_median_unconvinced_ms,window_s,honest_requests_after_verdict,honest_resample_rounds,recon_trigger,recon_trigger_ms,recon_attempts,recon_held,recon_recovered,recon_covered,recon_distinct_recovered,recon_done_ms,recon_gave_up,recon_check_core_s,recon_decode_core_s,recon_encode_core_s,recon_row_fetches,recon_fallback_misses,recon_samples_served\n",
     );
     let mut timeline_csv = String::from("trial,run,era,t_since_live_s,honest_available\n");
-    out.line("| trial | era | run | captured | honest | convinced at verdict | healed (all honest available) | time from `mark_live` until all honest available | reconstructors: trigger, attempts, rows held, recovered (own + covered), done after the verdict point | reconstructor CPU (checks / decode / FK20), core-s | honest requests after the verdict point |");
+    out.line("| trial | era | run | captured | honest | convinced at verdict | healed (all honest available) | time from `mark_live` until all honest available | reconstructors: trigger, attempts, rows held, recovered (own + covered), done after the verdict point | reconstructor CPU (checks / decode / re-encode), core-s | honest requests after the verdict point |");
     out.line("|---|---|---|---|---|---|---|---|---|---|---|");
     let mut trial = 0usize;
     for era in 0..args.eras as u64 {
