@@ -15939,14 +15939,11 @@ name = "subspace-das"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "blst",
- "kzg",
- "rust-kzg-blst",
+ "parity-scale-codec",
+ "subspace-archiving",
  "subspace-core-primitives",
- "subspace-data-segments",
  "subspace-erasure-coding",
  "subspace-kzg",
- "subspace-verification",
 ]
 
 [[package]]

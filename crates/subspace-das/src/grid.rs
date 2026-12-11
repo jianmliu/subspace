@@ -4,8 +4,8 @@
 //!   (positions on the 2^16 domain, in natural order: column `s` is `f_row(ω^s)`, the farmer's
 //!   s-bucket `s`), with 32-byte cells.
 //! - Each row is split into [`GROUPS_PER_ROW`] = 4,096 groups of [`CELLS_PER_GROUP`] = 16
-//!   cells. Group `g` holds the columns `g + j · 4096`, `j = 0 … 15`, which are the
-//!   evaluations of `f_row` on the coset `ω^g · ⟨ω^4096⟩`.
+//!   consecutive cells: group `g` holds the columns `16 g + j`, `j = 0 … 15`, a subtree of the
+//!   record's Merkle tree (`subspace_archiving::hash_da`).
 
 use core::fmt;
 
@@ -73,10 +73,10 @@ impl GroupIndex {
         self.0
     }
 
-    /// The group's `j`-th column: `g + j · G` (natural order on the 2^16 domain).
+    /// The group's `j`-th column: `16 g + j`.
     pub fn column(self, j: usize) -> usize {
         debug_assert!(j < CELLS_PER_GROUP);
-        usize::from(self.0) + j * GROUPS_PER_ROW
+        usize::from(self.0) * CELLS_PER_GROUP + j
     }
 
     /// The group's columns, in the order of its cells.
@@ -88,15 +88,9 @@ impl GroupIndex {
     pub fn of_column(column: usize) -> (Self, usize) {
         assert!(column < COLUMNS);
         (
-            Self((column % GROUPS_PER_ROW) as u16),
-            column / GROUPS_PER_ROW,
+            Self((column / CELLS_PER_GROUP) as u16),
+            column % CELLS_PER_GROUP,
         )
-    }
-
-    /// The position of this group's proof in `rust-kzg`'s bit-reversed FK20 output
-    /// (`data_availability`), for reference: `bitrev12(g)`.
-    pub fn bit_reversed(self) -> usize {
-        (u32::from(self.0).reverse_bits() >> (32 - GROUPS_PER_ROW.ilog2())) as usize
     }
 }
 
@@ -128,13 +122,6 @@ mod tests {
         }
         assert!(seen.into_iter().all(|s| s));
         assert!(GroupIndex::new(4096).is_none());
-    }
-
-    #[test]
-    fn bit_reversal() {
-        assert_eq!(GroupIndex::new(0).unwrap().bit_reversed(), 0);
-        assert_eq!(GroupIndex::new(1).unwrap().bit_reversed(), 2048);
-        assert_eq!(GroupIndex::new(4095).unwrap().bit_reversed(), 4095);
-        assert_eq!(GroupIndex::new(2).unwrap().bit_reversed(), 1024);
+        assert_eq!(GroupIndex::new(3).unwrap().column(0), 48);
     }
 }
