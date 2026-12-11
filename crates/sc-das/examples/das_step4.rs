@@ -57,7 +57,6 @@ struct Args {
     nodes: usize,
     cpu: usize,
     recon_cpu: usize,
-    cache: PathBuf,
     out: PathBuf,
     seed: u64,
     max_connections: Option<u32>,
@@ -76,7 +75,6 @@ fn parse_args() -> Args {
         nodes: 64,
         cpu: 3,
         recon_cpu: 2,
-        cache: PathBuf::from("target/das_testnet_cache"),
         out: PathBuf::from("das_step4_out"),
         seed: 3,
         max_connections: None,
@@ -98,7 +96,6 @@ fn parse_args() -> Args {
             "--nodes" => args.nodes = v().parse().unwrap(),
             "--cpu" => args.cpu = v().parse().unwrap(),
             "--recon-cpu" => args.recon_cpu = v().parse().unwrap(),
-            "--cache" => args.cache = PathBuf::from(v()),
             "--out" => args.out = PathBuf::from(v()),
             "--seed" => args.seed = v().parse().unwrap(),
             "--max-connections" => args.max_connections = Some(v().parse().unwrap()),
@@ -125,7 +122,7 @@ fn main() {
     let out = Out::new(args.out.clone());
     let setup = DasSetup::get();
     let mut log = String::new();
-    let segment = prepare_segment(&setup, &args.cache, 0, &mut log);
+    let segment = prepare_segment(&setup, 0, &mut log);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(std::thread::available_parallelism().map_or(1, |n| n.get()))
         .enable_all()
@@ -273,7 +270,7 @@ async fn run(args: Args, seg: SegmentData, mut out: Out) {
         "trial,era,beta,run,mode,reconstructors,captured_rows,node,role,custodian_of_withheld,first_verdict_ms,first_available,available_ms,heal_ms,available_by,rounds,requests,failed_requests,fallbacks\n",
     );
     let mut trials_csv = String::from(
-        "trial,era,beta,run,mode,reconstructors,adversaries,captured_rows,withheld_rows,honest,favoured,convinced_first,convinced_at_live,available_end,all_available,heal_all_ms,heal_all_from_verdict_ms,heal_median_unconvinced_ms,window_s,honest_requests_after_verdict,honest_resample_rounds,recon_trigger,recon_trigger_ms,recon_attempts,recon_held,recon_recovered,recon_covered,recon_distinct_recovered,recon_done_ms,recon_gave_up,recon_check_core_s,recon_decode_core_s,recon_fk20_core_s,recon_row_fetches,recon_fallback_misses,recon_samples_served\n",
+        "trial,era,beta,run,mode,reconstructors,adversaries,captured_rows,withheld_rows,honest,favoured,convinced_first,convinced_at_live,available_end,all_available,heal_all_ms,heal_all_from_verdict_ms,heal_median_unconvinced_ms,window_s,honest_requests_after_verdict,honest_resample_rounds,recon_trigger,recon_trigger_ms,recon_attempts,recon_held,recon_recovered,recon_covered,recon_distinct_recovered,recon_done_ms,recon_gave_up,recon_check_core_s,recon_decode_core_s,recon_encode_core_s,recon_row_fetches,recon_fallback_misses,recon_samples_served\n",
     );
     let mut timeline_csv = String::from("trial,run,era,t_since_live_s,honest_available\n");
     out.line("| trial | era | run | captured | honest | convinced at verdict | healed (all honest available) | time from `mark_live` until all honest available | reconstructors: trigger, attempts, rows held, recovered (own + covered), done after the verdict point | reconstructor CPU (checks / decode / FK20), core-s | honest requests after the verdict point |");
@@ -586,13 +583,13 @@ async fn run(args: Args, seg: SegmentData, mut out: Out) {
                 let core = |micros: u64| micros as f64 / 1e6;
                 let checks = join(&|_, _, m| format!("{:.0}", core(m.row_check_micros)));
                 let decode = join(&|_, _, m| format!("{:.0}", core(m.decode_core_micros)));
-                let fk20 = join(&|_, _, m| format!("{:.0}", core(m.proof_set_micros)));
+                let encode = join(&|_, _, m| format!("{:.0}", core(m.row_encode_micros)));
                 let fetches = join(&|_, _, m| m.row_fetches.to_string());
                 let misses = join(&|_, _, m| m.fallback_misses.to_string());
                 let served = join(&|_, _, m| m.sample_requests_served.to_string());
                 let _ = writeln!(
                     trials_csv,
-                    "{trial},{},{beta},{run_name},{mode},{k},{count},{},{},{},{},{convinced_first},{convinced_at_live},{available_end},{all_available},{heal_all},{heal_from_verdict},{heal_med:.0},{},{honest_requests},{resample_rounds},{trigger},{trigger_ms},{attempts},{held},{recovered},{covered},{},{done_ms},{gave_up},{checks},{decode},{fk20},{fetches},{misses},{served}",
+                    "{trial},{},{beta},{run_name},{mode},{k},{count},{},{},{},{},{convinced_first},{convinced_at_live},{available_end},{all_available},{heal_all},{heal_from_verdict},{heal_med:.0},{},{honest_requests},{resample_rounds},{trigger},{trigger_ms},{attempts},{held},{recovered},{covered},{},{done_ms},{gave_up},{checks},{decode},{encode},{fetches},{misses},{served}",
                     params.era,
                     captured.len(),
                     withheld.len(),
@@ -650,7 +647,7 @@ async fn run(args: Args, seg: SegmentData, mut out: Out) {
                             "{:.0} / {:.0} / {:.0}",
                             core(m.row_check_micros),
                             core(m.decode_core_micros),
-                            core(m.proof_set_micros)
+                            core(m.row_encode_micros)
                         )
                     })
                     .replace(';', "; ")
