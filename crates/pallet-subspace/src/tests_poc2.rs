@@ -734,6 +734,37 @@ fn open_blob_expires() {
     });
 }
 
+#[test]
+fn blob_data_segments_reads_closed_blob() {
+    new_test_ext(allow_all_pot_extension()).execute_with(|| {
+        System::set_block_number(1);
+        let blob_id = [4; 32];
+        assert_eq!(Subspace::blob_data_segments(blob_id), None);
+        // One data segment registered by root first, so the blob's indices start at 1
+        assert_ok!(Subspace::register_data_segment(
+            RuntimeOrigin::root(),
+            commitment(1)
+        ));
+        assert_ok!(open(1, blob_id, 2, DATA_SEGMENT_SOURCE_BYTES + 1));
+        // Known but open: no data segments yet
+        assert_eq!(Subspace::blob_data_segments(blob_id), Some(Vec::new()));
+        for segment in 0..2 {
+            assert_ok!(Subspace::add_records(
+                RuntimeOrigin::signed(1),
+                blob_id,
+                segment,
+                source_commitments(segment as usize)
+            ));
+        }
+        assert_ok!(Subspace::close_blob(RuntimeOrigin::signed(1), blob_id));
+        assert_eq!(
+            Subspace::blob_data_segments(blob_id),
+            Some(vec![DataSegmentIndex(1), DataSegmentIndex(2)])
+        );
+        assert_eq!(Subspace::blob_data_segments([5; 32]), None);
+    });
+}
+
 /// Opens, fills, closes and makes `Live` a blob of `segments` segments; returns its data segments.
 fn live_blob(
     owner: u64,

@@ -140,6 +140,7 @@ pub async fn run(run_options: RunOptions) -> Result<(), Error> {
                     ChainSyncMode::Snap => true,
                 },
                 &pot_external_entropy,
+                subspace_configuration.das_fork_choice,
             )
             .map_err(|error| {
                 sc_service::Error::Other(format!(

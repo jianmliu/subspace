@@ -237,6 +237,16 @@ sp_api::impl_runtime_apis! {
         fn segment_roots_from() -> Option<subspace_core_primitives::segments::SegmentIndex> {
             unreachable!()
         }
+
+        fn extract_blob_live_marks(_ext: &ExtrinsicFor<Block>) -> Vec<[u8; 32]> {
+            unreachable!()
+        }
+
+        fn blob_data_segments(
+            _blob_id: [u8; 32],
+        ) -> Option<Vec<subspace_core_primitives::segments::DataSegmentIndex>> {
+            unreachable!()
+        }
     }
 
     impl sp_domains::DomainsApi<Block, DomainHeader> for Runtime {

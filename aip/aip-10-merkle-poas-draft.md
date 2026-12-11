@@ -19,7 +19,7 @@ AIP-8 commits every segment with a BLAKE3 Merkle tree as well. It leaves KZG in 
 - From an activation block, a solution from a history slot carries an 832-byte Merkle proof against the segment root recorded on chain, in place of the KZG record commitment and the two openings.
 - Pieces fetched from the network are checked against the same roots.
 
-Plots, encoding and auditing are unchanged. KZG stays only where AIP-6 and AIP-7 need it.
+Plots, encoding and auditing are unchanged. Data slots use the same proof against their data segment's root (AIP-6 revision of 2026-12-08); KZG stays only in AIP-4/5 witness encryption.
 
 Before September 2022 Subspace committed archived history with a Merkle tree: 256 records per segment, an 8-level witness in each piece, and the root in the segment header ([`pq-analysis`](./pq-analysis/README.md), "Before KZG"). AIP-10 returns PoAS to that kind of commitment. It adds a tree inside each record, because records are now 1 MiB and a farmer proves one 32-byte chunk of a record rather than a whole piece.
 
@@ -55,7 +55,7 @@ From the activation block (Section 5), a solution for a **history slot** carries
 
 The checks of piece position, history size and sector expiry are unchanged.
 
-**Data slots** (AIP-3, AIP-6) keep KZG for now. Their record commitment is bound into the proof-of-space seed (`derive_data_slot_evaluation_seed`), and data segments have no hash roots yet: their commitments come from writers, not from the archiver. A later revision of AIP-6 gives data segments roots through the writer's manifest (AIP-8, Section 5). It then changes the seed to bind the record root instead.
+**Data slots** (AIP-3, AIP-6) use the same proof. Since the revision of 2026-12-08, every data segment is born with a BLAKE3 `segment_root`, carried in the writer's `add_segments` and kept in runtime state (AIP-6, Section 2), and the data-slot seed binds the record root (AIP-3, Section 6). Step 3 checks the record's path against that data segment's root instead of `SegmentRoot`. Data slots have no legacy roots, so they can use the proof from their own activation, without waiting for AIP-8's recorded roots.
 
 ### 3. Farmers
 
@@ -85,7 +85,6 @@ This applies to DSN sync, the farmer's piece getter and the gateway. The record 
 
 ### 6. What stays on KZG
 
-- Data slots and data segments (AIP-3, AIP-6), and AIP-7's samples, until hash-based replacements are specified.
 - AIP-4 and AIP-5 witness encryption.
 
 AIP-8's KZG tripwire remains, and now concerns only these.
@@ -94,7 +93,7 @@ AIP-8's KZG tripwire remains, and now concerns only these.
 
 - **Switch now, not at a trip.** The proof costs little, is faster to verify, and has been measured. Waiting buys nothing but risk: a quiet attacker would not trip the tripwire.
 - **Keep KZG in pieces for now.** Removing it would change the piece format, the DSN and plotting, for no gain once nobody checks it. It can be removed with the next change to the piece format.
-- **History slots first.** Their roots come from every node's archiver and are already on chain after AIP-8. Data segments need a writer-side mechanism that AIP-6 does not have yet.
+- **History slots first.** Their roots come from every node's archiver and are already on chain after AIP-8. Data segments get theirs from the writer's `add_segments` (AIP-6, revised 2026-12-08), so data slots switch with AIP-6 itself.
 - **No overlap.** A fixed notice is simpler and leaves no window in which forged KZG proofs still count.
 - **The pre-2022 design.** Subspace used a Merkle tree for history until 2022, with a per-piece witness and the root in the segment header. AIP-10 is that design adapted to 1 MiB records with chunk audits.
 
@@ -111,7 +110,7 @@ AIP-8's KZG tripwire remains, and now concerns only these.
 - **Storing less than the data.** A farmer must produce the audited chunk and its path. That requires the record's chunks (or, equivalently, the leaves of its tree), as the KZG opening requires the record today. Nothing becomes cheaper to fake.
 - **Legacy roots.** The proof for an old segment is only as good as its recorded root. AIP-8's recomputation by several independent parties, recorded while KZG is sound, is therefore a precondition, not an option.
 - **Record-root lists** are checked against `SegmentRoot`. A wrong list is detected, and a missing one can be recomputed from the segment's pieces.
-- **Data slots stay exposed to a KZG break** until their revision. AIP-8's tripwire covers that gap.
+- **Data slots** are not exposed to a KZG break: they are hash-committed from the start (AIP-6).
 
 ## Costs
 
@@ -139,7 +138,7 @@ Measured for AIP-8 on a 4-core cloud VM ([`pq-analysis/dual_commitment_measureme
 1. `T_upgrade`, and how far ahead of a credible threat to activate.
 2. BLAKE3 or SHA-256 for the trees (AIP-8, open question 5). A Merkle PoAS makes this choice permanent for history.
 3. When to remove the KZG commitment and witness from pieces.
-4. The revision of AIP-6 for data segments, and of AIP-7 for samples.
+4. **Done (specification):** the revision of AIP-6 for data segments, and of AIP-7 for samples (2026-12-08).
 
 ## 中文摘要
 
@@ -154,5 +153,6 @@ Measured for AIP-8 on a 4-core cloud VM ([`pq-analysis/dual_commitment_measureme
   - 有计划地切换，比紧急切换安全。
 - **历史**：2022 年 9 月以前，Subspace 就是用 Merkle 树承诺历史的。AIP-10 回到这种承诺，只是加了记录内的 chunk 树，以适应 1 MiB 的记录和 chunk 审计。
 - **前提**：AIP-8 已激活；旧段的根已写入链上；节点提供记录根列表。激活由运行时升级设定，至少提前两周通知，不设两种证明并存的过渡期。
-- **仍用 KZG 的**：AIP-3/6 的数据 slot 和数据段（它们的承诺来自写入者，要等 AIP-6 修订后改用记录根）、AIP-7 的样本、AIP-4/5 的见证加密。AIP-8 的绊线继续覆盖这些部分。
-- **待定**：通知期长短和激活时机；树用 BLAKE3 还是 SHA-256（一旦切换就永久决定了历史用哪种哈希）；何时从 piece 中移除 KZG 字段；AIP-6/7 的修订。
+- **数据槽**：AIP-6 已于 2026-12-08 修订，数据段从一开始就有 BLAKE3 段根，数据槽用同样的 Merkle 证明对数据段的段根验证，PoS 种子绑定记录根（AIP-3 第 6 节）。
+- **仍用 KZG 的**：只剩 AIP-4/5 的见证加密。AIP-8 的绊线继续覆盖这部分。
+- **待定**：通知期长短和激活时机；树用 BLAKE3 还是 SHA-256（一旦切换就永久决定了历史用哪种哈希）；何时从 piece 中移除 KZG 字段。

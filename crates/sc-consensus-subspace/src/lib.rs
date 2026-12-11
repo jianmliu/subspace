@@ -12,6 +12,7 @@
 pub mod archiver;
 pub mod aux_schema;
 pub mod block_import;
+pub mod das_fork_choice;
 pub mod notification;
 pub mod slot_worker;
 #[cfg(test)]
@@ -20,10 +21,12 @@ pub mod verifier;
 
 use crate::archiver::{ArchivedSegmentNotification, ObjectMappingNotification};
 use crate::block_import::BlockImportingNotification;
+use crate::das_fork_choice::DasForkChoiceLink;
 use crate::notification::{SubspaceNotificationSender, SubspaceNotificationStream};
 use crate::slot_worker::{NewSlotNotification, RewardSigningNotification};
 use sp_consensus_subspace::ChainConstants;
 use sp_runtime::traits::Block as BlockT;
+use std::sync::Arc;
 use subspace_erasure_coding::ErasureCoding;
 use subspace_kzg::Kzg;
 
@@ -45,6 +48,8 @@ pub struct SubspaceLink<Block: BlockT> {
     chain_constants: ChainConstants,
     kzg: Kzg,
     erasure_coding: ErasureCoding,
+    /// AIP-7 fork choice (PoC-4 step 5); `None` keeps today's rules.
+    das_fork_choice: Option<Arc<DasForkChoiceLink<Block>>>,
 }
 
 impl<Block: BlockT> SubspaceLink<Block> {
@@ -75,7 +80,20 @@ impl<Block: BlockT> SubspaceLink<Block> {
             chain_constants,
             kzg,
             erasure_coding,
+            das_fork_choice: None,
         }
+    }
+
+    /// Applies AIP-7's fork-choice rules (pending validity, re-admission and the archiving guard)
+    /// in block import, the archiver and block production.
+    pub fn with_das_fork_choice(mut self, link: Arc<DasForkChoiceLink<Block>>) -> Self {
+        self.das_fork_choice = Some(link);
+        self
+    }
+
+    /// AIP-7 fork-choice state, if enabled.
+    pub fn das_fork_choice(&self) -> Option<&Arc<DasForkChoiceLink<Block>>> {
+        self.das_fork_choice.as_ref()
     }
 
     /// Get stream with notifications about new slot arrival with ability to send solution back.

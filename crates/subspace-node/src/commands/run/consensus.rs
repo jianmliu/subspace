@@ -19,6 +19,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::time::Duration;
 use subspace_core_primitives::BlockNumber;
 use subspace_networking::libp2p::Multiaddr;
 use subspace_networking::libp2p::multiaddr::Protocol;
@@ -26,6 +27,7 @@ use subspace_service::config::{
     ChainSyncMode, SubspaceConfiguration, SubspaceNetworking, SubstrateConfiguration,
     SubstrateNetworkConfiguration, SubstrateRpcConfiguration,
 };
+use subspace_service::das_fork_choice::DasForkChoiceConfig;
 use subspace_service::dsn::DsnConfig;
 use tempfile::TempDir;
 use tracing::{error, warn};
@@ -33,6 +35,21 @@ use tracing::{error, warn};
 /// Roughly 138k empty blocks can fit into one archived segment, hence we need to not allow to prune
 /// more blocks that this
 const MIN_STATE_PRUNING: BlockNumber = 140_000;
+
+/// Delay for the AIP-7 availability stand-in; `None`: never available.
+#[derive(Debug, Clone, Copy)]
+struct DasAvailabilityDelay(Option<Duration>);
+
+fn parse_das_availability_delay(s: &str) -> Result<DasAvailabilityDelay, String> {
+    if s == "never" {
+        return Ok(DasAvailabilityDelay(None));
+    }
+    s.parse::<f64>()
+        .ok()
+        .and_then(|secs| Duration::try_from_secs_f64(secs).ok())
+        .map(|delay| DasAvailabilityDelay(Some(delay)))
+        .ok_or_else(|| format!("expected seconds or `never`, got `{s}`"))
+}
 
 fn parse_timekeeper_cpu_cores(
     s: &str,
@@ -476,6 +493,13 @@ pub(super) struct ConsensusChainOptions {
     #[clap(flatten)]
     timekeeper_options: TimekeeperOptions,
 
+    /// PoC-4: apply AIP-7's fork-choice rules (pending validity of blocks that mark a blob
+    /// `Live`, re-admission and the archiving guard), with a stand-in for data availability: a
+    /// data segment counts as available this many seconds after the node first asks about it, or
+    /// never (`never`). Off by default.
+    #[arg(long, value_parser = parse_das_availability_delay)]
+    das_fork_choice_availability_delay: Option<DasAvailabilityDelay>,
+
     /// Sync mode
     ///
     /// Examples: `snap`, `full`
@@ -532,6 +556,7 @@ pub(super) fn create_consensus_chain_configuration(
         dsn_options,
         storage_monitor,
         mut timekeeper_options,
+        das_fork_choice_availability_delay,
         mut sync,
         runtime_params,
         trie_cache_params,
@@ -783,6 +808,9 @@ pub(super) fn create_consensus_chain_configuration(
             sync,
             is_timekeeper: timekeeper_options.timekeeper,
             timekeeper_cpu_cores: timekeeper_options.timekeeper_cpu_cores,
+            das_fork_choice: das_fork_choice_availability_delay.map(|delay| DasForkChoiceConfig {
+                availability_delay: delay.0,
+            }),
         },
         dev,
         pot_external_entropy,

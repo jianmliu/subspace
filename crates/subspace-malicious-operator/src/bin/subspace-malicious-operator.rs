@@ -191,6 +191,7 @@ fn main() -> Result<(), Error> {
                 create_object_mappings: CreateObjectMappings::No,
                 subspace_networking: SubspaceNetworking::Create { config: dsn_config },
                 sync: Default::default(),
+                das_fork_choice: None,
                 is_timekeeper: false,
                 timekeeper_cpu_cores: Default::default(),
             };
@@ -199,6 +200,7 @@ fn main() -> Result<(), Error> {
                 &consensus_chain_config,
                 false,
                 &pot_external_entropy,
+                None,
             )
                 .map_err(|error| {
                     sc_service::Error::Other(format!("Failed to build a full subspace node: {error:?}"))
