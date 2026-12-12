@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["MAX_LIVE_SET_PROOF_DEPTH"],"fn":["bidirectional_distance","pieces_to_solution_range","solution_range_to_pieces"],"struct":["ChunkWitness","DataSlotWitness","LiveSetProof","RewardSignature","Solution"],"trait":["SolutionPotVerifier"],"type":["SolutionRange"]};

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["CELLS_PER_GROUP","CELL_BYTES","COLUMNS","GROUPS_PER_ROW","RECORD_SCALARS","ROWS","SOURCE_ROWS"],"struct":["DataIndex","GroupIndex","RowIndex","SampleId"]};

@@ -1,0 +1,28 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Batched check of a whole proof set against the row commitment `C` and the extended row, with one random linear combination (the “universal verification” of EIP-7594’s `verify_cell_kzg_proof_batch`, specialised to one commitment)."><title>verify_proof_set in subspace_das::proof_set - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="subspace_das" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.0-nightly (e7769602a 2026-08-24)" data-channel="nightly" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../static.files/storage-41dd4d93.js"></script><script defer src="sidebar-items.js"></script><script defer src="../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"></head><body class="rustdoc fn"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">verify_proof_set</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../subspace_das/index.html">subspace_<wbr>das</a><span class="version">0.1.0</span></h2></div><div class="sidebar-elems"><div id="rustdoc-modnav"><h2><a href="index.html">In subspace_<wbr>das::<wbr>proof_<wbr>set</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../index.html">subspace_das</a>::<wbr><a href="index.html">proof_set</a></div><h1>Function <span class="fn">verify_<wbr>proof_<wbr>set</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../src/subspace_das/proof_set.rs.html#169-231">Source</a> </span></div><pre class="rust item-decl"><code>pub fn verify_proof_set(
+    setup: &amp;<a class="struct" href="../setup/struct.DasSetup.html" title="struct subspace_das::setup::DasSetup">DasSetup</a>,
+    commitment: &amp;FsG1,
+    row: &amp;<a class="struct" href="../row/struct.ExtendedRow.html" title="struct subspace_das::row::ExtendedRow">ExtendedRow</a>,
+    proof_set: &amp;<a class="struct" href="struct.ProofSet.html" title="struct subspace_das::proof_set::ProofSet">ProofSet</a>,
+) -&gt; <a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.bool.html">bool</a></code></pre><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Batched check of a whole proof set against the row commitment <code>C</code> and the extended row,
+with one random linear combination (the “universal verification” of EIP-7594’s
+<code>verify_cell_kzg_proof_batch</code>, specialised to one commitment).</p>
+<p>Algorithm. For each group <code>g</code> the check is
+<code>e(C − [I_g(τ)]_1 + x_g^16 · π_g, [1]_2) = e(π_g, [τ^16]_2)</code>
+(move <code>x_g^16 · π_g</code> across). With random weights <code>r_g</code>, all 4,096 hold (except with
+probability about 4,096 / r) iff</p>
+<p><code>e(R·C − [A(τ)]_1 + Σ r_g x_g^16 π_g, [1]_2) = e(Σ r_g π_g, [τ^16]_2)</code>,</p>
+<p>where <code>R = Σ r_g</code> and <code>A(X) = Σ r_g I_g(X)</code>, a polynomial of degree &lt; 16:</p>
+<ol>
+<li><code>r_g = r^g</code>, with <code>r = HashToFr(BLAKE3-XOF(BATCH_DOMAIN ‖ C ‖ cells ‖ proof set))</code>,
+so the weights depend on everything checked (Fiat–Shamir, as EIP-7594). Powers of one
+<code>r</code> suffice: a false set passes only if <code>r</code> is a root of a nonzero polynomial of degree
+&lt; 4,096.</li>
+<li><code>I_g</code>: the inverse FFT of the 16 cells over <code>H</code> gives <code>c_{g,k}</code> with
+<code>I_g(x_g ζ^j) = Σ_k c_{g,k} ζ^{jk}</code>, so <code>I_g(X) = Σ_k c_{g,k} x_g^{−k} X^k</code>; and
+<code>A_k = Σ_g r_g c_{g,k} ω^{−gk}</code>. 4,096 FFTs of size 16 and 2 × 65,536 field
+multiplications.</li>
+<li>Two MSMs of 4,096 points (<code>Σ r_g π_g</code> and <code>Σ r_g ω^(16g) π_g</code>), one 16-point MSM for
+<code>[A(τ)]_1</code>, one scalar multiplication of <code>C</code>, and one two-pairing check.</li>
+</ol>
+<p>Proofs must be in the subgroup (<a href="struct.ProofSet.html#method.from_bytes" title="associated function subspace_das::proof_set::ProofSet::from_bytes"><code>ProofSet::from_bytes</code></a> checks), as must <code>C</code>.</p>
+</div></details></section></div></main></body></html>

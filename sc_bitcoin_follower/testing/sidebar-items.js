@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["REGTEST_BITS"],"fn":["mine_regtest","regtest_chain","regtest_checkpoint"]};

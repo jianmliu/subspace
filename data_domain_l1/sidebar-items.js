@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["PALLET_INDEX"],"struct":["BlockStat","CallStat","DevChain"]};

@@ -1,0 +1,263 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="API necessary for block authorship with Subspace."><title>SubspaceApi in sp_consensus_subspace - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../" data-static-root-path="../static.files/" data-current-crate="sp_consensus_subspace" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.0-nightly (e7769602a 2026-08-24)" data-channel="nightly" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../static.files/storage-41dd4d93.js"></script><script defer src="sidebar-items.js"></script><script defer src="../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../static.files/favicon-044be391.svg"></head><body class="rustdoc trait"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">SubspaceApi</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../sp_consensus_subspace/index.html">sp_<wbr>consensus_<wbr>subspace</a><span class="version">0.1.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Subspace<wbr>Api</a></h2><h3><a href="#provided-methods">Provided Methods</a></h3><ul class="block"><li><a href="#method.active_live_set_version" title="active_live_set_version">active_live_set_version</a></li><li><a href="#method.blob_data_segments" title="blob_data_segments">blob_data_segments</a></li><li><a href="#method.block_weight" title="block_weight">block_weight</a></li><li><a href="#method.chain_constants" title="chain_constants">chain_constants</a></li><li><a href="#method.data_segment" title="data_segment">data_segment</a></li><li><a href="#method.data_segment_count" title="data_segment_count">data_segment_count</a></li><li><a href="#method.data_slot_piece_check_params" title="data_slot_piece_check_params">data_slot_piece_check_params</a></li><li><a href="#method.extract_blob_live_marks" title="extract_blob_live_marks">extract_blob_live_marks</a></li><li><a href="#method.extract_segment_headers" title="extract_segment_headers">extract_segment_headers</a></li><li><a href="#method.history_size" title="history_size">history_size</a></li><li><a href="#method.history_slots" title="history_slots">history_slots</a></li><li><a href="#method.is_inherent" title="is_inherent">is_inherent</a></li><li><a href="#method.live_set" title="live_set">live_set</a></li><li><a href="#method.live_set_memberships" title="live_set_memberships">live_set_memberships</a></li><li><a href="#method.live_set_version_info" title="live_set_version_info">live_set_version_info</a></li><li><a href="#method.max_pieces_in_sector" title="max_pieces_in_sector">max_pieces_in_sector</a></li><li><a href="#method.plotting_rate_estimate" title="plotting_rate_estimate">plotting_rate_estimate</a></li><li><a href="#method.pot_parameters" title="pot_parameters">pot_parameters</a></li><li><a href="#method.root_plot_public_key" title="root_plot_public_key">root_plot_public_key</a></li><li><a href="#method.segment_commitment" title="segment_commitment">segment_commitment</a></li><li><a href="#method.segment_roots_from" title="segment_roots_from">segment_roots_from</a></li><li><a href="#method.should_adjust_solution_range" title="should_adjust_solution_range">should_adjust_solution_range</a></li><li><a href="#method.solution_ranges" title="solution_ranges">solution_ranges</a></li><li><a href="#method.submit_ticket_extrinsic" title="submit_ticket_extrinsic">submit_ticket_extrinsic</a></li><li><a href="#method.submit_vote_extrinsic" title="submit_vote_extrinsic">submit_vote_extrinsic</a></li><li><a href="#method.ticket_range" title="ticket_range">ticket_range</a></li></ul><h3><a href="#trait-implementations">Trait Implementations</a></h3><ul class="block trait-implementation"><li><a href="#impl-RuntimeApiInfo-for-dyn+SubspaceApi%3CBlock,+RewardAddress%3E" title="RuntimeApiInfo">RuntimeApiInfo</a></li></ul><h3><a href="#implementors">Implementors</a></h3></section><div id="rustdoc-modnav"><h2 class="in-crate"><a href="index.html">In crate sp_<wbr>consensus_<wbr>subspace</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="index.html">sp_consensus_subspace</a></div><h1>Trait <span class="trait">Subspace<wbr>Api</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../src/sp_consensus_subspace/lib.rs.html#751-870">Source</a> </span></div><pre class="rust item-decl"><code>pub trait SubspaceApi&lt;Block: BlockT, RewardAddress: Encode + Decode&gt;: Core&lt;Block&gt; {
+<details class="toggle type-contents-toggle"><summary class="hideme"><span>Show 26 methods</span></summary>    // Provided methods
+    fn <a href="#method.pot_parameters" class="fn">pot_parameters</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="enum.PotParameters.html" title="enum sp_consensus_subspace::PotParameters">PotParameters</a>, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.solution_ranges" class="fn">solution_ranges</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="struct" href="struct.SolutionRanges.html" title="struct sp_consensus_subspace::SolutionRanges">SolutionRanges</a>, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.submit_vote_extrinsic" class="fn">submit_vote_extrinsic</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+        signed_vote: <a class="struct" href="struct.SignedVote.html" title="struct sp_consensus_subspace::SignedVote">SignedVote</a>&lt;NumberFor&lt;Block&gt;, Block::Hash, RewardAddress&gt;,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.history_size" class="fn">history_size</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;HistorySize, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.max_pieces_in_sector" class="fn">max_pieces_in_sector</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u16.html">u16</a>, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.segment_commitment" class="fn">segment_commitment</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+        segment_index: SegmentIndex,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;SegmentCommitment&gt;, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.extract_segment_headers" class="fn">extract_segment_headers</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+        ext: &amp;Block::Extrinsic,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="https://doc.rust-lang.org/nightly/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;SegmentHeader&gt;&gt;, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.is_inherent" class="fn">is_inherent</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+        ext: &amp;Block::Extrinsic,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.bool.html">bool</a>, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.root_plot_public_key" class="fn">root_plot_public_key</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;PublicKey&gt;, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.should_adjust_solution_range" class="fn">should_adjust_solution_range</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.bool.html">bool</a>, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.chain_constants" class="fn">chain_constants</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="enum.ChainConstants.html" title="enum sp_consensus_subspace::ChainConstants">ChainConstants</a>, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.block_weight" class="fn">block_weight</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;Weight, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.history_slots" class="fn">history_slots</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u16.html">u16</a>, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.data_slot_piece_check_params" class="fn">data_slot_piece_check_params</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+        witness: DataSlotWitness,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="struct" href="struct.DataSlotPieceCheckParams.html" title="struct sp_consensus_subspace::DataSlotPieceCheckParams">DataSlotPieceCheckParams</a>, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.active_live_set_version" class="fn">active_live_set_version</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u32.html">u32</a>&gt;, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.live_set" class="fn">live_set</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+        version: <a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u32.html">u32</a>,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="https://doc.rust-lang.org/nightly/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;DataSegmentIndex&gt;&gt;, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.live_set_memberships" class="fn">live_set_memberships</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+        version: <a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u32.html">u32</a>,
+        live_indexes: <a class="struct" href="https://doc.rust-lang.org/nightly/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u64.html">u64</a>&gt;,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="https://doc.rust-lang.org/nightly/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;(DataSegmentIndex, LiveSetProof)&gt;&gt;&gt;, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.data_segment_count" class="fn">data_segment_count</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u64.html">u64</a>, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.submit_ticket_extrinsic" class="fn">submit_ticket_extrinsic</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+        signed_ticket: <a class="struct" href="struct.SignedTicket.html" title="struct sp_consensus_subspace::SignedTicket">SignedTicket</a>&lt;RewardAddress&gt;,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, <a class="enum" href="enum.TicketSubmissionError.html" title="enum sp_consensus_subspace::TicketSubmissionError">TicketSubmissionError</a>&gt;, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.ticket_range" class="fn">ticket_range</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;SolutionRange&gt;, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.plotting_rate_estimate" class="fn">plotting_rate_estimate</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u64.html">u64</a>&gt;, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.live_set_version_info" class="fn">live_set_version_info</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+        version: <a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u32.html">u32</a>,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;(Blake3Hash, <a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u64.html">u64</a>)&gt;, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.data_segment" class="fn">data_segment</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+        index: DataSegmentIndex,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;(SegmentCommitment, DataSegmentStatus)&gt;, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.segment_roots_from" class="fn">segment_roots_from</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;SegmentIndex&gt;, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.extract_blob_live_marks" class="fn">extract_blob_live_marks</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+        ext: &amp;Block::Extrinsic,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="struct" href="https://doc.rust-lang.org/nightly/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;[<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u8.html">u8</a>; <a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.array.html">32</a>]&gt;, ApiError&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.blob_data_segments" class="fn">blob_data_segments</a>(
+        &amp;self,
+        __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+        blob_id: [<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u8.html">u8</a>; <a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.array.html">32</a>],
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="https://doc.rust-lang.org/nightly/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;DataSegmentIndex&gt;&gt;, ApiError&gt; { ... }
+</details>}</code></pre><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>API necessary for block authorship with Subspace.</p>
+</div></details><h2 id="provided-methods" class="section-header">Provided Methods<a href="#provided-methods" class="anchor">§</a></h2><div class="methods"><details class="toggle method-toggle" open><summary><section id="method.pot_parameters" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.pot_parameters" class="fn">pot_parameters</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="enum.PotParameters.html" title="enum sp_consensus_subspace::PotParameters">PotParameters</a>, ApiError&gt;</h4></section></summary><div class="docblock"><p>Proof of time parameters</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.solution_ranges" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.solution_ranges" class="fn">solution_ranges</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="struct" href="struct.SolutionRanges.html" title="struct sp_consensus_subspace::SolutionRanges">SolutionRanges</a>, ApiError&gt;</h4></section></summary><div class="docblock"><p>Solution ranges.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.submit_vote_extrinsic" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.submit_vote_extrinsic" class="fn">submit_vote_extrinsic</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    signed_vote: <a class="struct" href="struct.SignedVote.html" title="struct sp_consensus_subspace::SignedVote">SignedVote</a>&lt;NumberFor&lt;Block&gt;, Block::Hash, RewardAddress&gt;,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, ApiError&gt;</h4></section></summary><div class="docblock"><p>Submit farmer vote that is essentially a header with bigger solution range than
+acceptable for block authoring. Only useful in an offchain context.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.history_size" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.history_size" class="fn">history_size</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;HistorySize, ApiError&gt;</h4></section></summary><div class="docblock"><p>Size of the blockchain history</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.max_pieces_in_sector" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.max_pieces_in_sector" class="fn">max_pieces_in_sector</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u16.html">u16</a>, ApiError&gt;</h4></section></summary><div class="docblock"><p>How many pieces one sector is supposed to contain (max)</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.segment_commitment" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.segment_commitment" class="fn">segment_commitment</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    segment_index: SegmentIndex,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;SegmentCommitment&gt;, ApiError&gt;</h4></section></summary><div class="docblock"><p>Get the segment commitment of records for specified segment index</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.extract_segment_headers" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.extract_segment_headers" class="fn">extract_segment_headers</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    ext: &amp;Block::Extrinsic,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="https://doc.rust-lang.org/nightly/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;SegmentHeader&gt;&gt;, ApiError&gt;</h4></section></summary><div class="docblock"><p>Returns <code>Vec&lt;SegmentHeader&gt;</code> if a given extrinsic has them.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.is_inherent" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.is_inherent" class="fn">is_inherent</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    ext: &amp;Block::Extrinsic,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.bool.html">bool</a>, ApiError&gt;</h4></section></summary><div class="docblock"><p>Checks if the extrinsic is an inherent.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.root_plot_public_key" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.root_plot_public_key" class="fn">root_plot_public_key</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;PublicKey&gt;, ApiError&gt;</h4></section></summary><div class="docblock"><p>Returns root plot public key in case block authoring is restricted.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.should_adjust_solution_range" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.should_adjust_solution_range" class="fn">should_adjust_solution_range</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.bool.html">bool</a>, ApiError&gt;</h4></section></summary><div class="docblock"><p>Whether solution range adjustment is enabled.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.chain_constants" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.chain_constants" class="fn">chain_constants</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="enum.ChainConstants.html" title="enum sp_consensus_subspace::ChainConstants">ChainConstants</a>, ApiError&gt;</h4></section></summary><div class="docblock"><p>Get Subspace blockchain constants</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.block_weight" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.block_weight" class="fn">block_weight</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;Weight, ApiError&gt;</h4></section></summary><div class="docblock"><p>Returns the consumed weight of the block.
+Available from api_version &gt;= 2</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.history_slots" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.history_slots" class="fn">history_slots</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u16.html">u16</a>, ApiError&gt;</h4></section></summary><div class="docblock"><p>PoC-2: number of history slots <code>H = ⌊φ · M⌋</code> (AIP-3 Section 5); equals
+<code>max_pieces_in_sector</code> while sectors have no data slots. The runtime is its one source.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.data_slot_piece_check_params" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.data_slot_piece_check_params" class="fn">data_slot_piece_check_params</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    witness: DataSlotWitness,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="struct" href="struct.DataSlotPieceCheckParams.html" title="struct sp_consensus_subspace::DataSlotPieceCheckParams">DataSlotPieceCheckParams</a>, ApiError&gt;</h4></section></summary><div class="docblock"><p>PoC-2: chain state a data-slot witness names, for verifying a solution in the block
+built on top of the block this is called at (block import, slot worker).</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.active_live_set_version" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.active_live_set_version" class="fn">active_live_set_version</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u32.html">u32</a>&gt;, ApiError&gt;</h4></section></summary><div class="docblock"><p>PoC-2: latest live-set version active for solutions in the block built on top of the
+block this is called at; farmers fill data slots at it.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.live_set" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.live_set" class="fn">live_set</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    version: <a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u32.html">u32</a>,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="https://doc.rust-lang.org/nightly/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;DataSegmentIndex&gt;&gt;, ApiError&gt;</h4></section></summary><div class="docblock"><p>PoC-2: live list of a live-set version, in increasing order. Reads the version’s whole
+tree; prefer <code>live_set_memberships</code>. <code>None</code> as there.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.live_set_memberships" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.live_set_memberships" class="fn">live_set_memberships</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    version: <a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u32.html">u32</a>,
+    live_indexes: <a class="struct" href="https://doc.rust-lang.org/nightly/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u64.html">u64</a>&gt;,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="https://doc.rust-lang.org/nightly/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;(DataSegmentIndex, LiveSetProof)&gt;&gt;&gt;, ApiError&gt;</h4></section></summary><div class="docblock"><p>PoC-2: the data segments at <code>live_indexes</code> of a live-set version and their proofs,
+each read along one path of the version’s tree (AIP-3 Section 4a), in request order
+(<code>None</code> for an index out of range). <code>None</code> if the version is unknown or its tree is no
+longer kept: the runtime keeps the items of the active version, the one before it and
+newer ones, and only the root and length of older versions.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.data_segment_count" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.data_segment_count" class="fn">data_segment_count</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u64.html">u64</a>, ApiError&gt;</h4></section></summary><div class="docblock"><p>PoC-2: number of data segments ever registered; every data segment index, so every
+entry of any live list, is below it.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.submit_ticket_extrinsic" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.submit_ticket_extrinsic" class="fn">submit_ticket_extrinsic</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    signed_ticket: <a class="struct" href="struct.SignedTicket.html" title="struct sp_consensus_subspace::SignedTicket">SignedTicket</a>&lt;RewardAddress&gt;,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, <a class="enum" href="enum.TicketSubmissionError.html" title="enum sp_consensus_subspace::TicketSubmissionError">TicketSubmissionError</a>&gt;, ApiError&gt;</h4></section></summary><div class="docblock"><p>PoC-2: submit a storage ticket as an unsigned extrinsic (AIP-6 Section 5.4.4, stage
+E1). Only useful in an offchain context. The ticket is first checked at this block,
+so that a rejection says why; then the transaction pool validates it again.</p>
+<p>Changed in place (it returned <code>()</code>) without a version bump: like every PoC-2 method
+here it is new in <code>api_version(3)</code>, which no deployed chain has.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.ticket_range" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.ticket_range" class="fn">ticket_range</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;SolutionRange&gt;, ApiError&gt;</h4></section></summary><div class="docblock"><p>PoC-2: the ticket range <code>r_t</code> of the current era (AIP-6 Section 5.4.1), <code>None</code> while
+it cannot be computed yet.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.plotting_rate_estimate" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.plotting_rate_estimate" class="fn">plotting_rate_estimate</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u64.html">u64</a>&gt;, ApiError&gt;</h4></section></summary><div class="docblock"><p>PoC-2: the measured plotting rate <code>R̂</code> in sectors per day (AIP-6 Section 6), <code>None</code>
+while the estimator’s window has too little data.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.live_set_version_info" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.live_set_version_info" class="fn">live_set_version_info</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    version: <a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u32.html">u32</a>,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;(Blake3Hash, <a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u64.html">u64</a>)&gt;, ApiError&gt;</h4></section></summary><div class="docblock"><p>PoC-2: root and length of a live-set version’s list, without decoding the list.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.data_segment" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.data_segment" class="fn">data_segment</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    index: DataSegmentIndex,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;(SegmentCommitment, DataSegmentStatus)&gt;, ApiError&gt;</h4></section></summary><div class="docblock"><p>PoC-2: commitment and status of a data segment.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.segment_roots_from" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.segment_roots_from" class="fn">segment_roots_from</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;SegmentIndex&gt;, ApiError&gt;</h4></section></summary><div class="docblock"><p>AIP-8: segments from this index on get V1 headers with a hash root; the archiver reads
+it at each block it archives.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.extract_blob_live_marks" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.extract_blob_live_marks" class="fn">extract_blob_live_marks</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    ext: &amp;Block::Extrinsic,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="struct" href="https://doc.rust-lang.org/nightly/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;[<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u8.html">u8</a>; <a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.array.html">32</a>]&gt;, ApiError&gt;</h4></section></summary><div class="docblock"><p>PoC-4: ids of the blobs this extrinsic marks Live (AIP-7 <code>mark_live</code>). In the PoC a
+blob becomes Live through <code>Sudo::sudo(Subspace::set_blob_live { blob_id })</code>; an
+unwrapped <code>Subspace::set_blob_live</code> (should it become an inherent) is matched too.</p>
+<p>Decided from the call alone: a call that fails at dispatch (e.g. unknown or not yet
+closed blob) is still in the block body and is still returned.
+Callers that need certainty check the blob’s data segments’ status after the block.</p>
+<p>New in <code>api_version(3)</code> without a bump, like the PoC-2 methods above.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.blob_data_segments" class="method"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><h4 class="code-header">fn <a href="#method.blob_data_segments" class="fn">blob_data_segments</a>(
+    &amp;self,
+    __runtime_api_at_param__: &lt;Block as BlockT&gt;::Hash,
+    blob_id: [<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u8.html">u8</a>; <a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.array.html">32</a>],
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/nightly/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="https://doc.rust-lang.org/nightly/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;DataSegmentIndex&gt;&gt;, ApiError&gt;</h4></section></summary><div class="docblock"><p>PoC-4: data segments of a blob, in segment order; empty until the blob is closed.
+<code>None</code> if the blob is unknown.</p>
+</div></details></div><h2 id="trait-implementations" class="section-header">Trait Implementations<a href="#trait-implementations" class="anchor">§</a></h2><div id="trait-implementations-list"><details class="toggle implementors-toggle" open><summary><section id="impl-RuntimeApiInfo-for-dyn+SubspaceApi%3CBlock,+RewardAddress%3E" class="impl"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><a href="#impl-RuntimeApiInfo-for-dyn+SubspaceApi%3CBlock,+RewardAddress%3E" class="anchor">§</a><h3 class="code-header">impl&lt;Block: BlockT, RewardAddress: Encode + Decode&gt; RuntimeApiInfo for dyn <a class="trait" href="trait.SubspaceApi.html" title="trait sp_consensus_subspace::SubspaceApi">SubspaceApi</a>&lt;Block, RewardAddress&gt;</h3></section></summary><div class="impl-items"><details class="toggle" open><summary><section id="associatedconstant.ID" class="associatedconstant trait-impl"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><a href="#associatedconstant.ID" class="anchor">§</a><h4 class="code-header">const <a class="constant">ID</a>: [<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u8.html">u8</a>; <a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.array.html">8</a>]</h4></section></summary><div class='docblock'>The identifier of the runtime api.</div></details><details class="toggle" open><summary><section id="associatedconstant.VERSION" class="associatedconstant trait-impl"><a class="src rightside" href="../src/sp_consensus_subspace/lib.rs.html#748-871">Source</a><a href="#associatedconstant.VERSION" class="anchor">§</a><h4 class="code-header">const <a class="constant">VERSION</a>: <a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.u32.html">u32</a> = 3u32</h4></section></summary><div class='docblock'>The version of the runtime api.</div></details></div></details></div><h2 id="dyn-compatibility" class="section-header">Dyn Compatibility<a href="#dyn-compatibility" class="anchor">§</a></h2><div class="dyn-compatibility-info"><p>This trait <b>is</b> <a href="https://doc.rust-lang.org/nightly/reference/items/traits.html#dyn-compatibility">dyn compatible</a>.</p><p><i>In older versions of Rust, dyn compatibility was called "object safety".</i></p></div><h2 id="implementors" class="section-header">Implementors<a href="#implementors" class="anchor">§</a></h2><div id="implementors-list"></div><script src="../trait.impl/sp_consensus_subspace/trait.SubspaceApi.js" async></script></section></div></main></body></html>

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["RequestOutcome"],"fn":["draw_samples"],"struct":["RequestRecord","SamplingReport"]};

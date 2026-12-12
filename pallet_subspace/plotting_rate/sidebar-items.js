@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["BLOCKS_PER_DAY","FRAC_BITS","K_R"],"fn":["pieces_from_solution_range","sector_weight"],"struct":["EraAccumulator","EraSums","PlottingRateWindow"]};

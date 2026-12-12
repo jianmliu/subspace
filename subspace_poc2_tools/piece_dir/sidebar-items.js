@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["PIECES_PER_SEGMENT"],"fn":["commit_staged_segment","data_segment_dir","piece_path","read_piece","staging_blob_dir","staging_segment_dir","write_pieces","write_segment_pieces"]};

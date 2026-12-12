@@ -1,0 +1,1202 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `crates/sc-das/src/node.rs`."><title>node.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="sc_das" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.0-nightly (e7769602a 2026-08-24)" data-channel="nightly" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../static.files/storage-41dd4d93.js"></script><script defer src="../../static.files/src-script-813739b1.js"></script><script defer src="../../src-files.js"></script><script defer src="../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">sc_das/</div>node.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-4"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! One node's DAS state, its request handlers, and custody intake.
+<a href=#2 id=2 data-nosnippet>2</a>
+<a href=#3 id=3 data-nosnippet>3</a></span><span class="kw">use </span><span class="kw">crate</span>::availability::{Evidence, ResampleBudget, SegmentStatus};
+<a href=#4 id=4 data-nosnippet>4</a><span class="kw">use </span><span class="kw">crate</span>::custody::{CustodyManager, LookupMode};
+<a href=#5 id=5 data-nosnippet>5</a><span class="kw">use </span><span class="kw">crate</span>::discovery::{DiscoveryPolicy, DiscoveryState};
+<a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span><span class="kw">crate</span>::metrics::NodeMetrics;
+<a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span><span class="kw">crate</span>::segments::{ManifestCache, PendingFeed};
+<a href=#8 id=8 data-nosnippet>8</a><span class="kw">use </span><span class="kw">crate</span>::store::{CustodyStore, RowKey, StoredRow};
+<a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span>futures::StreamExt;
+<a href=#10 id=10 data-nosnippet>10</a><span class="kw">use </span>parity_scale_codec::Encode;
+<a href=#11 id=11 data-nosnippet>11</a><span class="kw">use </span>parking_lot::{Mutex, RwLock};
+<a href=#12 id=12 data-nosnippet>12</a><span class="kw">use </span>std::collections::{HashMap, HashSet};
+<a href=#13 id=13 data-nosnippet>13</a><span class="kw">use </span>std::sync::atomic::{AtomicBool, Ordering};
+<a href=#14 id=14 data-nosnippet>14</a><span class="kw">use </span>std::sync::{Arc, OnceLock};
+<a href=#15 id=15 data-nosnippet>15</a><span class="kw">use </span>std::time::{Duration, Instant};
+<a href=#16 id=16 data-nosnippet>16</a><span class="kw">use </span>subspace_das::grid::{CELL_BYTES, RECORD_SCALARS};
+<a href=#17 id=17 data-nosnippet>17</a><span class="kw">use </span>subspace_das::proof_set::{PROOF_BYTES, PROOF_SET_BYTES, ProofSet, verify_proof_set};
+<a href=#18 id=18 data-nosnippet>18</a><span class="kw">use </span>subspace_das::row::{ExtendedRow, Row};
+<a href=#19 id=19 data-nosnippet>19</a><span class="kw">use </span>subspace_das::{CheckedManifest, DasSetup, DataIndex, GroupIndex, RowIndex};
+<a href=#20 id=20 data-nosnippet>20</a><span class="kw">use </span>subspace_networking::Node;
+<a href=#21 id=21 data-nosnippet>21</a><span class="kw">use </span>subspace_networking::libp2p::identity::Keypair;
+<a href=#22 id=22 data-nosnippet>22</a><span class="kw">use </span>subspace_networking::libp2p::{Multiaddr, PeerId};
+<a href=#23 id=23 data-nosnippet>23</a><span class="kw">use </span>subspace_networking::protocols::request_response::handlers::das::{
+<a href=#24 id=24 data-nosnippet>24</a>    DasGroupCells, DasReconstructionAck, DasReconstructionNotice, DasReconstructionNoticeHandler,
+<a href=#25 id=25 data-nosnippet>25</a>    DasReconstructorsRequest, DasReconstructorsRequestHandler, DasRowOfferRequest,
+<a href=#26 id=26 data-nosnippet>26</a>    DasRowOfferRequestHandler, DasRowOfferResponse, DasRowRequest, DasRowRequestHandler,
+<a href=#27 id=27 data-nosnippet>27</a>    DasRowResponse, DasSampleRequest, DasSampleRequestHandler, DasSampleResponse,
+<a href=#28 id=28 data-nosnippet>28</a>};
+<a href=#29 id=29 data-nosnippet>29</a><span class="kw">use </span>subspace_networking::protocols::request_response::request_response_factory::RequestHandler;
+<a href=#30 id=30 data-nosnippet>30</a><span class="kw">use </span>tokio::sync::Semaphore;
+<a href=#31 id=31 data-nosnippet>31</a><span class="kw">use </span>tracing::{debug, warn};
+<a href=#32 id=32 data-nosnippet>32</a>
+<a href=#33 id=33 data-nosnippet>33</a><span class="doccomment">/// Bytes of a record.
+<a href=#34 id=34 data-nosnippet>34</a></span><span class="kw">pub const </span>RECORD_BYTES: usize = RECORD_SCALARS * CELL_BYTES;
+<a href=#35 id=35 data-nosnippet>35</a>
+<a href=#36 id=36 data-nosnippet>36</a><span class="doccomment">/// Parameters of a node's DAS components.
+<a href=#37 id=37 data-nosnippet>37</a></span><span class="attr">#[derive(Debug, Clone)]
+<a href=#38 id=38 data-nosnippet>38</a></span><span class="kw">pub struct </span>DasConfig {
+<a href=#39 id=39 data-nosnippet>39</a>    <span class="doccomment">/// `r_c`: custodians per row and stratum (4)
+<a href=#40 id=40 data-nosnippet>40</a>    </span><span class="kw">pub </span>custodians_per_row: usize,
+<a href=#41 id=41 data-nosnippet>41</a>    <span class="doccomment">/// `k`: groups sampled per segment (75)
+<a href=#42 id=42 data-nosnippet>42</a>    </span><span class="kw">pub </span>samples_per_segment: usize,
+<a href=#43 id=43 data-nosnippet>43</a>    <span class="doccomment">/// `T_s`: retry window of a sampler (30 s from the start of the segment's sampling);
+<a href=#44 id=44 data-nosnippet>44</a>    /// custodians are retried in rounds with doubling per-attempt timeouts until it ends
+<a href=#45 id=45 data-nosnippet>45</a>    </span><span class="kw">pub </span>sample_window: Duration,
+<a href=#46 id=46 data-nosnippet>46</a>    <span class="doccomment">/// How long a sampler waits for one custodian before asking the next (including the wait
+<a href=#47 id=47 data-nosnippet>47</a>    /// for one of the node's outgoing request permits)
+<a href=#48 id=48 data-nosnippet>48</a>    </span><span class="kw">pub </span>attempt_timeout: Duration,
+<a href=#49 id=49 data-nosnippet>49</a>    <span class="doccomment">/// Rows a sampler requests in parallel (below the networking crate's per-node request
+<a href=#50 id=50 data-nosnippet>50</a>    /// permits, 13 with the default connection limits)
+<a href=#51 id=51 data-nosnippet>51</a>    </span><span class="kw">pub </span>parallel_rows: usize,
+<a href=#52 id=52 data-nosnippet>52</a>    <span class="doccomment">/// How long a writer or custodian waits for a peer to answer a row offer
+<a href=#53 id=53 data-nosnippet>53</a>    </span><span class="kw">pub </span>offer_timeout: Duration,
+<a href=#54 id=54 data-nosnippet>54</a>    <span class="doccomment">/// How long a custodian waits for the row it accepted, from the peer that offered it
+<a href=#55 id=55 data-nosnippet>55</a>    </span><span class="kw">pub </span>fetch_timeout: Duration,
+<a href=#56 id=56 data-nosnippet>56</a>    <span class="doccomment">/// Whether a custodian also recomputes the record commitment (a 2^15-point MSM) and
+<a href=#57 id=57 data-nosnippet>57</a>    /// compares it with `C_row`. Redundant with the batched proof-set check, which already
+<a href=#58 id=58 data-nosnippet>58</a>    /// shows that `C_row` opens to the record's extension on every coset; off by default.
+<a href=#59 id=59 data-nosnippet>59</a>    </span><span class="kw">pub </span>check_record_commitment: bool,
+<a href=#60 id=60 data-nosnippet>60</a>    <span class="doccomment">/// Extended rows a server keeps cached (2 MiB each); a custodian keeps the extension
+<a href=#61 id=61 data-nosnippet>61</a>    /// computed by its check of a row
+<a href=#62 id=62 data-nosnippet>62</a>    </span><span class="kw">pub </span>extended_cache_rows: u32,
+<a href=#63 id=63 data-nosnippet>63</a>    <span class="doccomment">/// How a node finds custodians
+<a href=#64 id=64 data-nosnippet>64</a>    </span><span class="kw">pub </span>lookup: LookupMode,
+<a href=#65 id=65 data-nosnippet>65</a>    <span class="doccomment">/// The handover overlap after an era change: custodians of the previous era keep its rows
+<a href=#66 id=66 data-nosnippet>66</a>    /// and serve them for this long, while new custodians pull them (PoC-4 step 3; AIP-7 does
+<a href=#67 id=67 data-nosnippet>67</a>    /// not define it yet)
+<a href=#68 id=68 data-nosnippet>68</a>    </span><span class="kw">pub </span>handover_overlap: Duration,
+<a href=#69 id=69 data-nosnippet>69</a>    <span class="doccomment">/// Whether a sampler, during the overlap, asks the previous era's custodians of a row after
+<a href=#70 id=70 data-nosnippet>70</a>    /// the current ones and before reconstructors
+<a href=#71 id=71 data-nosnippet>71</a>    </span><span class="kw">pub </span>sample_previous_custodians: bool,
+<a href=#72 id=72 data-nosnippet>72</a>    <span class="doccomment">/// Custody rows a node pulls in parallel (handover, joining, repair)
+<a href=#73 id=73 data-nosnippet>73</a>    </span><span class="kw">pub </span>pull_parallel: usize,
+<a href=#74 id=74 data-nosnippet>74</a>    <span class="doccomment">/// Bulk custodian lookups (all topics at an era change, refreshes under churn) a node runs
+<a href=#75 id=75 data-nosnippet>75</a>    /// at a time, over all callers. Each lookup holds one of the networking crate's outgoing
+<a href=#76 id=76 data-nosnippet>76</a>    /// request permits (13 with the default connection limits) for its whole query, and sample
+<a href=#77 id=77 data-nosnippet>77</a>    /// requests take theirs from the same pool, so this keeps most permits free for sampling
+<a href=#78 id=78 data-nosnippet>78</a>    </span><span class="kw">pub </span>background_lookups: usize,
+<a href=#79 id=79 data-nosnippet>79</a>    <span class="doccomment">/// Whether sample requests carry the addresses a lookup returned for the custodian, so that
+<a href=#80 id=80 data-nosnippet>80</a>    /// a custodian outside the node's routing table can be dialled (on by default; off only to
+<a href=#81 id=81 data-nosnippet>81</a>    /// measure the difference)
+<a href=#82 id=82 data-nosnippet>82</a>    </span><span class="kw">pub </span>dial_lookup_addresses: bool,
+<a href=#83 id=83 data-nosnippet>83</a>    <span class="doccomment">/// Limits concurrent CPU-heavy jobs (row checks, sample verification, extensions). In a
+<a href=#84 id=84 data-nosnippet>84</a>    /// test network all nodes share one machine, so the harness shares one semaphore.
+<a href=#85 id=85 data-nosnippet>85</a>    </span><span class="kw">pub </span>cpu: Arc&lt;Semaphore&gt;,
+<a href=#86 id=86 data-nosnippet>86</a>    <span class="doccomment">/// If set, sample verification takes its permits here instead of from `cpu`, so that a
+<a href=#87 id=87 data-nosnippet>87</a>    /// node's custody intake (row checks during a handover) does not delay its samples' checks.
+<a href=#88 id=88 data-nosnippet>88</a>    /// In a test network it stands for the cores a node would use for sampling.
+<a href=#89 id=89 data-nosnippet>89</a>    </span><span class="kw">pub </span>verify_cpu: <span class="prelude-ty">Option</span>&lt;Arc&lt;Semaphore&gt;&gt;,
+<a href=#90 id=90 data-nosnippet>90</a>    <span class="doccomment">/// Re-sampling a segment found unavailable ([`DasNode::start_driver`]): the wait after the
+<a href=#91 id=91 data-nosnippet>91</a>    /// first failed verdict; it doubles with each further failed round, up to
+<a href=#92 id=92 data-nosnippet>92</a>    /// `resample_backoff_max`, with ±20% jitter. Each round draws fresh samples.
+<a href=#93 id=93 data-nosnippet>93</a>    </span><span class="kw">pub </span>resample_backoff: Duration,
+<a href=#94 id=94 data-nosnippet>94</a>    <span class="doccomment">/// Longest wait between sampling rounds of a segment found unavailable
+<a href=#95 id=95 data-nosnippet>95</a>    </span><span class="kw">pub </span>resample_backoff_max: Duration,
+<a href=#96 id=96 data-nosnippet>96</a>    <span class="doccomment">/// How often the driver looks at the chain feed
+<a href=#97 id=97 data-nosnippet>97</a>    </span><span class="kw">pub </span>driver_tick: Duration,
+<a href=#98 id=98 data-nosnippet>98</a>    <span class="doccomment">/// The automatic reconstruction trigger of a reconstructor
+<a href=#99 id=99 data-nosnippet>99</a>    </span><span class="kw">pub </span>reconstruct: ReconstructPolicy,
+<a href=#100 id=100 data-nosnippet>100</a>    <span class="doccomment">/// A node's budget for re-sampling segments it found unavailable (PoC-4 step 5)
+<a href=#101 id=101 data-nosnippet>101</a>    </span><span class="kw">pub </span>resample_budget: ResampleBudget,
+<a href=#102 id=102 data-nosnippet>102</a>    <span class="doccomment">/// How reconstructors announce themselves and samplers find them (PoC-4 step 5)
+<a href=#103 id=103 data-nosnippet>103</a>    </span><span class="kw">pub </span>discovery: DiscoveryPolicy,
+<a href=#104 id=104 data-nosnippet>104</a>    <span class="doccomment">/// Whether a peer that a request could not dial (`DialFailure`, as after it left) is
+<a href=#105 id=105 data-nosnippet>105</a>    /// removed from every cached custodian set at once; the sets it was in are looked up again
+<a href=#106 id=106 data-nosnippet>106</a>    /// when next used (PoC-4 step 5)
+<a href=#107 id=107 data-nosnippet>107</a>    </span><span class="kw">pub </span>evict_on_dial_failure: bool,
+<a href=#108 id=108 data-nosnippet>108</a>}
+<a href=#109 id=109 data-nosnippet>109</a>
+<a href=#110 id=110 data-nosnippet>110</a><span class="doccomment">/// When and how a reconstructor reconstructs a segment on its own ([`DasNode::start_driver`],
+<a href=#111 id=111 data-nosnippet>111</a>/// [`crate::availability`]).
+<a href=#112 id=112 data-nosnippet>112</a></span><span class="attr">#[derive(Debug, Clone)]
+<a href=#113 id=113 data-nosnippet>113</a></span><span class="kw">pub struct </span>ReconstructPolicy {
+<a href=#114 id=114 data-nosnippet>114</a>    <span class="doccomment">/// How long one attempt collects rows from custodians (and other reconstructors)
+<a href=#115 id=115 data-nosnippet>115</a>    </span><span class="kw">pub </span>collect_window: Duration,
+<a href=#116 id=116 data-nosnippet>116</a>    <span class="doccomment">/// Wait before the next attempt after one that held fewer than 128 rows; doubles per attempt
+<a href=#117 id=117 data-nosnippet>117</a>    </span><span class="kw">pub </span>backoff: Duration,
+<a href=#118 id=118 data-nosnippet>118</a>    <span class="doccomment">/// Attempts per segment before giving up (each one only pulls rows still missing)
+<a href=#119 id=119 data-nosnippet>119</a>    </span><span class="kw">pub </span>max_attempts: u32,
+<a href=#120 id=120 data-nosnippet>120</a>    <span class="doccomment">/// Reconstructions a node runs at once (FK20 costs about 8.7 s per row per core)
+<a href=#121 id=121 data-nosnippet>121</a>    </span><span class="kw">pub </span>max_concurrent: usize,
+<a href=#122 id=122 data-nosnippet>122</a>    <span class="doccomment">/// Threads for decoding and FK20 (CPU permits taken from [`DasConfig::cpu`]; must not
+<a href=#123 id=123 data-nosnippet>123</a>    /// exceed its permits)
+<a href=#124 id=124 data-nosnippet>124</a>    </span><span class="kw">pub </span>threads: usize,
+<a href=#125 id=125 data-nosnippet>125</a>    <span class="doccomment">/// Distinct peers whose sample requests for rows this reconstructor lacks make it start
+<a href=#126 id=126 data-nosnippet>126</a>    /// even if its own sampling succeeded (an adversary can serve reconstructors selectively)
+<a href=#127 id=127 data-nosnippet>127</a>    </span><span class="kw">pub </span>evidence_peers: usize,
+<a href=#128 id=128 data-nosnippet>128</a>    <span class="doccomment">/// Split FK20 among reconstructors: each computes proof sets only for its share of the missing
+<a href=#129 id=129 data-nosnippet>129</a>    /// rows (rendezvous hashing over the known reconstructors), and covers the rest later if they
+<a href=#130 id=130 data-nosnippet>130</a>    /// are still missing
+<a href=#131 id=131 data-nosnippet>131</a>    </span><span class="kw">pub </span>split: bool,
+<a href=#132 id=132 data-nosnippet>132</a>    <span class="doccomment">/// Least wait before covering rows left to other reconstructors
+<a href=#133 id=133 data-nosnippet>133</a>    </span><span class="kw">pub </span>cover_after: Duration,
+<a href=#134 id=134 data-nosnippet>134</a>    <span class="doccomment">/// FK20 time per row and thread that a reconstructor assumes for the others' share when it
+<a href=#135 id=135 data-nosnippet>135</a>    /// decides how long to wait before covering it (measured: 8.7 s)
+<a href=#136 id=136 data-nosnippet>136</a>    </span><span class="kw">pub </span>fk20_row_estimate: Duration,
+<a href=#137 id=137 data-nosnippet>137</a>    <span class="doccomment">/// Collection passes of one attempt: a pass that still got rows is followed by another
+<a href=#138 id=138 data-nosnippet>138</a>    </span><span class="kw">pub </span>collect_passes: u32,
+<a href=#139 id=139 data-nosnippet>139</a>    <span class="doccomment">/// What a reconstructor does before a block marks the segment `Live`
+<a href=#140 id=140 data-nosnippet>140</a>    /// ([`EarlyStart::No`] by default, as AIP-7 is written)
+<a href=#141 id=141 data-nosnippet>141</a>    </span><span class="kw">pub </span>early: EarlyStart,
+<a href=#142 id=142 data-nosnippet>142</a>    <span class="doccomment">/// Trigger (b) confirmation (PoC-4 step 5): before reconstructing on other peers' requests
+<a href=#143 id=143 data-nosnippet>143</a>    /// alone, pull up to this many of the rows they asked for (rows this node lacks) from their
+<a href=#144 id=144 data-nosnippet>144</a>    /// custodians; reconstruct only if one of them cannot be obtained. Rows obtained are kept
+<a href=#145 id=145 data-nosnippet>145</a>    /// and served. 0: no confirmation (step 4's rule)
+<a href=#146 id=146 data-nosnippet>146</a>    </span><span class="kw">pub </span>confirm_rows: usize,
+<a href=#147 id=147 data-nosnippet>147</a>    <span class="doccomment">/// How long a confirmation pulls before a row counts as unobtainable
+<a href=#148 id=148 data-nosnippet>148</a>    </span><span class="kw">pub </span>confirm_window: Duration,
+<a href=#149 id=149 data-nosnippet>149</a>    <span class="doccomment">/// Least time between confirmations of one segment (each needs fresh requests from
+<a href=#150 id=150 data-nosnippet>150</a>    /// `evidence_peers` peers)
+<a href=#151 id=151 data-nosnippet>151</a>    </span><span class="kw">pub </span>confirm_interval: Duration,
+<a href=#152 id=152 data-nosnippet>152</a>    <span class="doccomment">/// Reconstruction notices (PoC-4 step 6): a reconstructor tells the other reconstructors it
+<a href=#153 id=153 data-nosnippet>153</a>    /// knows when it starts on a segment, and splits the missing rows only among those that told
+<a href=#154 id=154 data-nosnippet>154</a>    /// it; when it has recovered rows, it tells the samplers that asked it for rows it lacked,
+<a href=#155 id=155 data-nosnippet>155</a>    /// which then sample again at once (before their back-off and ahead of the re-sampling
+<a href=#156 id=156 data-nosnippet>156</a>    /// budget's queue)
+<a href=#157 id=157 data-nosnippet>157</a>    </span><span class="kw">pub </span>notices: bool,
+<a href=#158 id=158 data-nosnippet>158</a>}
+<a href=#159 id=159 data-nosnippet>159</a>
+<a href=#160 id=160 data-nosnippet>160</a><span class="doccomment">/// What a reconstructor does about a segment its own sampling found unavailable before any block
+<a href=#161 id=161 data-nosnippet>161</a>/// marks it `Live`. `mark_live` comes at least `D_s` (100 blocks, about 600 s) after the segment
+<a href=#162 id=162 data-nosnippet>162</a>/// became `Pending`; a verdict comes after at most `T_s` (30 s).
+<a href=#163 id=163 data-nosnippet>163</a></span><span class="attr">#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+<a href=#164 id=164 data-nosnippet>164</a></span><span class="kw">pub enum </span>EarlyStart {
+<a href=#165 id=165 data-nosnippet>165</a>    <span class="doccomment">/// Nothing: wait for `mark_live` (the trigger as AIP-7 states it)
+<a href=#166 id=166 data-nosnippet>166</a>    </span>No,
+<a href=#167 id=167 data-nosnippet>167</a>    <span class="doccomment">/// Collect rows only (no decoding or FK20), so that the attempt at `mark_live` only decodes
+<a href=#168 id=168 data-nosnippet>168</a>    </span>Collect,
+<a href=#169 id=169 data-nosnippet>169</a>    <span class="doccomment">/// Reconstruct at once on the trigger's conditions, without waiting for `mark_live`
+<a href=#170 id=170 data-nosnippet>170</a>    </span>Reconstruct,
+<a href=#171 id=171 data-nosnippet>171</a>}
+<a href=#172 id=172 data-nosnippet>172</a>
+<a href=#173 id=173 data-nosnippet>173</a><span class="kw">impl </span>Default <span class="kw">for </span>ReconstructPolicy {
+<a href=#174 id=174 data-nosnippet>174</a>    <span class="kw">fn </span>default() -&gt; <span class="self">Self </span>{
+<a href=#175 id=175 data-nosnippet>175</a>        <span class="self">Self </span>{
+<a href=#176 id=176 data-nosnippet>176</a>            collect_window: Duration::from_secs(<span class="number">30</span>),
+<a href=#177 id=177 data-nosnippet>177</a>            backoff: Duration::from_secs(<span class="number">60</span>),
+<a href=#178 id=178 data-nosnippet>178</a>            max_attempts: <span class="number">3</span>,
+<a href=#179 id=179 data-nosnippet>179</a>            max_concurrent: <span class="number">1</span>,
+<a href=#180 id=180 data-nosnippet>180</a>            threads: std::thread::available_parallelism().map_or(<span class="number">1</span>, |n| n.get()),
+<a href=#181 id=181 data-nosnippet>181</a>            evidence_peers: <span class="number">2</span>,
+<a href=#182 id=182 data-nosnippet>182</a>            split: <span class="bool-val">true</span>,
+<a href=#183 id=183 data-nosnippet>183</a>            cover_after: Duration::from_secs(<span class="number">30</span>),
+<a href=#184 id=184 data-nosnippet>184</a>            fk20_row_estimate: Duration::from_secs(<span class="number">10</span>),
+<a href=#185 id=185 data-nosnippet>185</a>            collect_passes: <span class="number">4</span>,
+<a href=#186 id=186 data-nosnippet>186</a>            early: EarlyStart::No,
+<a href=#187 id=187 data-nosnippet>187</a>            confirm_rows: <span class="number">8</span>,
+<a href=#188 id=188 data-nosnippet>188</a>            confirm_window: Duration::from_secs(<span class="number">10</span>),
+<a href=#189 id=189 data-nosnippet>189</a>            confirm_interval: Duration::from_secs(<span class="number">15</span>),
+<a href=#190 id=190 data-nosnippet>190</a>            notices: <span class="bool-val">true</span>,
+<a href=#191 id=191 data-nosnippet>191</a>        }
+<a href=#192 id=192 data-nosnippet>192</a>    }
+<a href=#193 id=193 data-nosnippet>193</a>}
+<a href=#194 id=194 data-nosnippet>194</a>
+<a href=#195 id=195 data-nosnippet>195</a><span class="kw">impl </span>Default <span class="kw">for </span>DasConfig {
+<a href=#196 id=196 data-nosnippet>196</a>    <span class="kw">fn </span>default() -&gt; <span class="self">Self </span>{
+<a href=#197 id=197 data-nosnippet>197</a>        <span class="self">Self </span>{
+<a href=#198 id=198 data-nosnippet>198</a>            custodians_per_row: subspace_das::custody::CUSTODIANS_PER_ROW <span class="kw">as </span>usize,
+<a href=#199 id=199 data-nosnippet>199</a>            samples_per_segment: <span class="number">75</span>,
+<a href=#200 id=200 data-nosnippet>200</a>            sample_window: Duration::from_secs(<span class="number">30</span>),
+<a href=#201 id=201 data-nosnippet>201</a>            attempt_timeout: Duration::from_secs(<span class="number">2</span>),
+<a href=#202 id=202 data-nosnippet>202</a>            parallel_rows: <span class="number">8</span>,
+<a href=#203 id=203 data-nosnippet>203</a>            offer_timeout: Duration::from_secs(<span class="number">20</span>),
+<a href=#204 id=204 data-nosnippet>204</a>            fetch_timeout: Duration::from_secs(<span class="number">60</span>),
+<a href=#205 id=205 data-nosnippet>205</a>            check_record_commitment: <span class="bool-val">false</span>,
+<a href=#206 id=206 data-nosnippet>206</a>            extended_cache_rows: <span class="number">32</span>,
+<a href=#207 id=207 data-nosnippet>207</a>            lookup: LookupMode::Dht,
+<a href=#208 id=208 data-nosnippet>208</a>            handover_overlap: Duration::from_secs(<span class="number">60</span>),
+<a href=#209 id=209 data-nosnippet>209</a>            sample_previous_custodians: <span class="bool-val">true</span>,
+<a href=#210 id=210 data-nosnippet>210</a>            pull_parallel: <span class="number">4</span>,
+<a href=#211 id=211 data-nosnippet>211</a>            background_lookups: <span class="number">4</span>,
+<a href=#212 id=212 data-nosnippet>212</a>            dial_lookup_addresses: <span class="bool-val">true</span>,
+<a href=#213 id=213 data-nosnippet>213</a>            cpu: Arc::new(Semaphore::new(
+<a href=#214 id=214 data-nosnippet>214</a>                std::thread::available_parallelism().map_or(<span class="number">1</span>, |n| n.get()),
+<a href=#215 id=215 data-nosnippet>215</a>            )),
+<a href=#216 id=216 data-nosnippet>216</a>            verify_cpu: <span class="prelude-val">None</span>,
+<a href=#217 id=217 data-nosnippet>217</a>            resample_backoff: Duration::from_secs(<span class="number">10</span>),
+<a href=#218 id=218 data-nosnippet>218</a>            resample_backoff_max: Duration::from_secs(<span class="number">60</span>),
+<a href=#219 id=219 data-nosnippet>219</a>            driver_tick: Duration::from_millis(<span class="number">250</span>),
+<a href=#220 id=220 data-nosnippet>220</a>            reconstruct: ReconstructPolicy::default(),
+<a href=#221 id=221 data-nosnippet>221</a>            resample_budget: ResampleBudget::default(),
+<a href=#222 id=222 data-nosnippet>222</a>            discovery: DiscoveryPolicy::default(),
+<a href=#223 id=223 data-nosnippet>223</a>            evict_on_dial_failure: <span class="bool-val">true</span>,
+<a href=#224 id=224 data-nosnippet>224</a>        }
+<a href=#225 id=225 data-nosnippet>225</a>    }
+<a href=#226 id=226 data-nosnippet>226</a>}
+<a href=#227 id=227 data-nosnippet>227</a>
+<a href=#228 id=228 data-nosnippet>228</a><span class="doccomment">/// Why a row was rejected by a custodian.
+<a href=#229 id=229 data-nosnippet>229</a></span><span class="attr">#[derive(Debug, Clone, PartialEq, Eq)]
+<a href=#230 id=230 data-nosnippet>230</a></span><span class="kw">pub enum </span>RowCheckError {
+<a href=#231 id=231 data-nosnippet>231</a>    <span class="doccomment">/// Record or proof set of the wrong length
+<a href=#232 id=232 data-nosnippet>232</a>    </span>Length,
+<a href=#233 id=233 data-nosnippet>233</a>    <span class="doccomment">/// A chunk is not a canonical scalar, or a proof not a valid point
+<a href=#234 id=234 data-nosnippet>234</a>    </span>Encoding(String),
+<a href=#235 id=235 data-nosnippet>235</a>    <span class="doccomment">/// The record's commitment is not `C_row`
+<a href=#236 id=236 data-nosnippet>236</a>    </span>Commitment,
+<a href=#237 id=237 data-nosnippet>237</a>    <span class="doccomment">/// The batched proof-set check failed
+<a href=#238 id=238 data-nosnippet>238</a>    </span>ProofSet,
+<a href=#239 id=239 data-nosnippet>239</a>}
+<a href=#240 id=240 data-nosnippet>240</a>
+<a href=#241 id=241 data-nosnippet>241</a><span class="doccomment">/// The outcome of pulling a node's missing custody rows of a segment
+<a href=#242 id=242 data-nosnippet>242</a>/// ([`DasNode::ensure_custody`]).
+<a href=#243 id=243 data-nosnippet>243</a></span><span class="attr">#[derive(Debug, Clone, Default)]
+<a href=#244 id=244 data-nosnippet>244</a></span><span class="kw">pub struct </span>PullReport {
+<a href=#245 id=245 data-nosnippet>245</a>    <span class="doccomment">/// Rows the node custodies of the segment
+<a href=#246 id=246 data-nosnippet>246</a>    </span><span class="kw">pub </span>custodied: usize,
+<a href=#247 id=247 data-nosnippet>247</a>    <span class="doccomment">/// Of those, rows it did not hold at the start
+<a href=#248 id=248 data-nosnippet>248</a>    </span><span class="kw">pub </span>missing: usize,
+<a href=#249 id=249 data-nosnippet>249</a>    <span class="doccomment">/// Rows pulled and stored
+<a href=#250 id=250 data-nosnippet>250</a>    </span><span class="kw">pub </span>pulled: usize,
+<a href=#251 id=251 data-nosnippet>251</a>    <span class="doccomment">/// Of those, rows pulled from a custodian of the previous era
+<a href=#252 id=252 data-nosnippet>252</a>    </span><span class="kw">pub </span>from_previous_era: usize,
+<a href=#253 id=253 data-nosnippet>253</a>    <span class="doccomment">/// Rows that arrived otherwise meanwhile (an offer)
+<a href=#254 id=254 data-nosnippet>254</a>    </span><span class="kw">pub </span>arrived: usize,
+<a href=#255 id=255 data-nosnippet>255</a>    <span class="doccomment">/// Rows still missing at the deadline
+<a href=#256 id=256 data-nosnippet>256</a>    </span><span class="kw">pub </span>failed: usize,
+<a href=#257 id=257 data-nosnippet>257</a>    <span class="doccomment">/// Time until the last row was held (or the deadline)
+<a href=#258 id=258 data-nosnippet>258</a>    </span><span class="kw">pub </span>elapsed: Duration,
+<a href=#259 id=259 data-nosnippet>259</a>    <span class="doccomment">/// Per pulled row, the time it was stored after the start
+<a href=#260 id=260 data-nosnippet>260</a>    </span><span class="kw">pub </span>row_times: Vec&lt;Duration&gt;,
+<a href=#261 id=261 data-nosnippet>261</a>}
+<a href=#262 id=262 data-nosnippet>262</a>
+<a href=#263 id=263 data-nosnippet>263</a><span class="doccomment">/// Which peers a node answers (adversary model: selective custodians).
+<a href=#264 id=264 data-nosnippet>264</a></span><span class="attr">#[derive(Debug, Clone, Default)]
+<a href=#265 id=265 data-nosnippet>265</a></span><span class="kw">pub struct </span>ServePolicy {
+<a href=#266 id=266 data-nosnippet>266</a>    <span class="doccomment">/// Answer sample requests only from these peers (others get no groups); `None`: everyone
+<a href=#267 id=267 data-nosnippet>267</a>    </span><span class="kw">pub </span>samples_to: <span class="prelude-ty">Option</span>&lt;Arc&lt;HashSet&lt;PeerId&gt;&gt;&gt;,
+<a href=#268 id=268 data-nosnippet>268</a>    <span class="doccomment">/// Answer row requests only from these peers; `None`: everyone
+<a href=#269 id=269 data-nosnippet>269</a>    </span><span class="kw">pub </span>rows_to: <span class="prelude-ty">Option</span>&lt;Arc&lt;HashSet&lt;PeerId&gt;&gt;&gt;,
+<a href=#270 id=270 data-nosnippet>270</a>    <span class="doccomment">/// As a registry node of reconstructors, drop announcements and answer queries with an
+<a href=#271 id=271 data-nosnippet>271</a>    /// empty list ([`crate::discovery`])
+<a href=#272 id=272 data-nosnippet>272</a>    </span><span class="kw">pub </span>hide_reconstructors: bool,
+<a href=#273 id=273 data-nosnippet>273</a>}
+<a href=#274 id=274 data-nosnippet>274</a>
+<a href=#275 id=275 data-nosnippet>275</a><span class="doccomment">/// One node's data availability sampling: custody store and manager, server, sampler.
+<a href=#276 id=276 data-nosnippet>276</a></span><span class="kw">pub struct </span>DasNode {
+<a href=#277 id=277 data-nosnippet>277</a>    <span class="doccomment">/// Shared reference string and domains
+<a href=#278 id=278 data-nosnippet>278</a>    </span><span class="kw">pub </span>setup: Arc&lt;DasSetup&gt;,
+<a href=#279 id=279 data-nosnippet>279</a>    <span class="doccomment">/// Parameters
+<a href=#280 id=280 data-nosnippet>280</a>    </span><span class="kw">pub </span>config: DasConfig,
+<a href=#281 id=281 data-nosnippet>281</a>    <span class="doccomment">/// The chain feed
+<a href=#282 id=282 data-nosnippet>282</a>    </span><span class="kw">pub </span>feed: Arc&lt;PendingFeed&gt;,
+<a href=#283 id=283 data-nosnippet>283</a>    <span class="doccomment">/// Custody store
+<a href=#284 id=284 data-nosnippet>284</a>    </span><span class="kw">pub </span>store: CustodyStore,
+<a href=#285 id=285 data-nosnippet>285</a>    <span class="doccomment">/// Checked manifests
+<a href=#286 id=286 data-nosnippet>286</a>    </span><span class="kw">pub </span>manifests: ManifestCache,
+<a href=#287 id=287 data-nosnippet>287</a>    <span class="doccomment">/// Custody manager
+<a href=#288 id=288 data-nosnippet>288</a>    </span><span class="kw">pub </span>custody: CustodyManager,
+<a href=#289 id=289 data-nosnippet>289</a>    <span class="doccomment">/// Counters
+<a href=#290 id=290 data-nosnippet>290</a>    </span><span class="kw">pub </span>metrics: Arc&lt;NodeMetrics&gt;,
+<a href=#291 id=291 data-nosnippet>291</a>    node: OnceLock&lt;Node&gt;,
+<a href=#292 id=292 data-nosnippet>292</a>    silent: AtomicBool,
+<a href=#293 id=293 data-nosnippet>293</a>    in_flight: Mutex&lt;HashSet&lt;RowKey&gt;&gt;,
+<a href=#294 id=294 data-nosnippet>294</a>    reconstructors: RwLock&lt;Vec&lt;PeerId&gt;&gt;,
+<a href=#295 id=295 data-nosnippet>295</a>    reconstructor: AtomicBool,
+<a href=#296 id=296 data-nosnippet>296</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) policy: RwLock&lt;ServePolicy&gt;,
+<a href=#297 id=297 data-nosnippet>297</a>    sample_previous: AtomicBool,
+<a href=#298 id=298 data-nosnippet>298</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) request_log: Mutex&lt;<span class="prelude-ty">Option</span>&lt;Vec&lt;<span class="kw">crate</span>::sampler::RequestRecord&gt;&gt;&gt;,
+<a href=#299 id=299 data-nosnippet>299</a>    <span class="doccomment">/// Per pending segment: sampling rounds, verdicts, reconstruction ([`crate::availability`])
+<a href=#300 id=300 data-nosnippet>300</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) status: Mutex&lt;HashMap&lt;DataIndex, SegmentStatus&gt;&gt;,
+<a href=#301 id=301 data-nosnippet>301</a>    <span class="doccomment">/// At a reconstructor: peers that asked it for samples of rows it does not hold, by segment
+<a href=#302 id=302 data-nosnippet>302</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) evidence: Mutex&lt;HashMap&lt;DataIndex, Evidence&gt;&gt;,
+<a href=#303 id=303 data-nosnippet>303</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) reconstructions: Arc&lt;Semaphore&gt;,
+<a href=#304 id=304 data-nosnippet>304</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) early: Mutex&lt;EarlyStart&gt;,
+<a href=#305 id=305 data-nosnippet>305</a>    <span class="doccomment">/// Reconstructor registry, found reconstructors, announcements ([`crate::discovery`])
+<a href=#306 id=306 data-nosnippet>306</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) discovery: Mutex&lt;DiscoveryState&gt;,
+<a href=#307 id=307 data-nosnippet>307</a>    <span class="doccomment">/// Re-sampling budget: request tokens and when they were last refilled
+<a href=#308 id=308 data-nosnippet>308</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) budget: Mutex&lt;(f64, Instant)&gt;,
+<a href=#309 id=309 data-nosnippet>309</a>    <span class="doccomment">/// Custodian sets being looked up again after an eviction
+<a href=#310 id=310 data-nosnippet>310</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) relooking: Mutex&lt;HashSet&lt;<span class="kw">crate</span>::custody::CustodyKey&gt;&gt;,
+<a href=#311 id=311 data-nosnippet>311</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) confirm_rows: std::sync::atomic::AtomicUsize,
+<a href=#312 id=312 data-nosnippet>312</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) resample_budget: RwLock&lt;ResampleBudget&gt;,
+<a href=#313 id=313 data-nosnippet>313</a>    <span class="doccomment">/// Farmer key that signs this node's reconstructor announcements ([`crate::discovery`])
+<a href=#314 id=314 data-nosnippet>314</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) farmer_key: RwLock&lt;<span class="prelude-ty">Option</span>&lt;Keypair&gt;&gt;,
+<a href=#315 id=315 data-nosnippet>315</a>    <span class="doccomment">/// Farmer keys eligible to announce reconstructors (encoded public keys); `None`: anyone
+<a href=#316 id=316 data-nosnippet>316</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) eligible: RwLock&lt;<span class="prelude-ty">Option</span>&lt;Arc&lt;HashSet&lt;Vec&lt;u8&gt;&gt;&gt;&gt;&gt;,
+<a href=#317 id=317 data-nosnippet>317</a>    <span class="doccomment">/// At a reconstructor: the other reconstructors that said they started on a segment
+<a href=#318 id=318 data-nosnippet>318</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) started_by: Mutex&lt;HashMap&lt;DataIndex, HashSet&lt;PeerId&gt;&gt;&gt;,
+<a href=#319 id=319 data-nosnippet>319</a>    <span class="doccomment">/// At a reconstructor: peers that asked it for samples of rows it lacked, by segment (to
+<a href=#320 id=320 data-nosnippet>320</a>    /// tell them when it has recovered rows)
+<a href=#321 id=321 data-nosnippet>321</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) askers: Mutex&lt;HashMap&lt;DataIndex, HashSet&lt;PeerId&gt;&gt;&gt;,
+<a href=#322 id=322 data-nosnippet>322</a>    <span class="doccomment">/// Per reconstructor: sample requests to it that returned verified groups, and that did not
+<a href=#323 id=323 data-nosnippet>323</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) fallback_score: Mutex&lt;HashMap&lt;PeerId, (u32, u32)&gt;&gt;,
+<a href=#324 id=324 data-nosnippet>324</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) notices: AtomicBool,
+<a href=#325 id=325 data-nosnippet>325</a>    <span class="doccomment">/// Whether this reconstructor reconstructs on the trigger (off: an announced reconstructor
+<a href=#326 id=326 data-nosnippet>326</a>    /// that never starts, for tests)
+<a href=#327 id=327 data-nosnippet>327</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) trigger_enabled: AtomicBool,
+<a href=#328 id=328 data-nosnippet>328</a>}
+<a href=#329 id=329 data-nosnippet>329</a>
+<a href=#330 id=330 data-nosnippet>330</a><span class="kw">impl </span>DasNode {
+<a href=#331 id=331 data-nosnippet>331</a>    <span class="doccomment">/// A node's DAS state; attach the network node with [`DasNode::set_node`] after
+<a href=#332 id=332 data-nosnippet>332</a>    /// constructing it with [`DasNode::request_handlers`].
+<a href=#333 id=333 data-nosnippet>333</a>    </span><span class="kw">pub fn </span>new(setup: Arc&lt;DasSetup&gt;, config: DasConfig, feed: Arc&lt;PendingFeed&gt;) -&gt; Arc&lt;<span class="self">Self</span>&gt; {
+<a href=#334 id=334 data-nosnippet>334</a>        <span class="kw">let </span>metrics = Arc::new(NodeMetrics::default());
+<a href=#335 id=335 data-nosnippet>335</a>        <span class="kw">let </span>custody = CustodyManager::new(
+<a href=#336 id=336 data-nosnippet>336</a>            config.custodians_per_row,
+<a href=#337 id=337 data-nosnippet>337</a>            config.lookup.clone(),
+<a href=#338 id=338 data-nosnippet>338</a>            Arc::clone(<span class="kw-2">&amp;</span>metrics),
+<a href=#339 id=339 data-nosnippet>339</a>            config.background_lookups,
+<a href=#340 id=340 data-nosnippet>340</a>        );
+<a href=#341 id=341 data-nosnippet>341</a>        custody.set_overlap(config.handover_overlap);
+<a href=#342 id=342 data-nosnippet>342</a>        Arc::new(<span class="self">Self </span>{
+<a href=#343 id=343 data-nosnippet>343</a>            store: CustodyStore::new(config.extended_cache_rows),
+<a href=#344 id=344 data-nosnippet>344</a>            manifests: ManifestCache::new(Arc::clone(<span class="kw-2">&amp;</span>setup)),
+<a href=#345 id=345 data-nosnippet>345</a>            custody,
+<a href=#346 id=346 data-nosnippet>346</a>            node: OnceLock::new(),
+<a href=#347 id=347 data-nosnippet>347</a>            silent: AtomicBool::new(<span class="bool-val">false</span>),
+<a href=#348 id=348 data-nosnippet>348</a>            in_flight: Mutex::default(),
+<a href=#349 id=349 data-nosnippet>349</a>            reconstructors: RwLock::default(),
+<a href=#350 id=350 data-nosnippet>350</a>            reconstructor: AtomicBool::new(<span class="bool-val">false</span>),
+<a href=#351 id=351 data-nosnippet>351</a>            policy: RwLock::default(),
+<a href=#352 id=352 data-nosnippet>352</a>            sample_previous: AtomicBool::new(config.sample_previous_custodians),
+<a href=#353 id=353 data-nosnippet>353</a>            request_log: Mutex::default(),
+<a href=#354 id=354 data-nosnippet>354</a>            status: Mutex::default(),
+<a href=#355 id=355 data-nosnippet>355</a>            evidence: Mutex::default(),
+<a href=#356 id=356 data-nosnippet>356</a>            reconstructions: Arc::new(Semaphore::new(config.reconstruct.max_concurrent.max(<span class="number">1</span>))),
+<a href=#357 id=357 data-nosnippet>357</a>            early: Mutex::new(config.reconstruct.early),
+<a href=#358 id=358 data-nosnippet>358</a>            discovery: Mutex::default(),
+<a href=#359 id=359 data-nosnippet>359</a>            budget: Mutex::new((
+<a href=#360 id=360 data-nosnippet>360</a>                config.resample_budget.requests_per_minute <span class="kw">as </span>f64,
+<a href=#361 id=361 data-nosnippet>361</a>                Instant::now(),
+<a href=#362 id=362 data-nosnippet>362</a>            )),
+<a href=#363 id=363 data-nosnippet>363</a>            relooking: Mutex::default(),
+<a href=#364 id=364 data-nosnippet>364</a>            confirm_rows: std::sync::atomic::AtomicUsize::new(config.reconstruct.confirm_rows),
+<a href=#365 id=365 data-nosnippet>365</a>            resample_budget: RwLock::new(config.resample_budget.clone()),
+<a href=#366 id=366 data-nosnippet>366</a>            farmer_key: RwLock::default(),
+<a href=#367 id=367 data-nosnippet>367</a>            eligible: RwLock::default(),
+<a href=#368 id=368 data-nosnippet>368</a>            started_by: Mutex::default(),
+<a href=#369 id=369 data-nosnippet>369</a>            askers: Mutex::default(),
+<a href=#370 id=370 data-nosnippet>370</a>            fallback_score: Mutex::default(),
+<a href=#371 id=371 data-nosnippet>371</a>            notices: AtomicBool::new(config.reconstruct.notices),
+<a href=#372 id=372 data-nosnippet>372</a>            trigger_enabled: AtomicBool::new(<span class="bool-val">true</span>),
+<a href=#373 id=373 data-nosnippet>373</a>            setup,
+<a href=#374 id=374 data-nosnippet>374</a>            config,
+<a href=#375 id=375 data-nosnippet>375</a>            feed,
+<a href=#376 id=376 data-nosnippet>376</a>            metrics,
+<a href=#377 id=377 data-nosnippet>377</a>        })
+<a href=#378 id=378 data-nosnippet>378</a>    }
+<a href=#379 id=379 data-nosnippet>379</a>
+<a href=#380 id=380 data-nosnippet>380</a>    <span class="doccomment">/// The handlers of `/subspace/das-sample/0.1.0`, `/subspace/das-row/0.1.0`,
+<a href=#381 id=381 data-nosnippet>381</a>    /// `/subspace/das-row-offer/0.1.0` and `/subspace/das-reconstructors/0.1.0`, to put in `subspace_networking::Config`'s
+<a href=#382 id=382 data-nosnippet>382</a>    /// `request_response_protocols`, as other protocols are registered.
+<a href=#383 id=383 data-nosnippet>383</a>    </span><span class="kw">pub fn </span>request_handlers(<span class="self">self</span>: <span class="kw-2">&amp;</span>Arc&lt;<span class="self">Self</span>&gt;) -&gt; Vec&lt;Box&lt;<span class="kw">dyn </span>RequestHandler&gt;&gt; {
+<a href=#384 id=384 data-nosnippet>384</a>        <span class="kw">let </span>sample = Arc::downgrade(<span class="self">self</span>);
+<a href=#385 id=385 data-nosnippet>385</a>        <span class="kw">let </span>row = Arc::downgrade(<span class="self">self</span>);
+<a href=#386 id=386 data-nosnippet>386</a>        <span class="kw">let </span>offer = Arc::downgrade(<span class="self">self</span>);
+<a href=#387 id=387 data-nosnippet>387</a>        <span class="kw">let </span>registry = Arc::downgrade(<span class="self">self</span>);
+<a href=#388 id=388 data-nosnippet>388</a>        <span class="kw">let </span>notice = Arc::downgrade(<span class="self">self</span>);
+<a href=#389 id=389 data-nosnippet>389</a>        <span class="macro">vec!</span>[
+<a href=#390 id=390 data-nosnippet>390</a>            DasSampleRequestHandler::create(<span class="kw">move </span>|peer, request: DasSampleRequest| {
+<a href=#391 id=391 data-nosnippet>391</a>                <span class="kw">let </span>das = sample.upgrade();
+<a href=#392 id=392 data-nosnippet>392</a>                <span class="kw">async move </span>{ das<span class="question-mark">?</span>.handle_sample(peer, request).<span class="kw">await </span>}
+<a href=#393 id=393 data-nosnippet>393</a>            }),
+<a href=#394 id=394 data-nosnippet>394</a>            DasRowRequestHandler::create(<span class="kw">move </span>|peer, request: DasRowRequest| {
+<a href=#395 id=395 data-nosnippet>395</a>                <span class="kw">let </span>das = row.upgrade();
+<a href=#396 id=396 data-nosnippet>396</a>                <span class="kw">async move </span>{ das<span class="question-mark">?</span>.handle_row(peer, request).<span class="kw">await </span>}
+<a href=#397 id=397 data-nosnippet>397</a>            }),
+<a href=#398 id=398 data-nosnippet>398</a>            DasRowOfferRequestHandler::create(<span class="kw">move </span>|peer, request: DasRowOfferRequest| {
+<a href=#399 id=399 data-nosnippet>399</a>                <span class="kw">let </span>das = offer.upgrade();
+<a href=#400 id=400 data-nosnippet>400</a>                <span class="kw">async move </span>{ das<span class="question-mark">?</span>.handle_offer(peer, request).<span class="kw">await </span>}
+<a href=#401 id=401 data-nosnippet>401</a>            }),
+<a href=#402 id=402 data-nosnippet>402</a>            DasReconstructorsRequestHandler::create(
+<a href=#403 id=403 data-nosnippet>403</a>                <span class="kw">move </span>|peer, request: DasReconstructorsRequest| {
+<a href=#404 id=404 data-nosnippet>404</a>                    <span class="kw">let </span>response = registry
+<a href=#405 id=405 data-nosnippet>405</a>                        .upgrade()
+<a href=#406 id=406 data-nosnippet>406</a>                        .and_then(|das| das.handle_reconstructors(peer, request));
+<a href=#407 id=407 data-nosnippet>407</a>                    <span class="kw">async move </span>{ response }
+<a href=#408 id=408 data-nosnippet>408</a>                },
+<a href=#409 id=409 data-nosnippet>409</a>            ),
+<a href=#410 id=410 data-nosnippet>410</a>            DasReconstructionNoticeHandler::create(
+<a href=#411 id=411 data-nosnippet>411</a>                <span class="kw">move </span>|peer, request: DasReconstructionNotice| {
+<a href=#412 id=412 data-nosnippet>412</a>                    <span class="kw">if let </span><span class="prelude-val">Some</span>(das) = notice.upgrade() {
+<a href=#413 id=413 data-nosnippet>413</a>                        das.handle_notice(peer, request);
+<a href=#414 id=414 data-nosnippet>414</a>                    }
+<a href=#415 id=415 data-nosnippet>415</a>                    <span class="kw">async move </span>{ <span class="prelude-val">Some</span>(DasReconstructionAck) }
+<a href=#416 id=416 data-nosnippet>416</a>                },
+<a href=#417 id=417 data-nosnippet>417</a>            ),
+<a href=#418 id=418 data-nosnippet>418</a>        ]
+<a href=#419 id=419 data-nosnippet>419</a>    }
+<a href=#420 id=420 data-nosnippet>420</a>
+<a href=#421 id=421 data-nosnippet>421</a>    <span class="doccomment">/// Attach the network node.
+<a href=#422 id=422 data-nosnippet>422</a>    </span><span class="kw">pub fn </span>set_node(<span class="kw-2">&amp;</span><span class="self">self</span>, node: Node) {
+<a href=#423 id=423 data-nosnippet>423</a>        <span class="self">self</span>.custody.set_node(node.clone());
+<a href=#424 id=424 data-nosnippet>424</a>        <span class="kw">let _ </span>= <span class="self">self</span>.node.set(node);
+<a href=#425 id=425 data-nosnippet>425</a>    }
+<a href=#426 id=426 data-nosnippet>426</a>
+<a href=#427 id=427 data-nosnippet>427</a>    <span class="doccomment">/// The network node.
+<a href=#428 id=428 data-nosnippet>428</a>    </span><span class="kw">pub fn </span>node(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>Node {
+<a href=#429 id=429 data-nosnippet>429</a>        <span class="self">self</span>.node.get().expect(<span class="string">"node is set after construction"</span>)
+<a href=#430 id=430 data-nosnippet>430</a>    }
+<a href=#431 id=431 data-nosnippet>431</a>
+<a href=#432 id=432 data-nosnippet>432</a>    <span class="doccomment">/// The node's peer ID.
+<a href=#433 id=433 data-nosnippet>433</a>    </span><span class="kw">pub fn </span>id(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; PeerId {
+<a href=#434 id=434 data-nosnippet>434</a>        <span class="self">self</span>.node().id()
+<a href=#435 id=435 data-nosnippet>435</a>    }
+<a href=#436 id=436 data-nosnippet>436</a>
+<a href=#437 id=437 data-nosnippet>437</a>    <span class="doccomment">/// Adversary model: a silent node answers no sample request (they wait until it is no
+<a href=#438 id=438 data-nosnippet>438</a>    /// longer silent, and then get no response).
+<a href=#439 id=439 data-nosnippet>439</a>    </span><span class="kw">pub fn </span>set_silent(<span class="kw-2">&amp;</span><span class="self">self</span>, silent: bool) {
+<a href=#440 id=440 data-nosnippet>440</a>        <span class="self">self</span>.silent.store(silent, Ordering::Relaxed);
+<a href=#441 id=441 data-nosnippet>441</a>    }
+<a href=#442 id=442 data-nosnippet>442</a>
+<a href=#443 id=443 data-nosnippet>443</a>    <span class="doccomment">/// Whether the node is silent.
+<a href=#444 id=444 data-nosnippet>444</a>    </span><span class="kw">pub fn </span>is_silent(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
+<a href=#445 id=445 data-nosnippet>445</a>        <span class="self">self</span>.silent.load(Ordering::Relaxed)
+<a href=#446 id=446 data-nosnippet>446</a>    }
+<a href=#447 id=447 data-nosnippet>447</a>
+<a href=#448 id=448 data-nosnippet>448</a>    <span class="doccomment">/// Adversary model: answer only some peers ([`ServePolicy`]).
+<a href=#449 id=449 data-nosnippet>449</a>    </span><span class="kw">pub fn </span>set_policy(<span class="kw-2">&amp;</span><span class="self">self</span>, policy: ServePolicy) {
+<a href=#450 id=450 data-nosnippet>450</a>        <span class="kw-2">*</span><span class="self">self</span>.policy.write() = policy;
+<a href=#451 id=451 data-nosnippet>451</a>    }
+<a href=#452 id=452 data-nosnippet>452</a>
+<a href=#453 id=453 data-nosnippet>453</a>    <span class="doccomment">/// Make this node a reconstructor (AIP-7 Section 5): it custodies whole strata, so it
+<a href=#454 id=454 data-nosnippet>454</a>    /// accepts every row offered of a pending segment, and keeps rows across eras.
+<a href=#455 id=455 data-nosnippet>455</a>    </span><span class="kw">pub fn </span>set_reconstructor(<span class="kw-2">&amp;</span><span class="self">self</span>, on: bool) {
+<a href=#456 id=456 data-nosnippet>456</a>        <span class="self">self</span>.reconstructor.store(on, Ordering::Relaxed);
+<a href=#457 id=457 data-nosnippet>457</a>    }
+<a href=#458 id=458 data-nosnippet>458</a>
+<a href=#459 id=459 data-nosnippet>459</a>    <span class="doccomment">/// Set [`ReconstructPolicy::early`] (initially from the configuration).
+<a href=#460 id=460 data-nosnippet>460</a>    </span><span class="kw">pub fn </span>set_early_start(<span class="kw-2">&amp;</span><span class="self">self</span>, early: EarlyStart) {
+<a href=#461 id=461 data-nosnippet>461</a>        <span class="kw-2">*</span><span class="self">self</span>.early.lock() = early;
+<a href=#462 id=462 data-nosnippet>462</a>    }
+<a href=#463 id=463 data-nosnippet>463</a>
+<a href=#464 id=464 data-nosnippet>464</a>    <span class="doccomment">/// Set [`ReconstructPolicy::confirm_rows`] (initially from the configuration).
+<a href=#465 id=465 data-nosnippet>465</a>    </span><span class="kw">pub fn </span>set_confirm_rows(<span class="kw-2">&amp;</span><span class="self">self</span>, rows: usize) {
+<a href=#466 id=466 data-nosnippet>466</a>        <span class="self">self</span>.confirm_rows.store(rows, Ordering::Relaxed);
+<a href=#467 id=467 data-nosnippet>467</a>    }
+<a href=#468 id=468 data-nosnippet>468</a>
+<a href=#469 id=469 data-nosnippet>469</a>    <span class="doccomment">/// Set the re-sampling budget (initially [`DasConfig::resample_budget`]).
+<a href=#470 id=470 data-nosnippet>470</a>    </span><span class="kw">pub fn </span>set_resample_budget(<span class="kw-2">&amp;</span><span class="self">self</span>, budget: ResampleBudget) {
+<a href=#471 id=471 data-nosnippet>471</a>        <span class="kw">let </span><span class="kw-2">mut </span>tokens = <span class="self">self</span>.budget.lock();
+<a href=#472 id=472 data-nosnippet>472</a>        <span class="kw-2">*</span>tokens = (budget.requests_per_minute <span class="kw">as </span>f64, Instant::now());
+<a href=#473 id=473 data-nosnippet>473</a>        <span class="kw-2">*</span><span class="self">self</span>.resample_budget.write() = budget;
+<a href=#474 id=474 data-nosnippet>474</a>    }
+<a href=#475 id=475 data-nosnippet>475</a>
+<a href=#476 id=476 data-nosnippet>476</a>    <span class="doccomment">/// Set the farmer key that signs this node's reconstructor announcements.
+<a href=#477 id=477 data-nosnippet>477</a>    </span><span class="kw">pub fn </span>set_farmer_key(<span class="kw-2">&amp;</span><span class="self">self</span>, key: <span class="prelude-ty">Option</span>&lt;Keypair&gt;) {
+<a href=#478 id=478 data-nosnippet>478</a>        <span class="kw-2">*</span><span class="self">self</span>.farmer_key.write() = key;
+<a href=#479 id=479 data-nosnippet>479</a>    }
+<a href=#480 id=480 data-nosnippet>480</a>
+<a href=#481 id=481 data-nosnippet>481</a>    <span class="doccomment">/// Set the farmer keys eligible to announce reconstructors (encoded public keys, as
+<a href=#482 id=482 data-nosnippet>482</a>    /// `PublicKey::encode_protobuf` gives them); `None` admits anyone (step 5's registry).
+<a href=#483 id=483 data-nosnippet>483</a>    </span><span class="kw">pub fn </span>set_eligible_farmers(<span class="kw-2">&amp;</span><span class="self">self</span>, keys: <span class="prelude-ty">Option</span>&lt;Arc&lt;HashSet&lt;Vec&lt;u8&gt;&gt;&gt;&gt;) {
+<a href=#484 id=484 data-nosnippet>484</a>        <span class="kw-2">*</span><span class="self">self</span>.eligible.write() = keys;
+<a href=#485 id=485 data-nosnippet>485</a>    }
+<a href=#486 id=486 data-nosnippet>486</a>
+<a href=#487 id=487 data-nosnippet>487</a>    <span class="doccomment">/// Set [`ReconstructPolicy::notices`] (initially from the configuration).
+<a href=#488 id=488 data-nosnippet>488</a>    </span><span class="kw">pub fn </span>set_notices(<span class="kw-2">&amp;</span><span class="self">self</span>, on: bool) {
+<a href=#489 id=489 data-nosnippet>489</a>        <span class="self">self</span>.notices.store(on, Ordering::Relaxed);
+<a href=#490 id=490 data-nosnippet>490</a>    }
+<a href=#491 id=491 data-nosnippet>491</a>
+<a href=#492 id=492 data-nosnippet>492</a>    <span class="doccomment">/// Whether this reconstructor reconstructs when triggered (default on). Off: it announces
+<a href=#493 id=493 data-nosnippet>493</a>    /// itself and serves what it holds but never starts (tests).
+<a href=#494 id=494 data-nosnippet>494</a>    </span><span class="kw">pub fn </span>set_trigger_enabled(<span class="kw-2">&amp;</span><span class="self">self</span>, on: bool) {
+<a href=#495 id=495 data-nosnippet>495</a>        <span class="self">self</span>.trigger_enabled.store(on, Ordering::Relaxed);
+<a href=#496 id=496 data-nosnippet>496</a>    }
+<a href=#497 id=497 data-nosnippet>497</a>
+<a href=#498 id=498 data-nosnippet>498</a>    <span class="doccomment">/// Forget notices, askers and fallback scores (between measurements).
+<a href=#499 id=499 data-nosnippet>499</a>    </span><span class="kw">pub fn </span>clear_notices(<span class="kw-2">&amp;</span><span class="self">self</span>) {
+<a href=#500 id=500 data-nosnippet>500</a>        <span class="self">self</span>.started_by.lock().clear();
+<a href=#501 id=501 data-nosnippet>501</a>        <span class="self">self</span>.askers.lock().clear();
+<a href=#502 id=502 data-nosnippet>502</a>        <span class="self">self</span>.fallback_score.lock().clear();
+<a href=#503 id=503 data-nosnippet>503</a>    }
+<a href=#504 id=504 data-nosnippet>504</a>
+<a href=#505 id=505 data-nosnippet>505</a>    <span class="doccomment">/// Whether this node is a reconstructor.
+<a href=#506 id=506 data-nosnippet>506</a>    </span><span class="kw">pub fn </span>is_reconstructor(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
+<a href=#507 id=507 data-nosnippet>507</a>        <span class="self">self</span>.reconstructor.load(Ordering::Relaxed)
+<a href=#508 id=508 data-nosnippet>508</a>    }
+<a href=#509 id=509 data-nosnippet>509</a>
+<a href=#510 id=510 data-nosnippet>510</a>    <span class="doccomment">/// Whether this node wants a row of a pending segment: it custodies it this era, or it is a
+<a href=#511 id=511 data-nosnippet>511</a>    /// reconstructor.
+<a href=#512 id=512 data-nosnippet>512</a>    </span><span class="kw">pub fn </span>wants_row(<span class="kw-2">&amp;</span><span class="self">self</span>, data_index: DataIndex, row: RowIndex) -&gt; bool {
+<a href=#513 id=513 data-nosnippet>513</a>        <span class="self">self</span>.is_reconstructor() || <span class="self">self</span>.custody.is_custodian(data_index, row)
+<a href=#514 id=514 data-nosnippet>514</a>    }
+<a href=#515 id=515 data-nosnippet>515</a>
+<a href=#516 id=516 data-nosnippet>516</a>    <span class="doccomment">/// Whether the sampler asks the previous era's custodians during the handover overlap
+<a href=#517 id=517 data-nosnippet>517</a>    /// (initially [`DasConfig::sample_previous_custodians`]).
+<a href=#518 id=518 data-nosnippet>518</a>    </span><span class="kw">pub fn </span>set_sample_previous_custodians(<span class="kw-2">&amp;</span><span class="self">self</span>, on: bool) {
+<a href=#519 id=519 data-nosnippet>519</a>        <span class="self">self</span>.sample_previous.store(on, Ordering::Relaxed);
+<a href=#520 id=520 data-nosnippet>520</a>    }
+<a href=#521 id=521 data-nosnippet>521</a>
+<a href=#522 id=522 data-nosnippet>522</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>samples_previous_custodians(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
+<a href=#523 id=523 data-nosnippet>523</a>        <span class="self">self</span>.sample_previous.load(Ordering::Relaxed)
+<a href=#524 id=524 data-nosnippet>524</a>    }
+<a href=#525 id=525 data-nosnippet>525</a>
+<a href=#526 id=526 data-nosnippet>526</a>    <span class="doccomment">/// Record every sample request this node sends ([`crate::sampler::RequestRecord`]), for
+<a href=#527 id=527 data-nosnippet>527</a>    /// diagnosing failed requests in the test network; `false` stops recording and drops the
+<a href=#528 id=528 data-nosnippet>528</a>    /// log.
+<a href=#529 id=529 data-nosnippet>529</a>    </span><span class="kw">pub fn </span>set_request_log(<span class="kw-2">&amp;</span><span class="self">self</span>, on: bool) {
+<a href=#530 id=530 data-nosnippet>530</a>        <span class="kw-2">*</span><span class="self">self</span>.request_log.lock() = on.then(Vec::new);
+<a href=#531 id=531 data-nosnippet>531</a>    }
+<a href=#532 id=532 data-nosnippet>532</a>
+<a href=#533 id=533 data-nosnippet>533</a>    <span class="doccomment">/// Take the sample requests recorded since the last call.
+<a href=#534 id=534 data-nosnippet>534</a>    </span><span class="kw">pub fn </span>take_request_log(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; Vec&lt;<span class="kw">crate</span>::sampler::RequestRecord&gt; {
+<a href=#535 id=535 data-nosnippet>535</a>        <span class="self">self</span>.request_log
+<a href=#536 id=536 data-nosnippet>536</a>            .lock()
+<a href=#537 id=537 data-nosnippet>537</a>            .as_mut()
+<a href=#538 id=538 data-nosnippet>538</a>            .map(std::mem::take)
+<a href=#539 id=539 data-nosnippet>539</a>            .unwrap_or_default()
+<a href=#540 id=540 data-nosnippet>540</a>    }
+<a href=#541 id=541 data-nosnippet>541</a>
+<a href=#542 id=542 data-nosnippet>542</a>    <span class="doccomment">/// Nodes asked for samples when all custodians of a row fail.
+<a href=#543 id=543 data-nosnippet>543</a>    </span><span class="kw">pub fn </span>set_reconstructors(<span class="kw-2">&amp;</span><span class="self">self</span>, peers: Vec&lt;PeerId&gt;) {
+<a href=#544 id=544 data-nosnippet>544</a>        <span class="kw-2">*</span><span class="self">self</span>.reconstructors.write() = peers;
+<a href=#545 id=545 data-nosnippet>545</a>    }
+<a href=#546 id=546 data-nosnippet>546</a>
+<a href=#547 id=547 data-nosnippet>547</a>    <span class="doccomment">/// As [`DasNode::set_reconstructors`], with the reconstructors' addresses: reconstructors are
+<a href=#548 id=548 data-nosnippet>548</a>    /// Kademlia clients, which lookups do not return, so a node needs their addresses (as they
+<a href=#549 id=549 data-nosnippet>549</a>    /// would advertise them) to dial them when no connection is open.
+<a href=#550 id=550 data-nosnippet>550</a>    </span><span class="kw">pub fn </span>set_reconstructors_with_addresses(<span class="kw-2">&amp;</span><span class="self">self</span>, peers: Vec&lt;(PeerId, Multiaddr)&gt;) {
+<a href=#551 id=551 data-nosnippet>551</a>        <span class="kw">for </span>(peer, address) <span class="kw">in </span><span class="kw-2">&amp;</span>peers {
+<a href=#552 id=552 data-nosnippet>552</a>            <span class="self">self</span>.custody
+<a href=#553 id=553 data-nosnippet>553</a>                .remember_addresses(<span class="kw-2">*</span>peer, <span class="macro">vec!</span>[address.clone()]);
+<a href=#554 id=554 data-nosnippet>554</a>        }
+<a href=#555 id=555 data-nosnippet>555</a>        <span class="self">self</span>.set_reconstructors(peers.into_iter().map(|(p, <span class="kw">_</span>)| p).collect());
+<a href=#556 id=556 data-nosnippet>556</a>    }
+<a href=#557 id=557 data-nosnippet>557</a>
+<a href=#558 id=558 data-nosnippet>558</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>reconstructors(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; Vec&lt;PeerId&gt; {
+<a href=#559 id=559 data-nosnippet>559</a>        <span class="self">self</span>.reconstructors.read().clone()
+<a href=#560 id=560 data-nosnippet>560</a>    }
+<a href=#561 id=561 data-nosnippet>561</a>
+<a href=#562 id=562 data-nosnippet>562</a>    <span class="doccomment">/// After a failed request: a peer that could not be dialled (it left) is evicted from
+<a href=#563 id=563 data-nosnippet>563</a>    /// cached custodian sets ([`DasConfig::evict_on_dial_failure`]).
+<a href=#564 id=564 data-nosnippet>564</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>note_request_error(
+<a href=#565 id=565 data-nosnippet>565</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#566 id=566 data-nosnippet>566</a>        peer: PeerId,
+<a href=#567 id=567 data-nosnippet>567</a>        error: <span class="kw-2">&amp;</span>subspace_networking::SendRequestError,
+<a href=#568 id=568 data-nosnippet>568</a>    ) {
+<a href=#569 id=569 data-nosnippet>569</a>        <span class="kw">use </span>subspace_networking::SendRequestError;
+<a href=#570 id=570 data-nosnippet>570</a>        <span class="kw">use </span>subspace_networking::protocols::request_response::request_response_factory::{
+<a href=#571 id=571 data-nosnippet>571</a>            OutboundFailure, RequestFailure,
+<a href=#572 id=572 data-nosnippet>572</a>        };
+<a href=#573 id=573 data-nosnippet>573</a>        <span class="kw">if </span><span class="self">self</span>.config.evict_on_dial_failure
+<a href=#574 id=574 data-nosnippet>574</a>            &amp;&amp; <span class="macro">matches!</span>(
+<a href=#575 id=575 data-nosnippet>575</a>                error,
+<a href=#576 id=576 data-nosnippet>576</a>                SendRequestError::ProtocolFailure(RequestFailure::Network(
+<a href=#577 id=577 data-nosnippet>577</a>                    OutboundFailure::DialFailure
+<a href=#578 id=578 data-nosnippet>578</a>                ))
+<a href=#579 id=579 data-nosnippet>579</a>            )
+<a href=#580 id=580 data-nosnippet>580</a>        {
+<a href=#581 id=581 data-nosnippet>581</a>            <span class="self">self</span>.custody.evict(<span class="kw-2">&amp;</span>peer);
+<a href=#582 id=582 data-nosnippet>582</a>        }
+<a href=#583 id=583 data-nosnippet>583</a>    }
+<a href=#584 id=584 data-nosnippet>584</a>
+<a href=#585 id=585 data-nosnippet>585</a>    <span class="doccomment">/// Look a custodian set up again in the background if a peer was evicted from it.
+<a href=#586 id=586 data-nosnippet>586</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>relookup_if_stale(<span class="self">self</span>: <span class="kw-2">&amp;</span>Arc&lt;<span class="self">Self</span>&gt;, key: <span class="kw">crate</span>::custody::CustodyKey) {
+<a href=#587 id=587 data-nosnippet>587</a>        <span class="kw">if </span><span class="self">self</span>.custody.take_stale(<span class="kw-2">&amp;</span>key) &amp;&amp; <span class="self">self</span>.relooking.lock().insert(key) {
+<a href=#588 id=588 data-nosnippet>588</a>            <span class="kw">let </span>das = Arc::clone(<span class="self">self</span>);
+<a href=#589 id=589 data-nosnippet>589</a>            tokio::spawn(<span class="kw">async move </span>{
+<a href=#590 id=590 data-nosnippet>590</a>                das.custody.relookup(key).<span class="kw">await</span>;
+<a href=#591 id=591 data-nosnippet>591</a>                das.relooking.lock().remove(<span class="kw-2">&amp;</span>key);
+<a href=#592 id=592 data-nosnippet>592</a>            });
+<a href=#593 id=593 data-nosnippet>593</a>        }
+<a href=#594 id=594 data-nosnippet>594</a>    }
+<a href=#595 id=595 data-nosnippet>595</a>
+<a href=#596 id=596 data-nosnippet>596</a>    <span class="doccomment">/// Rows being fetched or checked.
+<a href=#597 id=597 data-nosnippet>597</a>    </span><span class="kw">pub fn </span>in_flight(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; usize {
+<a href=#598 id=598 data-nosnippet>598</a>        <span class="self">self</span>.in_flight.lock().len()
+<a href=#599 id=599 data-nosnippet>599</a>    }
+<a href=#600 id=600 data-nosnippet>600</a>
+<a href=#601 id=601 data-nosnippet>601</a>    <span class="doccomment">/// Whether this node holds every row it custodies of a segment (part of "available to the
+<a href=#602 id=602 data-nosnippet>602</a>    /// node", AIP-7 Section 3).
+<a href=#603 id=603 data-nosnippet>603</a>    </span><span class="kw">pub fn </span>holds_custody_rows(<span class="kw-2">&amp;</span><span class="self">self</span>, data_index: DataIndex) -&gt; (bool, usize) {
+<a href=#604 id=604 data-nosnippet>604</a>        <span class="kw">let </span><span class="kw-2">mut </span>custodied = <span class="number">0</span>;
+<a href=#605 id=605 data-nosnippet>605</a>        <span class="kw">let </span><span class="kw-2">mut </span>held = <span class="bool-val">true</span>;
+<a href=#606 id=606 data-nosnippet>606</a>        <span class="kw">for </span>r <span class="kw">in </span><span class="number">0</span>..=u8::MAX {
+<a href=#607 id=607 data-nosnippet>607</a>            <span class="kw">let </span>row = RowIndex(r);
+<a href=#608 id=608 data-nosnippet>608</a>            <span class="kw">if </span><span class="self">self</span>.custody.is_custodian(data_index, row) {
+<a href=#609 id=609 data-nosnippet>609</a>                custodied += <span class="number">1</span>;
+<a href=#610 id=610 data-nosnippet>610</a>                held &amp;= <span class="self">self</span>.store.contains(<span class="kw-2">&amp;</span>(data_index, row));
+<a href=#611 id=611 data-nosnippet>611</a>            }
+<a href=#612 id=612 data-nosnippet>612</a>        }
+<a href=#613 id=613 data-nosnippet>613</a>        (held, custodied)
+<a href=#614 id=614 data-nosnippet>614</a>    }
+<a href=#615 id=615 data-nosnippet>615</a>
+<a href=#616 id=616 data-nosnippet>616</a>    <span class="doccomment">/// The extended row, from the cache or by FFT.
+<a href=#617 id=617 data-nosnippet>617</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">async fn </span>extended_row(<span class="kw-2">&amp;</span><span class="self">self</span>, key: RowKey) -&gt; <span class="prelude-ty">Option</span>&lt;Arc&lt;ExtendedRow&gt;&gt; {
+<a href=#618 id=618 data-nosnippet>618</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(ext) = <span class="self">self</span>.store.extended(<span class="kw-2">&amp;</span>key) {
+<a href=#619 id=619 data-nosnippet>619</a>            <span class="kw">return </span><span class="prelude-val">Some</span>(ext);
+<a href=#620 id=620 data-nosnippet>620</a>        }
+<a href=#621 id=621 data-nosnippet>621</a>        <span class="kw">let </span>stored = <span class="self">self</span>.store.get(<span class="kw-2">&amp;</span>key)<span class="question-mark">?</span>;
+<a href=#622 id=622 data-nosnippet>622</a>        <span class="kw">let </span>setup = Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.setup);
+<a href=#623 id=623 data-nosnippet>623</a>        <span class="kw">let </span>_permit = <span class="self">self</span>.config.cpu.acquire().<span class="kw">await</span>.ok()<span class="question-mark">?</span>;
+<a href=#624 id=624 data-nosnippet>624</a>        <span class="kw">let </span>start = Instant::now();
+<a href=#625 id=625 data-nosnippet>625</a>        <span class="kw">let </span>ext = tokio::task::spawn_blocking(<span class="kw">move </span>|| {
+<a href=#626 id=626 data-nosnippet>626</a>            <span class="kw">let </span>chunks = stored.record.as_chunks::&lt;CELL_BYTES&gt;().<span class="number">0</span>;
+<a href=#627 id=627 data-nosnippet>627</a>            Row::from_chunks(<span class="kw-2">&amp;</span>setup, chunks).map(|row| Arc::new(row.extend(<span class="kw-2">&amp;</span>setup)))
+<a href=#628 id=628 data-nosnippet>628</a>        })
+<a href=#629 id=629 data-nosnippet>629</a>        .<span class="kw">await
+<a href=#630 id=630 data-nosnippet>630</a>        </span>.ok()<span class="question-mark">?
+<a href=#631 id=631 data-nosnippet>631</a>        </span>.ok()<span class="question-mark">?</span>;
+<a href=#632 id=632 data-nosnippet>632</a>        <span class="self">self</span>.metrics.row_extensions.fetch_add(<span class="number">1</span>, Ordering::Relaxed);
+<a href=#633 id=633 data-nosnippet>633</a>        <span class="self">self</span>.metrics
+<a href=#634 id=634 data-nosnippet>634</a>            .row_extension_micros
+<a href=#635 id=635 data-nosnippet>635</a>            .fetch_add(start.elapsed().as_micros() <span class="kw">as </span>u64, Ordering::Relaxed);
+<a href=#636 id=636 data-nosnippet>636</a>        <span class="self">self</span>.store.put_extended(key, Arc::clone(<span class="kw-2">&amp;</span>ext));
+<a href=#637 id=637 data-nosnippet>637</a>        <span class="prelude-val">Some</span>(ext)
+<a href=#638 id=638 data-nosnippet>638</a>    }
+<a href=#639 id=639 data-nosnippet>639</a>
+<a href=#640 id=640 data-nosnippet>640</a>    <span class="kw">async fn </span>handle_sample(
+<a href=#641 id=641 data-nosnippet>641</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#642 id=642 data-nosnippet>642</a>        peer: PeerId,
+<a href=#643 id=643 data-nosnippet>643</a>        request: DasSampleRequest,
+<a href=#644 id=644 data-nosnippet>644</a>    ) -&gt; <span class="prelude-ty">Option</span>&lt;DasSampleResponse&gt; {
+<a href=#645 id=645 data-nosnippet>645</a>        <span class="kw">if </span><span class="self">self</span>.is_silent() {
+<a href=#646 id=646 data-nosnippet>646</a>            <span class="kw">while </span><span class="self">self</span>.is_silent() {
+<a href=#647 id=647 data-nosnippet>647</a>                tokio::time::sleep(Duration::from_millis(<span class="number">100</span>)).<span class="kw">await</span>;
+<a href=#648 id=648 data-nosnippet>648</a>            }
+<a href=#649 id=649 data-nosnippet>649</a>            <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#650 id=650 data-nosnippet>650</a>        }
+<a href=#651 id=651 data-nosnippet>651</a>        <span class="kw">if </span>request.groups.len() &gt; DasSampleRequest::MAX_GROUPS {
+<a href=#652 id=652 data-nosnippet>652</a>            <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#653 id=653 data-nosnippet>653</a>        }
+<a href=#654 id=654 data-nosnippet>654</a>        <span class="kw">let </span>refused = <span class="self">self
+<a href=#655 id=655 data-nosnippet>655</a>            </span>.policy
+<a href=#656 id=656 data-nosnippet>656</a>            .read()
+<a href=#657 id=657 data-nosnippet>657</a>            .samples_to
+<a href=#658 id=658 data-nosnippet>658</a>            .as_ref()
+<a href=#659 id=659 data-nosnippet>659</a>            .is_some_and(|allowed| !allowed.contains(<span class="kw-2">&amp;</span>peer));
+<a href=#660 id=660 data-nosnippet>660</a>        <span class="kw">if </span>refused {
+<a href=#661 id=661 data-nosnippet>661</a>            <span class="self">self</span>.metrics.samples_refused.fetch_add(<span class="number">1</span>, Ordering::Relaxed);
+<a href=#662 id=662 data-nosnippet>662</a>            <span class="kw">return </span><span class="prelude-val">Some</span>(DasSampleResponse {
+<a href=#663 id=663 data-nosnippet>663</a>                groups: <span class="macro">vec!</span>[<span class="prelude-val">None</span>; request.groups.len()],
+<a href=#664 id=664 data-nosnippet>664</a>            });
+<a href=#665 id=665 data-nosnippet>665</a>        }
+<a href=#666 id=666 data-nosnippet>666</a>        <span class="kw">let </span>key = (DataIndex(request.data_index), RowIndex(request.row));
+<a href=#667 id=667 data-nosnippet>667</a>        <span class="kw">let </span>stored = <span class="self">self</span>.store.get(<span class="kw-2">&amp;</span>key);
+<a href=#668 id=668 data-nosnippet>668</a>        <span class="kw">if </span>stored.is_none() &amp;&amp; <span class="self">self</span>.is_reconstructor() {
+<a href=#669 id=669 data-nosnippet>669</a>            <span class="self">self</span>.note_fallback_miss(key.<span class="number">0</span>, key.<span class="number">1</span>, peer);
+<a href=#670 id=670 data-nosnippet>670</a>        }
+<a href=#671 id=671 data-nosnippet>671</a>        <span class="kw">let </span>ext = <span class="kw">match </span>stored {
+<a href=#672 id=672 data-nosnippet>672</a>            <span class="prelude-val">Some</span>(<span class="kw">_</span>) =&gt; <span class="self">self</span>.extended_row(key).<span class="kw">await</span>,
+<a href=#673 id=673 data-nosnippet>673</a>            <span class="prelude-val">None </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#674 id=674 data-nosnippet>674</a>        };
+<a href=#675 id=675 data-nosnippet>675</a>        <span class="kw">let </span>groups = request
+<a href=#676 id=676 data-nosnippet>676</a>            .groups
+<a href=#677 id=677 data-nosnippet>677</a>            .iter()
+<a href=#678 id=678 data-nosnippet>678</a>            .map(|<span class="kw-2">&amp;</span>g| {
+<a href=#679 id=679 data-nosnippet>679</a>                <span class="kw">let </span>group = GroupIndex::new(g)<span class="question-mark">?</span>;
+<a href=#680 id=680 data-nosnippet>680</a>                <span class="kw">let </span>(stored, ext) = (stored.as_ref()<span class="question-mark">?</span>, ext.as_ref()<span class="question-mark">?</span>);
+<a href=#681 id=681 data-nosnippet>681</a>                <span class="kw">if </span><span class="self">self</span>.store.is_withheld(<span class="kw-2">&amp;</span>key, group) {
+<a href=#682 id=682 data-nosnippet>682</a>                    <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#683 id=683 data-nosnippet>683</a>                }
+<a href=#684 id=684 data-nosnippet>684</a>                <span class="kw">let </span>at = usize::from(g) * PROOF_BYTES;
+<a href=#685 id=685 data-nosnippet>685</a>                <span class="prelude-val">Some</span>(DasGroupCells {
+<a href=#686 id=686 data-nosnippet>686</a>                    cells: ext.group_cell_bytes(group),
+<a href=#687 id=687 data-nosnippet>687</a>                    proof: stored.proof_set[at..at + PROOF_BYTES]
+<a href=#688 id=688 data-nosnippet>688</a>                        .try_into()
+<a href=#689 id=689 data-nosnippet>689</a>                        .expect(<span class="string">"proof set has the right length"</span>),
+<a href=#690 id=690 data-nosnippet>690</a>                })
+<a href=#691 id=691 data-nosnippet>691</a>            })
+<a href=#692 id=692 data-nosnippet>692</a>            .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#693 id=693 data-nosnippet>693</a>        <span class="kw">let </span>served = groups.iter().filter(|g| g.is_some()).count() <span class="kw">as </span>u64;
+<a href=#694 id=694 data-nosnippet>694</a>        <span class="kw">let </span>response = DasSampleResponse { groups };
+<a href=#695 id=695 data-nosnippet>695</a>        <span class="self">self</span>.metrics
+<a href=#696 id=696 data-nosnippet>696</a>            .sample_requests_served
+<a href=#697 id=697 data-nosnippet>697</a>            .fetch_add(<span class="number">1</span>, Ordering::Relaxed);
+<a href=#698 id=698 data-nosnippet>698</a>        <span class="self">self</span>.metrics
+<a href=#699 id=699 data-nosnippet>699</a>            .sample_groups_served
+<a href=#700 id=700 data-nosnippet>700</a>            .fetch_add(served, Ordering::Relaxed);
+<a href=#701 id=701 data-nosnippet>701</a>        <span class="self">self</span>.metrics.sample_bytes_served.fetch_add(
+<a href=#702 id=702 data-nosnippet>702</a>            (request.encoded_size() + response.encoded_size()) <span class="kw">as </span>u64,
+<a href=#703 id=703 data-nosnippet>703</a>            Ordering::Relaxed,
+<a href=#704 id=704 data-nosnippet>704</a>        );
+<a href=#705 id=705 data-nosnippet>705</a>        <span class="prelude-val">Some</span>(response)
+<a href=#706 id=706 data-nosnippet>706</a>    }
+<a href=#707 id=707 data-nosnippet>707</a>
+<a href=#708 id=708 data-nosnippet>708</a>    <span class="kw">async fn </span>handle_row(<span class="kw-2">&amp;</span><span class="self">self</span>, peer: PeerId, request: DasRowRequest) -&gt; <span class="prelude-ty">Option</span>&lt;DasRowResponse&gt; {
+<a href=#709 id=709 data-nosnippet>709</a>        <span class="kw">let </span>key = (DataIndex(request.data_index), RowIndex(request.row));
+<a href=#710 id=710 data-nosnippet>710</a>        <span class="kw">let </span>refused = <span class="self">self
+<a href=#711 id=711 data-nosnippet>711</a>            </span>.policy
+<a href=#712 id=712 data-nosnippet>712</a>            .read()
+<a href=#713 id=713 data-nosnippet>713</a>            .rows_to
+<a href=#714 id=714 data-nosnippet>714</a>            .as_ref()
+<a href=#715 id=715 data-nosnippet>715</a>            .is_some_and(|allowed| !allowed.contains(<span class="kw-2">&amp;</span>peer));
+<a href=#716 id=716 data-nosnippet>716</a>        <span class="kw">if </span>refused {
+<a href=#717 id=717 data-nosnippet>717</a>            <span class="self">self</span>.metrics.rows_refused.fetch_add(<span class="number">1</span>, Ordering::Relaxed);
+<a href=#718 id=718 data-nosnippet>718</a>        }
+<a href=#719 id=719 data-nosnippet>719</a>        <span class="kw">let </span>response = <span class="kw">match </span><span class="self">self</span>.store.get(<span class="kw-2">&amp;</span>key).filter(|<span class="kw">_</span>| !refused) {
+<a href=#720 id=720 data-nosnippet>720</a>            <span class="prelude-val">Some</span>(stored) =&gt; DasRowResponse {
+<a href=#721 id=721 data-nosnippet>721</a>                record: <span class="prelude-val">Some</span>(stored.record.as_ref().clone()),
+<a href=#722 id=722 data-nosnippet>722</a>                proof_set: <span class="prelude-val">Some</span>(stored.proof_set.as_ref().clone()),
+<a href=#723 id=723 data-nosnippet>723</a>            },
+<a href=#724 id=724 data-nosnippet>724</a>            <span class="prelude-val">None </span>=&gt; DasRowResponse {
+<a href=#725 id=725 data-nosnippet>725</a>                record: <span class="prelude-val">None</span>,
+<a href=#726 id=726 data-nosnippet>726</a>                proof_set: <span class="prelude-val">None</span>,
+<a href=#727 id=727 data-nosnippet>727</a>            },
+<a href=#728 id=728 data-nosnippet>728</a>        };
+<a href=#729 id=729 data-nosnippet>729</a>        <span class="kw">if </span>response.record.is_some() {
+<a href=#730 id=730 data-nosnippet>730</a>            <span class="self">self</span>.metrics.rows_served.fetch_add(<span class="number">1</span>, Ordering::Relaxed);
+<a href=#731 id=731 data-nosnippet>731</a>            <span class="self">self</span>.metrics
+<a href=#732 id=732 data-nosnippet>732</a>                .row_bytes_served
+<a href=#733 id=733 data-nosnippet>733</a>                .fetch_add(response.encoded_size() <span class="kw">as </span>u64, Ordering::Relaxed);
+<a href=#734 id=734 data-nosnippet>734</a>        }
+<a href=#735 id=735 data-nosnippet>735</a>        <span class="prelude-val">Some</span>(response)
+<a href=#736 id=736 data-nosnippet>736</a>    }
+<a href=#737 id=737 data-nosnippet>737</a>
+<a href=#738 id=738 data-nosnippet>738</a>    <span class="kw">async fn </span>handle_offer(
+<a href=#739 id=739 data-nosnippet>739</a>        <span class="self">self</span>: Arc&lt;<span class="self">Self</span>&gt;,
+<a href=#740 id=740 data-nosnippet>740</a>        peer: PeerId,
+<a href=#741 id=741 data-nosnippet>741</a>        request: DasRowOfferRequest,
+<a href=#742 id=742 data-nosnippet>742</a>    ) -&gt; <span class="prelude-ty">Option</span>&lt;DasRowOfferResponse&gt; {
+<a href=#743 id=743 data-nosnippet>743</a>        <span class="kw">let </span>data_index = DataIndex(request.data_index);
+<a href=#744 id=744 data-nosnippet>744</a>        <span class="self">self</span>.feed.get(data_index)<span class="question-mark">?</span>;
+<a href=#745 id=745 data-nosnippet>745</a>        <span class="kw">let </span><span class="kw-2">mut </span>accepted = Vec::new();
+<a href=#746 id=746 data-nosnippet>746</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>r <span class="kw">in </span><span class="kw-2">&amp;</span>request.rows {
+<a href=#747 id=747 data-nosnippet>747</a>            <span class="kw">let </span>key = (data_index, RowIndex(r));
+<a href=#748 id=748 data-nosnippet>748</a>            <span class="kw">let </span>wanted = <span class="self">self</span>.wants_row(data_index, RowIndex(r))
+<a href=#749 id=749 data-nosnippet>749</a>                &amp;&amp; !<span class="self">self</span>.store.contains(<span class="kw-2">&amp;</span>key)
+<a href=#750 id=750 data-nosnippet>750</a>                &amp;&amp; <span class="self">self</span>.in_flight.lock().insert(key);
+<a href=#751 id=751 data-nosnippet>751</a>            <span class="kw">if </span>wanted {
+<a href=#752 id=752 data-nosnippet>752</a>                accepted.push(r);
+<a href=#753 id=753 data-nosnippet>753</a>            } <span class="kw">else </span>{
+<a href=#754 id=754 data-nosnippet>754</a>                <span class="self">self</span>.metrics
+<a href=#755 id=755 data-nosnippet>755</a>                    .row_offers_declined
+<a href=#756 id=756 data-nosnippet>756</a>                    .fetch_add(<span class="number">1</span>, Ordering::Relaxed);
+<a href=#757 id=757 data-nosnippet>757</a>            }
+<a href=#758 id=758 data-nosnippet>758</a>        }
+<a href=#759 id=759 data-nosnippet>759</a>        <span class="self">self</span>.metrics
+<a href=#760 id=760 data-nosnippet>760</a>            .row_offers_accepted
+<a href=#761 id=761 data-nosnippet>761</a>            .fetch_add(accepted.len() <span class="kw">as </span>u64, Ordering::Relaxed);
+<a href=#762 id=762 data-nosnippet>762</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>r <span class="kw">in </span><span class="kw-2">&amp;</span>accepted {
+<a href=#763 id=763 data-nosnippet>763</a>            <span class="kw">let </span>das = Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>);
+<a href=#764 id=764 data-nosnippet>764</a>            tokio::spawn(<span class="kw">async move </span>{
+<a href=#765 id=765 data-nosnippet>765</a>                <span class="kw">let </span>key = (data_index, RowIndex(r));
+<a href=#766 id=766 data-nosnippet>766</a>                <span class="kw">if </span>das.fetch_offered_row(peer, key).<span class="kw">await </span>{
+<a href=#767 id=767 data-nosnippet>767</a>                    das.replicate(key, peer).<span class="kw">await</span>;
+<a href=#768 id=768 data-nosnippet>768</a>                }
+<a href=#769 id=769 data-nosnippet>769</a>                das.in_flight.lock().remove(<span class="kw-2">&amp;</span>key);
+<a href=#770 id=770 data-nosnippet>770</a>            });
+<a href=#771 id=771 data-nosnippet>771</a>        }
+<a href=#772 id=772 data-nosnippet>772</a>        <span class="prelude-val">Some</span>(DasRowOfferResponse { accepted })
+<a href=#773 id=773 data-nosnippet>773</a>    }
+<a href=#774 id=774 data-nosnippet>774</a>
+<a href=#775 id=775 data-nosnippet>775</a>    <span class="doccomment">/// Fetch a row from a peer, check it, and store it.
+<a href=#776 id=776 data-nosnippet>776</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">async fn </span>fetch_row(<span class="kw-2">&amp;</span><span class="self">self</span>, from: PeerId, key: RowKey) -&gt; FetchOutcome {
+<a href=#777 id=777 data-nosnippet>777</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(segment) = <span class="self">self</span>.feed.get(key.<span class="number">0</span>) <span class="kw">else </span>{
+<a href=#778 id=778 data-nosnippet>778</a>            <span class="kw">return </span>FetchOutcome::Unavailable;
+<a href=#779 id=779 data-nosnippet>779</a>        };
+<a href=#780 id=780 data-nosnippet>780</a>        <span class="kw">let </span>manifest = <span class="kw">match </span><span class="self">self</span>.manifests.get(<span class="kw-2">&amp;</span>segment).<span class="kw">await </span>{
+<a href=#781 id=781 data-nosnippet>781</a>            <span class="prelude-val">Ok</span>((m, <span class="kw">_</span>)) =&gt; m,
+<a href=#782 id=782 data-nosnippet>782</a>            <span class="prelude-val">Err</span>(error) =&gt; {
+<a href=#783 id=783 data-nosnippet>783</a>                <span class="macro">warn!</span>(<span class="question-mark">?</span>error, data_index = %key.<span class="number">0</span>, <span class="string">"manifest check failed"</span>);
+<a href=#784 id=784 data-nosnippet>784</a>                <span class="kw">return </span>FetchOutcome::Unavailable;
+<a href=#785 id=785 data-nosnippet>785</a>            }
+<a href=#786 id=786 data-nosnippet>786</a>        };
+<a href=#787 id=787 data-nosnippet>787</a>        <span class="self">self</span>.metrics.row_fetches.fetch_add(<span class="number">1</span>, Ordering::Relaxed);
+<a href=#788 id=788 data-nosnippet>788</a>        <span class="kw">let </span>request = DasRowRequest {
+<a href=#789 id=789 data-nosnippet>789</a>            data_index: key.<span class="number">0.0</span>,
+<a href=#790 id=790 data-nosnippet>790</a>            row: key.<span class="number">1.0</span>,
+<a href=#791 id=791 data-nosnippet>791</a>        };
+<a href=#792 id=792 data-nosnippet>792</a>        <span class="kw">let </span>response = <span class="kw">match </span>tokio::time::timeout(
+<a href=#793 id=793 data-nosnippet>793</a>            <span class="self">self</span>.config.fetch_timeout,
+<a href=#794 id=794 data-nosnippet>794</a>            <span class="self">self</span>.node()
+<a href=#795 id=795 data-nosnippet>795</a>                .send_generic_request(from, <span class="self">self</span>.custody.addresses(<span class="kw-2">&amp;</span>from), request),
+<a href=#796 id=796 data-nosnippet>796</a>        )
+<a href=#797 id=797 data-nosnippet>797</a>        .<span class="kw">await
+<a href=#798 id=798 data-nosnippet>798</a>        </span>{
+<a href=#799 id=799 data-nosnippet>799</a>            <span class="prelude-val">Ok</span>(<span class="prelude-val">Ok</span>(response)) =&gt; response,
+<a href=#800 id=800 data-nosnippet>800</a>            <span class="prelude-val">Ok</span>(<span class="prelude-val">Err</span>(error)) =&gt; {
+<a href=#801 id=801 data-nosnippet>801</a>                <span class="macro">debug!</span>(%error, %from, <span class="string">"row fetch failed"</span>);
+<a href=#802 id=802 data-nosnippet>802</a>                <span class="self">self</span>.note_request_error(from, <span class="kw-2">&amp;</span>error);
+<a href=#803 id=803 data-nosnippet>803</a>                <span class="self">self</span>.metrics
+<a href=#804 id=804 data-nosnippet>804</a>                    .row_fetches_failed
+<a href=#805 id=805 data-nosnippet>805</a>                    .fetch_add(<span class="number">1</span>, Ordering::Relaxed);
+<a href=#806 id=806 data-nosnippet>806</a>                <span class="kw">return </span>FetchOutcome::NetworkError;
+<a href=#807 id=807 data-nosnippet>807</a>            }
+<a href=#808 id=808 data-nosnippet>808</a>            <span class="prelude-val">Err</span>(<span class="kw">_</span>) =&gt; {
+<a href=#809 id=809 data-nosnippet>809</a>                <span class="macro">debug!</span>(%from, <span class="string">"row fetch timed out"</span>);
+<a href=#810 id=810 data-nosnippet>810</a>                <span class="self">self</span>.metrics
+<a href=#811 id=811 data-nosnippet>811</a>                    .row_fetches_failed
+<a href=#812 id=812 data-nosnippet>812</a>                    .fetch_add(<span class="number">1</span>, Ordering::Relaxed);
+<a href=#813 id=813 data-nosnippet>813</a>                <span class="kw">return </span>FetchOutcome::NetworkError;
+<a href=#814 id=814 data-nosnippet>814</a>            }
+<a href=#815 id=815 data-nosnippet>815</a>        };
+<a href=#816 id=816 data-nosnippet>816</a>        <span class="self">self</span>.metrics
+<a href=#817 id=817 data-nosnippet>817</a>            .row_bytes_received
+<a href=#818 id=818 data-nosnippet>818</a>            .fetch_add(response.encoded_size() <span class="kw">as </span>u64, Ordering::Relaxed);
+<a href=#819 id=819 data-nosnippet>819</a>        <span class="kw">let </span>(<span class="prelude-val">Some</span>(record), <span class="prelude-val">Some</span>(proof_set)) = (response.record, response.proof_set) <span class="kw">else </span>{
+<a href=#820 id=820 data-nosnippet>820</a>            <span class="self">self</span>.metrics
+<a href=#821 id=821 data-nosnippet>821</a>                .row_fetches_failed
+<a href=#822 id=822 data-nosnippet>822</a>                .fetch_add(<span class="number">1</span>, Ordering::Relaxed);
+<a href=#823 id=823 data-nosnippet>823</a>            <span class="kw">return </span>FetchOutcome::Unavailable;
+<a href=#824 id=824 data-nosnippet>824</a>        };
+<a href=#825 id=825 data-nosnippet>825</a>        <span class="kw">let </span>stored = StoredRow {
+<a href=#826 id=826 data-nosnippet>826</a>            record: Arc::new(record),
+<a href=#827 id=827 data-nosnippet>827</a>            proof_set: Arc::new(proof_set),
+<a href=#828 id=828 data-nosnippet>828</a>        };
+<a href=#829 id=829 data-nosnippet>829</a>        <span class="kw">match </span><span class="self">self</span>.check_row(<span class="kw-2">&amp;</span>manifest, key.<span class="number">1</span>, <span class="kw-2">&amp;</span>stored).<span class="kw">await </span>{
+<a href=#830 id=830 data-nosnippet>830</a>            <span class="prelude-val">Ok</span>(ext) =&gt; {
+<a href=#831 id=831 data-nosnippet>831</a>                <span class="comment">// Keep the extension computed by the check for serving samples.
+<a href=#832 id=832 data-nosnippet>832</a>                </span><span class="self">self</span>.store.put_extended(key, ext);
+<a href=#833 id=833 data-nosnippet>833</a>                <span class="self">self</span>.store.insert(key, stored);
+<a href=#834 id=834 data-nosnippet>834</a>                <span class="self">self</span>.metrics.rows_stored.fetch_add(<span class="number">1</span>, Ordering::Relaxed);
+<a href=#835 id=835 data-nosnippet>835</a>                FetchOutcome::Stored
+<a href=#836 id=836 data-nosnippet>836</a>            }
+<a href=#837 id=837 data-nosnippet>837</a>            <span class="prelude-val">Err</span>(error) =&gt; {
+<a href=#838 id=838 data-nosnippet>838</a>                <span class="macro">warn!</span>(<span class="question-mark">?</span>error, data_index = %key.<span class="number">0</span>, row = key.<span class="number">1.0</span>, <span class="string">"row rejected"</span>);
+<a href=#839 id=839 data-nosnippet>839</a>                <span class="self">self</span>.metrics.rows_rejected.fetch_add(<span class="number">1</span>, Ordering::Relaxed);
+<a href=#840 id=840 data-nosnippet>840</a>                FetchOutcome::Rejected
+<a href=#841 id=841 data-nosnippet>841</a>            }
+<a href=#842 id=842 data-nosnippet>842</a>        }
+<a href=#843 id=843 data-nosnippet>843</a>    }
+<a href=#844 id=844 data-nosnippet>844</a>
+<a href=#845 id=845 data-nosnippet>845</a>    <span class="doccomment">/// Fetch a row this node accepted from the peer that offered it (push or replication),
+<a href=#846 id=846 data-nosnippet>846</a>    /// trying again with back-off after a request that failed on the network: an offerer
+<a href=#847 id=847 data-nosnippet>847</a>    /// serving the row to several custodians at once drops requests beyond its queue (the
+<a href=#848 id=848 data-nosnippet>848</a>    /// networking crate's request handler queues 50), and this node declines other offers of
+<a href=#849 id=849 data-nosnippet>849</a>    /// the row while it holds it in flight, so giving up after one failed request would leave
+<a href=#850 id=850 data-nosnippet>850</a>    /// the row short of a custodian. Returns whether the row was stored.
+<a href=#851 id=851 data-nosnippet>851</a>    </span><span class="kw">async fn </span>fetch_offered_row(<span class="kw-2">&amp;</span><span class="self">self</span>, from: PeerId, key: RowKey) -&gt; bool {
+<a href=#852 id=852 data-nosnippet>852</a>        <span class="kw">for </span>attempt <span class="kw">in </span><span class="number">0</span>..OFFER_ATTEMPTS {
+<a href=#853 id=853 data-nosnippet>853</a>            <span class="kw">if </span>attempt &gt; <span class="number">0 </span>{
+<a href=#854 id=854 data-nosnippet>854</a>                tokio::time::sleep(retry_backoff(attempt)).<span class="kw">await</span>;
+<a href=#855 id=855 data-nosnippet>855</a>            }
+<a href=#856 id=856 data-nosnippet>856</a>            <span class="kw">match </span><span class="self">self</span>.fetch_row(from, key).<span class="kw">await </span>{
+<a href=#857 id=857 data-nosnippet>857</a>                FetchOutcome::Stored =&gt; <span class="kw">return </span><span class="bool-val">true</span>,
+<a href=#858 id=858 data-nosnippet>858</a>                FetchOutcome::NetworkError =&gt; {}
+<a href=#859 id=859 data-nosnippet>859</a>                FetchOutcome::Unavailable | FetchOutcome::Rejected =&gt; <span class="kw">return </span><span class="bool-val">false</span>,
+<a href=#860 id=860 data-nosnippet>860</a>            }
+<a href=#861 id=861 data-nosnippet>861</a>        }
+<a href=#862 id=862 data-nosnippet>862</a>        <span class="bool-val">false
+<a href=#863 id=863 data-nosnippet>863</a>    </span>}
+<a href=#864 id=864 data-nosnippet>864</a>
+<a href=#865 id=865 data-nosnippet>865</a>    <span class="doccomment">/// A custodian's check of a row (AIP-7 Section 5): the record extended by FFT, the proof
+<a href=#866 id=866 data-nosnippet>866</a>    /// set decoded strictly, and all 4,096 multi-proofs checked against `C_row` from the checked
+<a href=#867 id=867 data-nosnippet>867</a>    /// manifest with one random linear combination. The batched check also binds the record to
+<a href=#868 id=868 data-nosnippet>868</a>    /// `C_row`: it shows that `C_row` opens to the record's extension on all 2^16 points, and
+<a href=#869 id=869 data-nosnippet>869</a>    /// `C_row` has degree &lt; 2^15, so the record is the committed polynomial. Optionally the
+<a href=#870 id=870 data-nosnippet>870</a>    /// record commitment is recomputed as well ([`DasConfig::check_record_commitment`]).
+<a href=#871 id=871 data-nosnippet>871</a>    </span><span class="kw">pub async fn </span>check_row(
+<a href=#872 id=872 data-nosnippet>872</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#873 id=873 data-nosnippet>873</a>        manifest: <span class="kw-2">&amp;</span>Arc&lt;CheckedManifest&gt;,
+<a href=#874 id=874 data-nosnippet>874</a>        row: RowIndex,
+<a href=#875 id=875 data-nosnippet>875</a>        stored: <span class="kw-2">&amp;</span>StoredRow,
+<a href=#876 id=876 data-nosnippet>876</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Arc&lt;ExtendedRow&gt;, RowCheckError&gt; {
+<a href=#877 id=877 data-nosnippet>877</a>        <span class="kw">if </span>stored.record.len() != RECORD_BYTES || stored.proof_set.len() != PROOF_SET_BYTES {
+<a href=#878 id=878 data-nosnippet>878</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(RowCheckError::Length);
+<a href=#879 id=879 data-nosnippet>879</a>        }
+<a href=#880 id=880 data-nosnippet>880</a>        <span class="kw">let </span>setup = Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.setup);
+<a href=#881 id=881 data-nosnippet>881</a>        <span class="kw">let </span>manifest = Arc::clone(manifest);
+<a href=#882 id=882 data-nosnippet>882</a>        <span class="kw">let </span>stored = stored.clone();
+<a href=#883 id=883 data-nosnippet>883</a>        <span class="kw">let </span>full = <span class="self">self</span>.config.check_record_commitment;
+<a href=#884 id=884 data-nosnippet>884</a>        <span class="kw">let </span>_permit = <span class="self">self</span>.config.cpu.acquire().<span class="kw">await</span>.expect(<span class="string">"never closed"</span>);
+<a href=#885 id=885 data-nosnippet>885</a>        <span class="kw">let </span>start = Instant::now();
+<a href=#886 id=886 data-nosnippet>886</a>        <span class="kw">let </span>result = tokio::task::spawn_blocking(<span class="kw">move </span>|| {
+<a href=#887 id=887 data-nosnippet>887</a>            <span class="kw">let </span>chunks = stored.record.as_chunks::&lt;CELL_BYTES&gt;().<span class="number">0</span>;
+<a href=#888 id=888 data-nosnippet>888</a>            <span class="kw">let </span>poly = Row::from_chunks(<span class="kw-2">&amp;</span>setup, chunks).map_err(RowCheckError::Encoding)<span class="question-mark">?</span>;
+<a href=#889 id=889 data-nosnippet>889</a>            <span class="kw">let </span>commitment = manifest.row_commitment(row);
+<a href=#890 id=890 data-nosnippet>890</a>            <span class="kw">if </span>full &amp;&amp; !poly.has_commitment(<span class="kw-2">&amp;</span>setup, commitment) {
+<a href=#891 id=891 data-nosnippet>891</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(RowCheckError::Commitment);
+<a href=#892 id=892 data-nosnippet>892</a>            }
+<a href=#893 id=893 data-nosnippet>893</a>            <span class="kw">let </span>ext = poly.extend(<span class="kw-2">&amp;</span>setup);
+<a href=#894 id=894 data-nosnippet>894</a>            <span class="kw">let </span>proofs =
+<a href=#895 id=895 data-nosnippet>895</a>                ProofSet::from_bytes(<span class="kw-2">&amp;</span>stored.proof_set).map_err(RowCheckError::Encoding)<span class="question-mark">?</span>;
+<a href=#896 id=896 data-nosnippet>896</a>            <span class="kw">if </span>!verify_proof_set(<span class="kw-2">&amp;</span>setup, commitment, <span class="kw-2">&amp;</span>ext, <span class="kw-2">&amp;</span>proofs) {
+<a href=#897 id=897 data-nosnippet>897</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(RowCheckError::ProofSet);
+<a href=#898 id=898 data-nosnippet>898</a>            }
+<a href=#899 id=899 data-nosnippet>899</a>            <span class="prelude-val">Ok</span>(Arc::new(ext))
+<a href=#900 id=900 data-nosnippet>900</a>        })
+<a href=#901 id=901 data-nosnippet>901</a>        .<span class="kw">await
+<a href=#902 id=902 data-nosnippet>902</a>        </span>.expect(<span class="string">"row check does not panic"</span>);
+<a href=#903 id=903 data-nosnippet>903</a>        <span class="self">self</span>.metrics
+<a href=#904 id=904 data-nosnippet>904</a>            .row_check_micros
+<a href=#905 id=905 data-nosnippet>905</a>            .fetch_add(start.elapsed().as_micros() <span class="kw">as </span>u64, Ordering::Relaxed);
+<a href=#906 id=906 data-nosnippet>906</a>        result
+<a href=#907 id=907 data-nosnippet>907</a>    }
+<a href=#908 id=908 data-nosnippet>908</a>
+<a href=#909 id=909 data-nosnippet>909</a>    <span class="doccomment">/// Offer rows of a segment to a peer; returns the rows it accepted.
+<a href=#910 id=910 data-nosnippet>910</a>    </span><span class="kw">pub async fn </span>offer_rows(
+<a href=#911 id=911 data-nosnippet>911</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#912 id=912 data-nosnippet>912</a>        to: PeerId,
+<a href=#913 id=913 data-nosnippet>913</a>        data_index: DataIndex,
+<a href=#914 id=914 data-nosnippet>914</a>        rows: Vec&lt;u8&gt;,
+<a href=#915 id=915 data-nosnippet>915</a>    ) -&gt; <span class="prelude-ty">Option</span>&lt;Vec&lt;u8&gt;&gt; {
+<a href=#916 id=916 data-nosnippet>916</a>        <span class="self">self</span>.metrics.row_offers_sent.fetch_add(<span class="number">1</span>, Ordering::Relaxed);
+<a href=#917 id=917 data-nosnippet>917</a>        <span class="kw">let </span>request = DasRowOfferRequest {
+<a href=#918 id=918 data-nosnippet>918</a>            data_index: data_index.<span class="number">0</span>,
+<a href=#919 id=919 data-nosnippet>919</a>            rows,
+<a href=#920 id=920 data-nosnippet>920</a>        };
+<a href=#921 id=921 data-nosnippet>921</a>        <span class="kw">match </span>tokio::time::timeout(
+<a href=#922 id=922 data-nosnippet>922</a>            <span class="self">self</span>.config.offer_timeout,
+<a href=#923 id=923 data-nosnippet>923</a>            <span class="self">self</span>.node()
+<a href=#924 id=924 data-nosnippet>924</a>                .send_generic_request(to, <span class="self">self</span>.custody.addresses(<span class="kw-2">&amp;</span>to), request),
+<a href=#925 id=925 data-nosnippet>925</a>        )
+<a href=#926 id=926 data-nosnippet>926</a>        .<span class="kw">await
+<a href=#927 id=927 data-nosnippet>927</a>        </span>{
+<a href=#928 id=928 data-nosnippet>928</a>            <span class="prelude-val">Ok</span>(<span class="prelude-val">Ok</span>(response)) =&gt; <span class="prelude-val">Some</span>(response.accepted),
+<a href=#929 id=929 data-nosnippet>929</a>            <span class="prelude-val">Ok</span>(<span class="prelude-val">Err</span>(error)) =&gt; {
+<a href=#930 id=930 data-nosnippet>930</a>                <span class="macro">debug!</span>(%error, %to, <span class="string">"row offer failed"</span>);
+<a href=#931 id=931 data-nosnippet>931</a>                <span class="prelude-val">None
+<a href=#932 id=932 data-nosnippet>932</a>            </span>}
+<a href=#933 id=933 data-nosnippet>933</a>            <span class="prelude-val">Err</span>(<span class="kw">_</span>) =&gt; <span class="prelude-val">None</span>,
+<a href=#934 id=934 data-nosnippet>934</a>        }
+<a href=#935 id=935 data-nosnippet>935</a>    }
+<a href=#936 id=936 data-nosnippet>936</a>
+<a href=#937 id=937 data-nosnippet>937</a>    <span class="doccomment">/// Rows of a segment this node custodies this era but does not hold.
+<a href=#938 id=938 data-nosnippet>938</a>    </span><span class="kw">pub fn </span>missing_custody_rows(<span class="kw-2">&amp;</span><span class="self">self</span>, data_index: DataIndex) -&gt; Vec&lt;RowIndex&gt; {
+<a href=#939 id=939 data-nosnippet>939</a>        (<span class="number">0</span>..=u8::MAX)
+<a href=#940 id=940 data-nosnippet>940</a>            .map(RowIndex)
+<a href=#941 id=941 data-nosnippet>941</a>            .filter(|<span class="kw-2">&amp;</span>row| {
+<a href=#942 id=942 data-nosnippet>942</a>                <span class="self">self</span>.custody.is_custodian(data_index, row)
+<a href=#943 id=943 data-nosnippet>943</a>                    &amp;&amp; !<span class="self">self</span>.store.contains(<span class="kw-2">&amp;</span>(data_index, row))
+<a href=#944 id=944 data-nosnippet>944</a>            })
+<a href=#945 id=945 data-nosnippet>945</a>            .collect()
+<a href=#946 id=946 data-nosnippet>946</a>    }
+<a href=#947 id=947 data-nosnippet>947</a>
+<a href=#948 id=948 data-nosnippet>948</a>    <span class="doccomment">/// Pull the rows of a pending segment that this node custodies this era but does not hold
+<a href=#949 id=949 data-nosnippet>949</a>    /// (PoC-4 step 3: handover at an era change, a node that joined or moved into the `r_c`
+<a href=#950 id=950 data-nosnippet>950</a>    /// closest, repair). Sources, in order: the row's custodians of the previous era during the
+<a href=#951 id=951 data-nosnippet>951</a>    /// handover overlap (they hold it), its other custodians this era, then reconstructors. The
+<a href=#952 id=952 data-nosnippet>952</a>    /// writer is not asked. Each row is checked as on the push. Retries in rounds with back-off
+<a href=#953 id=953 data-nosnippet>953</a>    /// until `deadline`, with one re-lookup of the custodians after the first failed round.
+<a href=#954 id=954 data-nosnippet>954</a>    </span><span class="kw">pub async fn </span>ensure_custody(
+<a href=#955 id=955 data-nosnippet>955</a>        <span class="self">self</span>: <span class="kw-2">&amp;</span>Arc&lt;<span class="self">Self</span>&gt;,
+<a href=#956 id=956 data-nosnippet>956</a>        data_index: DataIndex,
+<a href=#957 id=957 data-nosnippet>957</a>        deadline: Instant,
+<a href=#958 id=958 data-nosnippet>958</a>    ) -&gt; PullReport {
+<a href=#959 id=959 data-nosnippet>959</a>        <span class="kw">let </span>custodied = (<span class="number">0</span>..=u8::MAX)
+<a href=#960 id=960 data-nosnippet>960</a>            .filter(|<span class="kw-2">&amp;</span>r| <span class="self">self</span>.custody.is_custodian(data_index, RowIndex(r)))
+<a href=#961 id=961 data-nosnippet>961</a>            .count();
+<a href=#962 id=962 data-nosnippet>962</a>        <span class="kw">let </span>missing = <span class="self">self</span>.missing_custody_rows(data_index);
+<a href=#963 id=963 data-nosnippet>963</a>        <span class="kw">let </span><span class="kw-2">mut </span>report = <span class="self">self
+<a href=#964 id=964 data-nosnippet>964</a>            </span>.pull_rows(data_index, missing, deadline, <span class="self">self</span>.config.pull_parallel)
+<a href=#965 id=965 data-nosnippet>965</a>            .<span class="kw">await</span>;
+<a href=#966 id=966 data-nosnippet>966</a>        report.custodied = custodied;
+<a href=#967 id=967 data-nosnippet>967</a>        report
+<a href=#968 id=968 data-nosnippet>968</a>    }
+<a href=#969 id=969 data-nosnippet>969</a>
+<a href=#970 id=970 data-nosnippet>970</a>    <span class="doccomment">/// Pull rows of a pending segment from their custodians (previous era first during the
+<a href=#971 id=971 data-nosnippet>971</a>    /// overlap), then reconstructors, `parallel` rows at a time, until `deadline`; see
+<a href=#972 id=972 data-nosnippet>972</a>    /// [`DasNode::ensure_custody`]. Rows are tried in passes: a pass tries each row still missing
+<a href=#973 id=973 data-nosnippet>973</a>    /// once at each of its sources, and the rows it did not get wait for the next pass (back-off
+<a href=#974 id=974 data-nosnippet>974</a>    /// between passes, the custodians looked up again before the second). A row that no source
+<a href=#975 id=975 data-nosnippet>975</a>    /// serves (as a row the writer withheld) thus holds one of the `parallel` slots for one
+<a href=#976 id=976 data-nosnippet>976</a>    /// pass, not until `deadline`. No pass, lookup or fetch starts after `deadline`, and lookups
+<a href=#977 id=977 data-nosnippet>977</a>    /// in progress are cut off at it; a fetch in progress finishes (it has its own timeout).
+<a href=#978 id=978 data-nosnippet>978</a>    </span><span class="kw">pub async fn </span>pull_rows(
+<a href=#979 id=979 data-nosnippet>979</a>        <span class="self">self</span>: <span class="kw-2">&amp;</span>Arc&lt;<span class="self">Self</span>&gt;,
+<a href=#980 id=980 data-nosnippet>980</a>        data_index: DataIndex,
+<a href=#981 id=981 data-nosnippet>981</a>        missing: Vec&lt;RowIndex&gt;,
+<a href=#982 id=982 data-nosnippet>982</a>        deadline: Instant,
+<a href=#983 id=983 data-nosnippet>983</a>        parallel: usize,
+<a href=#984 id=984 data-nosnippet>984</a>    ) -&gt; PullReport {
+<a href=#985 id=985 data-nosnippet>985</a>        <span class="kw">let </span>start = Instant::now();
+<a href=#986 id=986 data-nosnippet>986</a>        <span class="kw">let </span><span class="kw-2">mut </span>report = PullReport {
+<a href=#987 id=987 data-nosnippet>987</a>            missing: missing.len(),
+<a href=#988 id=988 data-nosnippet>988</a>            ..PullReport::default()
+<a href=#989 id=989 data-nosnippet>989</a>        };
+<a href=#990 id=990 data-nosnippet>990</a>        <span class="kw">if </span>missing.is_empty() || <span class="self">self</span>.feed.get(data_index).is_none() {
+<a href=#991 id=991 data-nosnippet>991</a>            report.failed = missing.len();
+<a href=#992 id=992 data-nosnippet>992</a>            <span class="kw">return </span>report;
+<a href=#993 id=993 data-nosnippet>993</a>        }
+<a href=#994 id=994 data-nosnippet>994</a>        <span class="kw">let </span><span class="kw-2">mut </span>left = missing;
+<a href=#995 id=995 data-nosnippet>995</a>        <span class="kw">let </span><span class="kw-2">mut </span>round = <span class="number">0u32</span>;
+<a href=#996 id=996 data-nosnippet>996</a>        <span class="kw">while </span>!left.is_empty() &amp;&amp; Instant::now() &lt; deadline {
+<a href=#997 id=997 data-nosnippet>997</a>            <span class="kw">if </span>round &gt; <span class="number">0 </span>{
+<a href=#998 id=998 data-nosnippet>998</a>                <span class="kw">let </span>backoff = Duration::from_secs(<span class="number">1</span>) * <span class="number">2u32</span>.pow((round - <span class="number">1</span>).min(<span class="number">4</span>));
+<a href=#999 id=999 data-nosnippet>999</a>                tokio::time::sleep(backoff.min(deadline.saturating_duration_since(Instant::now())))
+<a href=#1000 id=1000 data-nosnippet>1000</a>                    .<span class="kw">await</span>;
+<a href=#1001 id=1001 data-nosnippet>1001</a>                <span class="kw">if </span>Instant::now() &gt;= deadline {
+<a href=#1002 id=1002 data-nosnippet>1002</a>                    <span class="kw">break</span>;
+<a href=#1003 id=1003 data-nosnippet>1003</a>                }
+<a href=#1004 id=1004 data-nosnippet>1004</a>            }
+<a href=#1005 id=1005 data-nosnippet>1005</a>            <span class="kw">let </span>outcomes: Vec&lt;(RowIndex, PullOutcome)&gt; = futures::stream::iter(left)
+<a href=#1006 id=1006 data-nosnippet>1006</a>                .map(|row| {
+<a href=#1007 id=1007 data-nosnippet>1007</a>                    <span class="kw">let </span>das = Arc::clone(<span class="self">self</span>);
+<a href=#1008 id=1008 data-nosnippet>1008</a>                    <span class="kw">async move </span>{
+<a href=#1009 id=1009 data-nosnippet>1009</a>                        <span class="kw">let </span>outcome = das
+<a href=#1010 id=1010 data-nosnippet>1010</a>                            .pull_row((data_index, row), round, deadline, start)
+<a href=#1011 id=1011 data-nosnippet>1011</a>                            .<span class="kw">await</span>;
+<a href=#1012 id=1012 data-nosnippet>1012</a>                        (row, outcome)
+<a href=#1013 id=1013 data-nosnippet>1013</a>                    }
+<a href=#1014 id=1014 data-nosnippet>1014</a>                })
+<a href=#1015 id=1015 data-nosnippet>1015</a>                .buffer_unordered(parallel.max(<span class="number">1</span>))
+<a href=#1016 id=1016 data-nosnippet>1016</a>                .collect()
+<a href=#1017 id=1017 data-nosnippet>1017</a>                .<span class="kw">await</span>;
+<a href=#1018 id=1018 data-nosnippet>1018</a>            left = Vec::new();
+<a href=#1019 id=1019 data-nosnippet>1019</a>            <span class="kw">for </span>(row, outcome) <span class="kw">in </span>outcomes {
+<a href=#1020 id=1020 data-nosnippet>1020</a>                <span class="kw">match </span>outcome {
+<a href=#1021 id=1021 data-nosnippet>1021</a>                    PullOutcome::Pulled { previous_era, at } =&gt; {
+<a href=#1022 id=1022 data-nosnippet>1022</a>                        report.pulled += <span class="number">1</span>;
+<a href=#1023 id=1023 data-nosnippet>1023</a>                        report.from_previous_era += usize::from(previous_era);
+<a href=#1024 id=1024 data-nosnippet>1024</a>                        report.row_times.push(at);
+<a href=#1025 id=1025 data-nosnippet>1025</a>                    }
+<a href=#1026 id=1026 data-nosnippet>1026</a>                    PullOutcome::Arrived =&gt; report.arrived += <span class="number">1</span>,
+<a href=#1027 id=1027 data-nosnippet>1027</a>                    PullOutcome::Failed =&gt; left.push(row),
+<a href=#1028 id=1028 data-nosnippet>1028</a>                }
+<a href=#1029 id=1029 data-nosnippet>1029</a>            }
+<a href=#1030 id=1030 data-nosnippet>1030</a>            round += <span class="number">1</span>;
+<a href=#1031 id=1031 data-nosnippet>1031</a>        }
+<a href=#1032 id=1032 data-nosnippet>1032</a>        report.failed = left.len();
+<a href=#1033 id=1033 data-nosnippet>1033</a>        report.elapsed = start.elapsed();
+<a href=#1034 id=1034 data-nosnippet>1034</a>        report
+<a href=#1035 id=1035 data-nosnippet>1035</a>    }
+<a href=#1036 id=1036 data-nosnippet>1036</a>
+<a href=#1037 id=1037 data-nosnippet>1037</a>    <span class="doccomment">/// One pass of [`DasNode::pull_rows`] for one row: wait while it is being fetched after an
+<a href=#1038 id=1038 data-nosnippet>1038</a>    /// offer, else ask its sources in turn, until one serves it or `deadline`.
+<a href=#1039 id=1039 data-nosnippet>1039</a>    </span><span class="kw">async fn </span>pull_row(
+<a href=#1040 id=1040 data-nosnippet>1040</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#1041 id=1041 data-nosnippet>1041</a>        key: RowKey,
+<a href=#1042 id=1042 data-nosnippet>1042</a>        round: u32,
+<a href=#1043 id=1043 data-nosnippet>1043</a>        deadline: Instant,
+<a href=#1044 id=1044 data-nosnippet>1044</a>        start: Instant,
+<a href=#1045 id=1045 data-nosnippet>1045</a>    ) -&gt; PullOutcome {
+<a href=#1046 id=1046 data-nosnippet>1046</a>        <span class="comment">// A row being fetched after an offer: wait for it.
+<a href=#1047 id=1047 data-nosnippet>1047</a>        </span><span class="kw">loop </span>{
+<a href=#1048 id=1048 data-nosnippet>1048</a>            <span class="kw">if </span><span class="self">self</span>.store.contains(<span class="kw-2">&amp;</span>key) {
+<a href=#1049 id=1049 data-nosnippet>1049</a>                <span class="kw">return </span>PullOutcome::Arrived;
+<a href=#1050 id=1050 data-nosnippet>1050</a>            }
+<a href=#1051 id=1051 data-nosnippet>1051</a>            <span class="kw">if </span>Instant::now() &gt;= deadline {
+<a href=#1052 id=1052 data-nosnippet>1052</a>                <span class="kw">return </span>PullOutcome::Failed;
+<a href=#1053 id=1053 data-nosnippet>1053</a>            }
+<a href=#1054 id=1054 data-nosnippet>1054</a>            <span class="kw">if </span><span class="self">self</span>.in_flight.lock().insert(key) {
+<a href=#1055 id=1055 data-nosnippet>1055</a>                <span class="kw">break</span>;
+<a href=#1056 id=1056 data-nosnippet>1056</a>            }
+<a href=#1057 id=1057 data-nosnippet>1057</a>            tokio::time::sleep(
+<a href=#1058 id=1058 data-nosnippet>1058</a>                Duration::from_millis(<span class="number">200</span>).min(deadline.saturating_duration_since(Instant::now())),
+<a href=#1059 id=1059 data-nosnippet>1059</a>            )
+<a href=#1060 id=1060 data-nosnippet>1060</a>            .<span class="kw">await</span>;
+<a href=#1061 id=1061 data-nosnippet>1061</a>        }
+<a href=#1062 id=1062 data-nosnippet>1062</a>        <span class="kw">let </span>outcome = <span class="self">self
+<a href=#1063 id=1063 data-nosnippet>1063</a>            </span>.pull_row_from_sources(key, round, deadline, start)
+<a href=#1064 id=1064 data-nosnippet>1064</a>            .<span class="kw">await</span>;
+<a href=#1065 id=1065 data-nosnippet>1065</a>        <span class="self">self</span>.in_flight.lock().remove(<span class="kw-2">&amp;</span>key);
+<a href=#1066 id=1066 data-nosnippet>1066</a>        outcome
+<a href=#1067 id=1067 data-nosnippet>1067</a>    }
+<a href=#1068 id=1068 data-nosnippet>1068</a>
+<a href=#1069 id=1069 data-nosnippet>1069</a>    <span class="doccomment">/// Lookups end at `deadline`, and no fetch starts after it; a fetch in progress is not cut
+<a href=#1070 id=1070 data-nosnippet>1070</a>    /// off (it has its own timeout): under CPU load most of a fetch is the row check, and cutting
+<a href=#1071 id=1071 data-nosnippet>1071</a>    /// it off would throw that work away (a pass could then end with no row at all).
+<a href=#1072 id=1072 data-nosnippet>1072</a>    </span><span class="kw">async fn </span>pull_row_from_sources(
+<a href=#1073 id=1073 data-nosnippet>1073</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#1074 id=1074 data-nosnippet>1074</a>        key: RowKey,
+<a href=#1075 id=1075 data-nosnippet>1075</a>        round: u32,
+<a href=#1076 id=1076 data-nosnippet>1076</a>        deadline: Instant,
+<a href=#1077 id=1077 data-nosnippet>1077</a>        start: Instant,
+<a href=#1078 id=1078 data-nosnippet>1078</a>    ) -&gt; PullOutcome {
+<a href=#1079 id=1079 data-nosnippet>1079</a>        <span class="kw">let </span>me = <span class="self">self</span>.id();
+<a href=#1080 id=1080 data-nosnippet>1080</a>        <span class="kw">let </span>left = || deadline.saturating_duration_since(Instant::now());
+<a href=#1081 id=1081 data-nosnippet>1081</a>        <span class="kw">if </span>round == <span class="number">1 </span>{
+<a href=#1082 id=1082 data-nosnippet>1082</a>            <span class="comment">// Look the custodians up again once (lookups can miss custodians).
+<a href=#1083 id=1083 data-nosnippet>1083</a>            </span><span class="self">self</span>.custody.forget(<span class="kw-2">&amp;</span><span class="self">self</span>.custody.key(key.<span class="number">0</span>, key.<span class="number">1</span>));
+<a href=#1084 id=1084 data-nosnippet>1084</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(previous) = <span class="self">self</span>.custody.previous_key(key.<span class="number">0</span>, key.<span class="number">1</span>) {
+<a href=#1085 id=1085 data-nosnippet>1085</a>                <span class="self">self</span>.custody.forget(<span class="kw-2">&amp;</span>previous);
+<a href=#1086 id=1086 data-nosnippet>1086</a>            }
+<a href=#1087 id=1087 data-nosnippet>1087</a>        }
+<a href=#1088 id=1088 data-nosnippet>1088</a>        <span class="kw">let </span>previous: Vec&lt;PeerId&gt; =
+<a href=#1089 id=1089 data-nosnippet>1089</a>            tokio::time::timeout(left(), <span class="self">self</span>.custody.previous_custodians(key.<span class="number">0</span>, key.<span class="number">1</span>))
+<a href=#1090 id=1090 data-nosnippet>1090</a>                .<span class="kw">await
+<a href=#1091 id=1091 data-nosnippet>1091</a>                </span>.ok()
+<a href=#1092 id=1092 data-nosnippet>1092</a>                .flatten()
+<a href=#1093 id=1093 data-nosnippet>1093</a>                .map(|p| p.iter().copied().filter(|<span class="kw-2">&amp;</span>p| p != me).collect())
+<a href=#1094 id=1094 data-nosnippet>1094</a>                .unwrap_or_default();
+<a href=#1095 id=1095 data-nosnippet>1095</a>        <span class="kw">let </span>current = tokio::time::timeout(
+<a href=#1096 id=1096 data-nosnippet>1096</a>            left(),
+<a href=#1097 id=1097 data-nosnippet>1097</a>            <span class="self">self</span>.custody.custodians(<span class="self">self</span>.custody.key(key.<span class="number">0</span>, key.<span class="number">1</span>)),
+<a href=#1098 id=1098 data-nosnippet>1098</a>        )
+<a href=#1099 id=1099 data-nosnippet>1099</a>        .<span class="kw">await
+<a href=#1100 id=1100 data-nosnippet>1100</a>        </span>.unwrap_or_default();
+<a href=#1101 id=1101 data-nosnippet>1101</a>        <span class="kw">let </span><span class="kw-2">mut </span>candidates: Vec&lt;(PeerId, bool)&gt; = previous.iter().map(|<span class="kw-2">&amp;</span>p| (p, <span class="bool-val">true</span>)).collect();
+<a href=#1102 id=1102 data-nosnippet>1102</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>p <span class="kw">in </span>current.iter().chain(<span class="self">self</span>.reconstructors_for(key.<span class="number">0</span>).iter()) {
+<a href=#1103 id=1103 data-nosnippet>1103</a>            <span class="kw">if </span>p != me &amp;&amp; !candidates.iter().any(|(c, <span class="kw">_</span>)| <span class="kw-2">*</span>c == p) {
+<a href=#1104 id=1104 data-nosnippet>1104</a>                candidates.push((p, <span class="bool-val">false</span>));
+<a href=#1105 id=1105 data-nosnippet>1105</a>            }
+<a href=#1106 id=1106 data-nosnippet>1106</a>        }
+<a href=#1107 id=1107 data-nosnippet>1107</a>        <span class="kw">for </span>(peer, from_previous) <span class="kw">in </span>candidates {
+<a href=#1108 id=1108 data-nosnippet>1108</a>            <span class="kw">if </span>Instant::now() &gt;= deadline {
+<a href=#1109 id=1109 data-nosnippet>1109</a>                <span class="kw">break</span>;
+<a href=#1110 id=1110 data-nosnippet>1110</a>            }
+<a href=#1111 id=1111 data-nosnippet>1111</a>            <span class="kw">if </span><span class="self">self</span>.fetch_row(peer, key).<span class="kw">await </span>== FetchOutcome::Stored {
+<a href=#1112 id=1112 data-nosnippet>1112</a>                <span class="self">self</span>.metrics.custody_pulled.fetch_add(<span class="number">1</span>, Ordering::Relaxed);
+<a href=#1113 id=1113 data-nosnippet>1113</a>                <span class="kw">if </span>from_previous {
+<a href=#1114 id=1114 data-nosnippet>1114</a>                    <span class="self">self</span>.metrics
+<a href=#1115 id=1115 data-nosnippet>1115</a>                        .custody_pulled_prev_era
+<a href=#1116 id=1116 data-nosnippet>1116</a>                        .fetch_add(<span class="number">1</span>, Ordering::Relaxed);
+<a href=#1117 id=1117 data-nosnippet>1117</a>                }
+<a href=#1118 id=1118 data-nosnippet>1118</a>                <span class="kw">return </span>PullOutcome::Pulled {
+<a href=#1119 id=1119 data-nosnippet>1119</a>                    previous_era: from_previous,
+<a href=#1120 id=1120 data-nosnippet>1120</a>                    at: start.elapsed(),
+<a href=#1121 id=1121 data-nosnippet>1121</a>                };
+<a href=#1122 id=1122 data-nosnippet>1122</a>            }
+<a href=#1123 id=1123 data-nosnippet>1123</a>        }
+<a href=#1124 id=1124 data-nosnippet>1124</a>        PullOutcome::Failed
+<a href=#1125 id=1125 data-nosnippet>1125</a>    }
+<a href=#1126 id=1126 data-nosnippet>1126</a>
+<a href=#1127 id=1127 data-nosnippet>1127</a>    <span class="doccomment">/// After the handover overlap: drop the rows this node no longer custodies (a
+<a href=#1128 id=1128 data-nosnippet>1128</a>    /// reconstructor keeps everything). Returns the rows dropped.
+<a href=#1129 id=1129 data-nosnippet>1129</a>    </span><span class="kw">pub fn </span>prune(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; usize {
+<a href=#1130 id=1130 data-nosnippet>1130</a>        <span class="kw">if </span><span class="self">self</span>.is_reconstructor() || !<span class="self">self</span>.custody.overlap_ended() {
+<a href=#1131 id=1131 data-nosnippet>1131</a>            <span class="kw">return </span><span class="number">0</span>;
+<a href=#1132 id=1132 data-nosnippet>1132</a>        }
+<a href=#1133 id=1133 data-nosnippet>1133</a>        <span class="kw">let </span><span class="kw-2">mut </span>dropped = <span class="number">0</span>;
+<a href=#1134 id=1134 data-nosnippet>1134</a>        <span class="kw">for </span>key <span class="kw">in </span><span class="self">self</span>.store.keys() {
+<a href=#1135 id=1135 data-nosnippet>1135</a>            <span class="kw">let </span>pending = <span class="self">self</span>.feed.get(key.<span class="number">0</span>).is_some();
+<a href=#1136 id=1136 data-nosnippet>1136</a>            <span class="kw">if </span>!pending || !<span class="self">self</span>.custody.is_custodian(key.<span class="number">0</span>, key.<span class="number">1</span>) {
+<a href=#1137 id=1137 data-nosnippet>1137</a>                <span class="self">self</span>.store.remove(<span class="kw-2">&amp;</span>key);
+<a href=#1138 id=1138 data-nosnippet>1138</a>                dropped += <span class="number">1</span>;
+<a href=#1139 id=1139 data-nosnippet>1139</a>            }
+<a href=#1140 id=1140 data-nosnippet>1140</a>        }
+<a href=#1141 id=1141 data-nosnippet>1141</a>        <span class="self">self</span>.metrics
+<a href=#1142 id=1142 data-nosnippet>1142</a>            .rows_pruned
+<a href=#1143 id=1143 data-nosnippet>1143</a>            .fetch_add(dropped <span class="kw">as </span>u64, Ordering::Relaxed);
+<a href=#1144 id=1144 data-nosnippet>1144</a>        dropped
+<a href=#1145 id=1145 data-nosnippet>1145</a>    }
+<a href=#1146 id=1146 data-nosnippet>1146</a>
+<a href=#1147 id=1147 data-nosnippet>1147</a>    <span class="doccomment">/// Replication among custodians: offer a newly stored row to the other custodians of its
+<a href=#1148 id=1148 data-nosnippet>1148</a>    /// topic that this node finds by lookup.
+<a href=#1149 id=1149 data-nosnippet>1149</a>    </span><span class="kw">async fn </span>replicate(<span class="kw-2">&amp;</span><span class="self">self</span>, key: RowKey, source: PeerId) {
+<a href=#1150 id=1150 data-nosnippet>1150</a>        <span class="kw">let </span>me = <span class="self">self</span>.id();
+<a href=#1151 id=1151 data-nosnippet>1151</a>        <span class="kw">let </span>custodians = <span class="self">self
+<a href=#1152 id=1152 data-nosnippet>1152</a>            </span>.custody
+<a href=#1153 id=1153 data-nosnippet>1153</a>            .custodians(<span class="self">self</span>.custody.key(key.<span class="number">0</span>, key.<span class="number">1</span>))
+<a href=#1154 id=1154 data-nosnippet>1154</a>            .<span class="kw">await</span>;
+<a href=#1155 id=1155 data-nosnippet>1155</a>        <span class="kw">for </span><span class="kw-2">&amp;</span>peer <span class="kw">in </span>custodians.iter() {
+<a href=#1156 id=1156 data-nosnippet>1156</a>            <span class="kw">if </span>peer == me || peer == source {
+<a href=#1157 id=1157 data-nosnippet>1157</a>                <span class="kw">continue</span>;
+<a href=#1158 id=1158 data-nosnippet>1158</a>            }
+<a href=#1159 id=1159 data-nosnippet>1159</a>            <span class="comment">// An offer that got no answer (dropped by a busy peer, or timed out) is sent again;
+<a href=#1160 id=1160 data-nosnippet>1160</a>            // a declined offer is not.
+<a href=#1161 id=1161 data-nosnippet>1161</a>            </span><span class="kw">for </span>attempt <span class="kw">in </span><span class="number">0</span>..OFFER_ATTEMPTS {
+<a href=#1162 id=1162 data-nosnippet>1162</a>                <span class="kw">if </span>attempt &gt; <span class="number">0 </span>{
+<a href=#1163 id=1163 data-nosnippet>1163</a>                    tokio::time::sleep(retry_backoff(attempt)).<span class="kw">await</span>;
+<a href=#1164 id=1164 data-nosnippet>1164</a>                }
+<a href=#1165 id=1165 data-nosnippet>1165</a>                <span class="kw">if </span><span class="self">self</span>.offer_rows(peer, key.<span class="number">0</span>, <span class="macro">vec!</span>[key.<span class="number">1.0</span>]).<span class="kw">await</span>.is_some() {
+<a href=#1166 id=1166 data-nosnippet>1166</a>                    <span class="kw">break</span>;
+<a href=#1167 id=1167 data-nosnippet>1167</a>                }
+<a href=#1168 id=1168 data-nosnippet>1168</a>            }
+<a href=#1169 id=1169 data-nosnippet>1169</a>        }
+<a href=#1170 id=1170 data-nosnippet>1170</a>    }
+<a href=#1171 id=1171 data-nosnippet>1171</a>}
+<a href=#1172 id=1172 data-nosnippet>1172</a>
+<a href=#1173 id=1173 data-nosnippet>1173</a><span class="doccomment">/// Attempts of a custodian's fetch of a row it accepted, and of a replication offer.
+<a href=#1174 id=1174 data-nosnippet>1174</a></span><span class="kw">const </span>OFFER_ATTEMPTS: u32 = <span class="number">4</span>;
+<a href=#1175 id=1175 data-nosnippet>1175</a>
+<a href=#1176 id=1176 data-nosnippet>1176</a><span class="doccomment">/// The wait before retry `attempt` (from 1) of an offer or an offered row's fetch: 1 s, 2 s,
+<a href=#1177 id=1177 data-nosnippet>1177</a>/// 4 s, ±20% so that custodians retrying at one busy peer spread out.
+<a href=#1178 id=1178 data-nosnippet>1178</a></span><span class="kw">fn </span>retry_backoff(attempt: u32) -&gt; Duration {
+<a href=#1179 id=1179 data-nosnippet>1179</a>    <span class="kw">use </span>rand::RngExt;
+<a href=#1180 id=1180 data-nosnippet>1180</a>    <span class="kw">let </span>base = Duration::from_secs(<span class="number">1</span>) * <span class="number">2u32</span>.pow((attempt - <span class="number">1</span>).min(<span class="number">4</span>));
+<a href=#1181 id=1181 data-nosnippet>1181</a>    base.mul_f64(rand::rng().random_range(<span class="number">0.8</span>..<span class="number">1.2</span>))
+<a href=#1182 id=1182 data-nosnippet>1182</a>}
+<a href=#1183 id=1183 data-nosnippet>1183</a>
+<a href=#1184 id=1184 data-nosnippet>1184</a><span class="doccomment">/// How fetching a row from a peer ended ([`DasNode::fetch_row`]).
+<a href=#1185 id=1185 data-nosnippet>1185</a></span><span class="attr">#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+<a href=#1186 id=1186 data-nosnippet>1186</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">enum </span>FetchOutcome {
+<a href=#1187 id=1187 data-nosnippet>1187</a>    <span class="doccomment">/// Checked and stored
+<a href=#1188 id=1188 data-nosnippet>1188</a>    </span>Stored,
+<a href=#1189 id=1189 data-nosnippet>1189</a>    <span class="doccomment">/// The peer does not have the row, or the segment is not pending or its manifest is bad
+<a href=#1190 id=1190 data-nosnippet>1190</a>    </span>Unavailable,
+<a href=#1191 id=1191 data-nosnippet>1191</a>    <span class="doccomment">/// The request failed or timed out
+<a href=#1192 id=1192 data-nosnippet>1192</a>    </span>NetworkError,
+<a href=#1193 id=1193 data-nosnippet>1193</a>    <span class="doccomment">/// The row failed the custodian's check
+<a href=#1194 id=1194 data-nosnippet>1194</a>    </span>Rejected,
+<a href=#1195 id=1195 data-nosnippet>1195</a>}
+<a href=#1196 id=1196 data-nosnippet>1196</a>
+<a href=#1197 id=1197 data-nosnippet>1197</a><span class="kw">enum </span>PullOutcome {
+<a href=#1198 id=1198 data-nosnippet>1198</a>    Pulled { previous_era: bool, at: Duration },
+<a href=#1199 id=1199 data-nosnippet>1199</a>    Arrived,
+<a href=#1200 id=1200 data-nosnippet>1200</a>    Failed,
+<a href=#1201 id=1201 data-nosnippet>1201</a>}
+</code></pre></div></section></main></body></html>

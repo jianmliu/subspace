@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DATA_PIECE_FETCH_CONCURRENCY","EMPTY_DATA_SLOT_VERSION","HISTORY_SLOT_VERSION"],"fn":["is_data_piece_valid","is_data_slot","is_fill_version","read_record_versions","record_pos_seed","refill_dead_slots"],"struct":["DataPiece","DataSlotsOptions","NoDataSlotWitnesses","RefillOutcome"],"trait":["DataPieceSource","DataSlotWitnessProvider"]};

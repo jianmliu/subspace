@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["beacon_at","challenge","error_name","event","handle","object","open_challenge","operator","operator_of","params","publish_challenge","to_pallet_call"]};

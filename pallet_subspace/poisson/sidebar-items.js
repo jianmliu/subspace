@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["MAX_TAIL_TERMS","ONE"],"fn":["fraction_q64","ln_q64","log2_q64","lower_bound_at_least","lower_bound_at_least_counted","poisson_tail_at_most","poisson_tail_at_most_counted"]};

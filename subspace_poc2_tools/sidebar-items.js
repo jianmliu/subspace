@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"mod":["blob","chain","metrics","piece_dir"]};

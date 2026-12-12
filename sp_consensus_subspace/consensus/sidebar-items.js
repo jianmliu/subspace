@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["data_segment_commitment","is_proof_of_time_valid","verify_solution"],"struct":["HostFunctions"]};

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["RawOrigin"],"mod":["data_segments","extensions","live_sum_tree","pallet","plotting_rate","poisson","tickets","weights"],"struct":["EnsureSubspaceOrigin","NormalEraChange"],"trait":["EraChangeTrigger"]};

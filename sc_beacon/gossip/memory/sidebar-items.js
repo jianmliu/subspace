@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"struct":["MemoryNetwork","MemoryTransport"],"type":["Delivery","Inbox","NodeId"]};

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["ChallengeKind","Outcome"],"struct":["Challenge","CommitFields","PublishAnswer","PublishChallenge","PublishedData"]};

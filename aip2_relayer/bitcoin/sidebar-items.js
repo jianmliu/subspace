@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["TAPROOT_DUST"],"fn":["commitment_outputs","from_display_hex","merkle_branch","merkle_root","push_compact_size","to_display_hex","unfunded_transaction"],"struct":["Output","WalletTx"],"trait":["Bitcoin"],"type":["Txid"]};

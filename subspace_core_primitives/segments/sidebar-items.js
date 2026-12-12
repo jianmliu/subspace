@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["ArchivedBlockProgress","SegmentHeader"],"fn":["legacy_segment_roots_digest"],"struct":["ArchivedHistorySegment","DataSegmentIndex","HistorySize","LastArchivedBlock","RecordedHistorySegment","SegmentCommitment","SegmentIndex"]};

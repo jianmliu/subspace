@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["SCHEME_ID"],"enum":["D2","Malformed"],"fn":["acceptable","answer_ok","check_published","decapsulate","derive","dispute_d1","dispute_d2","encapsulate","key_hash","salt_commit","tagged"],"struct":["Checked","Commit","Derived","Published"]};

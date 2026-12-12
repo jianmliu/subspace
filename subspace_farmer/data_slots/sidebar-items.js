@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DATA_SLOTS_REFRESH_INTERVAL","DEFAULT_MAX_TICKETS_PER_SLOT","LIVE_SETS_DIR","MAX_DATA_SEGMENT_COUNT"],"enum":["KeptListError"],"fn":["check_live_list_bounds","checked_data_segment_count","data_piece_path","live_set_path"],"struct":["DataSlots","DataSlotsContext","LiveSet","PersistedLiveSet"]};

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"struct":["AuditsDone","Challenges","FreeBondTree","Handles","NextObjectId","NextOperatorId","NextPublishChallenge","Objects","OpenChallenge","OpenPublishChallenges","OperatorObjects","OperatorOf","Operators","PublishChallenges","SlashedTotal","TotalFreeBond","UsedNonces"]};

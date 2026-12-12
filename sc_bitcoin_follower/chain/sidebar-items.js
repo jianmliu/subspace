@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["MAX_FUTURE_BLOCK_TIME","RETARGET_INTERVAL","TARGET_TIMESPAN"],"enum":["CheckpointError","HeaderError","Inserted","Network"],"fn":["compact_from_target","decode_snapshot","encode_snapshot","has_proof_of_work","retarget_bits","target","work_from_bits"],"struct":["Branch","Checkpoint","Entry","HeaderChain","Snapshot","TipChange"]};

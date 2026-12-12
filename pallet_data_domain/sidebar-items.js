@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"mod":["challenges","merkle","pallet","weights"],"trait":["BenchmarkHelper"]};

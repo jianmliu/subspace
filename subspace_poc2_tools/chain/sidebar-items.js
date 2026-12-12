@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["SUBSPACE_PALLET","SUBSPACE_PALLET_INDEX"],"enum":["SolutionKind"],"fn":["blake2_map_key","describe_dispatch_error","implicit","sign","signed_extra","subspace","sudo","twox64_map_key","value_key"],"struct":["BlockSolutions","ChainInfo","Included","Node"]};

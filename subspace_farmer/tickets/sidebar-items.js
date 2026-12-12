@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["MAX_SENT_SOLUTIONS_PER_SLOT","RECENT_SLOTS"],"enum":["Ticket"],"fn":["block_slot_from_digest_logs","sign_ticket"],"struct":["ExcludingSentSolutions","RecentSlots","SentSolutions","SignedTicket","TicketWitnesses"]};

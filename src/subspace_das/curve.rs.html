@@ -1,0 +1,48 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `crates/subspace-das/src/curve.rs`."><title>curve.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="subspace_das" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.0-nightly (e7769602a 2026-08-24)" data-channel="nightly" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../static.files/storage-41dd4d93.js"></script><script defer src="../../static.files/src-script-813739b1.js"></script><script defer src="../../src-files.js"></script><script defer src="../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">subspace_das/</div>curve.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-2"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! Strict decoding and hashing helpers over `blst` (as in `sp-data-domain`'s `curve`).
+<a href=#2 id=2 data-nosnippet>2</a>
+<a href=#3 id=3 data-nosnippet>3</a></span><span class="kw">use </span>blst::{
+<a href=#4 id=4 data-nosnippet>4</a>    BLST_ERROR, blst_fr, blst_fr_from_scalar, blst_p1, blst_p1_affine, blst_p1_from_affine,
+<a href=#5 id=5 data-nosnippet>5</a>    blst_p1_in_g1, blst_p1_uncompress, blst_scalar, blst_scalar_from_be_bytes,
+<a href=#6 id=6 data-nosnippet>6</a>};
+<a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span>kzg::Fr <span class="kw">as _</span>;
+<a href=#8 id=8 data-nosnippet>8</a><span class="kw">use </span>rust_kzg_blst::types::fr::FsFr;
+<a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span>rust_kzg_blst::types::g1::FsG1;
+<a href=#10 id=10 data-nosnippet>10</a>
+<a href=#11 id=11 data-nosnippet>11</a><span class="doccomment">/// A `G1` point from 48 compressed bytes: canonical, on the curve, and in the prime-order
+<a href=#12 id=12 data-nosnippet>12</a>/// subgroup. The identity is accepted (it is the commitment of the zero record and the proof
+<a href=#13 id=13 data-nosnippet>13</a>/// of a zero polynomial).
+<a href=#14 id=14 data-nosnippet>14</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>g1_decode(bytes: <span class="kw-2">&amp;</span>[u8; <span class="number">48</span>]) -&gt; <span class="prelude-ty">Option</span>&lt;FsG1&gt; {
+<a href=#15 id=15 data-nosnippet>15</a>    <span class="kw">let </span><span class="kw-2">mut </span>aff = blst_p1_affine::default();
+<a href=#16 id=16 data-nosnippet>16</a>    <span class="kw">let </span><span class="kw-2">mut </span>p = blst_p1::default();
+<a href=#17 id=17 data-nosnippet>17</a>    <span class="comment">// SAFETY: valid pointers to initialised values of the right types and sizes.
+<a href=#18 id=18 data-nosnippet>18</a>    </span><span class="kw">unsafe </span>{
+<a href=#19 id=19 data-nosnippet>19</a>        <span class="kw">if </span>blst_p1_uncompress(<span class="kw-2">&amp;mut </span>aff, bytes.as_ptr()) != BLST_ERROR::BLST_SUCCESS {
+<a href=#20 id=20 data-nosnippet>20</a>            <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#21 id=21 data-nosnippet>21</a>        }
+<a href=#22 id=22 data-nosnippet>22</a>        blst_p1_from_affine(<span class="kw-2">&amp;mut </span>p, <span class="kw-2">&amp;</span>aff);
+<a href=#23 id=23 data-nosnippet>23</a>        <span class="kw">if </span>!blst_p1_in_g1(<span class="kw-2">&amp;</span>p) {
+<a href=#24 id=24 data-nosnippet>24</a>            <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#25 id=25 data-nosnippet>25</a>        }
+<a href=#26 id=26 data-nosnippet>26</a>    }
+<a href=#27 id=27 data-nosnippet>27</a>    <span class="prelude-val">Some</span>(FsG1(p))
+<a href=#28 id=28 data-nosnippet>28</a>}
+<a href=#29 id=29 data-nosnippet>29</a>
+<a href=#30 id=30 data-nosnippet>30</a><span class="doccomment">/// A canonical scalar: 32 bytes big-endian, below `r`.
+<a href=#31 id=31 data-nosnippet>31</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>fr_decode(bytes: <span class="kw-2">&amp;</span>[u8; <span class="number">32</span>]) -&gt; <span class="prelude-ty">Option</span>&lt;FsFr&gt; {
+<a href=#32 id=32 data-nosnippet>32</a>    FsFr::from_bytes(bytes).ok()
+<a href=#33 id=33 data-nosnippet>33</a>}
+<a href=#34 id=34 data-nosnippet>34</a>
+<a href=#35 id=35 data-nosnippet>35</a><span class="doccomment">/// `OS2IP(BLAKE3-XOF(data, 64)) mod r`.
+<a href=#36 id=36 data-nosnippet>36</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>hash_to_fr(hasher: <span class="kw-2">&amp;</span>blake3::Hasher) -&gt; FsFr {
+<a href=#37 id=37 data-nosnippet>37</a>    <span class="kw">let </span><span class="kw-2">mut </span>out = [<span class="number">0u8</span>; <span class="number">64</span>];
+<a href=#38 id=38 data-nosnippet>38</a>    hasher.finalize_xof().fill(<span class="kw-2">&amp;mut </span>out);
+<a href=#39 id=39 data-nosnippet>39</a>    <span class="kw">let </span><span class="kw-2">mut </span>s = blst_scalar::default();
+<a href=#40 id=40 data-nosnippet>40</a>    <span class="kw">let </span><span class="kw-2">mut </span>f = blst_fr::default();
+<a href=#41 id=41 data-nosnippet>41</a>    <span class="comment">// SAFETY: valid pointers; `out` has the stated length.
+<a href=#42 id=42 data-nosnippet>42</a>    </span><span class="kw">unsafe </span>{
+<a href=#43 id=43 data-nosnippet>43</a>        blst_scalar_from_be_bytes(<span class="kw-2">&amp;mut </span>s, out.as_ptr(), out.len());
+<a href=#44 id=44 data-nosnippet>44</a>        blst_fr_from_scalar(<span class="kw-2">&amp;mut </span>f, <span class="kw-2">&amp;</span>s);
+<a href=#45 id=45 data-nosnippet>45</a>    }
+<a href=#46 id=46 data-nosnippet>46</a>    FsFr(f)
+<a href=#47 id=47 data-nosnippet>47</a>}
+</code></pre></div></section></main></body></html>

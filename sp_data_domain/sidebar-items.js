@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["RECORD_SCALARS","TAU_G2"],"fn":["check_opening"],"mod":["challenge","curve","merkle","publish"],"struct":["Record","Setup","Verifier"]};

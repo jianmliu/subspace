@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["MAX_LIVE_SET_MEMBERSHIPS_PER_REQUEST","MAX_SEGMENT_HEADERS_PER_REQUEST","TICKET_REJECTED_ERROR_CODE"],"enum":["TicketSubmission"],"struct":["DataSegmentState","DataSlotsInfo","FarmerAppInfo","LiveSetMembership","LiveSetVersionInfo","ObjectMappingResponse","RewardSignatureResponse","RewardSigningInfo","SlotInfo","SolutionResponse"]};

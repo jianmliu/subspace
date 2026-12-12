@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DATA_SLOT_SEED_DOMAIN","EMPTY_DATA_SLOT_VERSION"],"struct":["SBucket","SectorId","SectorSlotChallenge"],"type":["SectorIndex"]};

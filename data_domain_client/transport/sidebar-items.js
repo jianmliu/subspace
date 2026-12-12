@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["TransportError"],"struct":["IngestReceipt","LocalNetwork","ServedRecord"],"trait":["RecordService","Transport"]};

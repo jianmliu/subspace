@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["CHALLENGE_DOMAIN","QUICKNET","QUICKNET_DST","RANDOMNESS_DOMAIN","SLOT_SECS"],"enum":["BeaconError"],"fn":["global_challenge","global_randomness","round_for_slot","round_message","verify_entries_batch","verify_entry"],"struct":["Activation","BeaconEntry","BeaconParameters"]};
